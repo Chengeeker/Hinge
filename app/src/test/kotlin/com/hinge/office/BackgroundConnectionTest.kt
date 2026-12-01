@@ -5,9 +5,12 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.time.Duration
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.ScheduledFuture
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -232,6 +235,32 @@ class BackgroundConnectionTest {
         assertTrue(broker.hasActiveWork())
         set(connection, "closed", true)
         assertFalse(broker.hasActiveWork())
+    }
+
+    @Test fun interruptedFileOfferClearsOnlyTheDisconnectedReceiversTransfer() {
+        val disconnected = connection()
+        val active = connection()
+        val transfers = get<MutableMap<String, Any>>(broker, "incomingTransfers")
+        val interruptedId = UUID.randomUUID().toString()
+        val activeId = UUID.randomUUID().toString()
+        for ((socket, id) in listOf(disconnected to interruptedId, active to activeId)) {
+            val offer = JSONObject().put("transferId", id).put("fileName", "$id.txt").put("fileSize", 16)
+            assertTrue(
+                ReflectionHelpers.callInstanceMethod<Boolean>(
+                    broker, "handleIncomingOffer",
+                    ReflectionHelpers.ClassParameter.from(socket.javaClass, socket),
+                    ReflectionHelpers.ClassParameter.from(ByteArray::class.java, offer.toString().toByteArray()),
+                ),
+            )
+        }
+        val incompleteFile = get<File>(transfers.getValue(interruptedId), "tempFile")
+        assertTrue(incompleteFile.isFile)
+
+        call(disconnected, "finishInterruptedIncomingTransfers")
+
+        assertEquals(setOf(activeId), transfers.keys)
+        assertFalse(incompleteFile.exists())
+        assertTrue(broker.readDiagnostics().contains("task=$interruptedId"))
     }
 
     private fun connection(): Any {

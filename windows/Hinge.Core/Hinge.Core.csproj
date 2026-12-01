@@ -15,6 +15,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Hinge.Tests" />
     <PackageReference Include="WebDav.Client" Version="2.9.0" />
   </ItemGroup>
 </Project>

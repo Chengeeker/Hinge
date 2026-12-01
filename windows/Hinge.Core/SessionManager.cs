@@ -60,7 +60,7 @@ public class SessionConnection : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private int _missedHeartbeats;
-    private bool _disposed;
+    private int _disposed;
     private bool _started;
     private bool _peerPairingRequired;
     private bool _peerPairingVerified;
@@ -80,6 +80,7 @@ public class SessionConnection : IDisposable
     public bool IsPairingAuthenticated => _peerPairingVerified &&
         (!_peerPairingRequired || _pairingProofSent);
     public string? PairingError { get; private set; }
+    internal CancellationToken DisconnectedToken => _cts.Token;
 
     public event EventHandler<ProtocolFrame>? FrameReceived;
     public event EventHandler<SessionState>? StateChanged;
@@ -121,7 +122,7 @@ public class SessionConnection : IDisposable
     // healthy socket with a UI that still believed it was waiting for a device.
     public void Start()
     {
-        if (_started || _disposed) return;
+        if (_started || Volatile.Read(ref _disposed) != 0) return;
         _started = true;
         _ = Task.Run(() => ReadLoopAsync(_cts.Token));
         _ = Task.Run(() => HeartbeatLoopAsync(_cts.Token));
@@ -129,9 +130,9 @@ public class SessionConnection : IDisposable
         _ = AuthenticationTimeoutAsync(_cts.Token);
     }
 
-    public async Task SendFrameAsync(MessageType type, byte[] payload)
+    public async Task SendFrameAsync(MessageType type, byte[] payload, CancellationToken cancellationToken = default)
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(SessionConnection));
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         var outgoingType = type;
         var outgoingPayload = payload;
@@ -151,17 +152,24 @@ public class SessionConnection : IDisposable
         };
         byte[] data = frame.Serialize();
 
-        await _sendLock.WaitAsync(_cts.Token);
+        if (!cancellationToken.CanBeCanceled) cancellationToken = _cts.Token;
+        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _stream.WriteAsync(data, _cts.Token);
+            await _stream.WriteAsync(data, cancellationToken).ConfigureAwait(false);
             // NetworkStream writes are not buffered like a file stream. A
             // flush after every 2 MiB FILE_CHUNK only adds an await without
             // improving delivery; retain the flush for small control frames.
             if (type != MessageType.FileChunk)
             {
-                await _stream.FlushAsync(_cts.Token);
+                await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
+        }
+        catch
+        {
+            // A canceled or failed TCP write may have delivered part of the frame.
+            Dispose();
+            throw;
         }
         finally
         {
@@ -180,9 +188,10 @@ public class SessionConnection : IDisposable
         long offset,
         ReadOnlyMemory<byte> data,
         CancellationToken cancellationToken = default,
-        Action<long, long, long>? timingCallback = null)
+        Action<long, long, long>? timingCallback = null,
+        Action? writeProgress = null)
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(SessionConnection));
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         long frameStart = timingCallback == null ? 0 : Stopwatch.GetTimestamp();
         int payloadLength = checked(ProtocolFrame.FileChunkMetadataSize + data.Length);
@@ -199,13 +208,25 @@ public class SessionConnection : IDisposable
                 data);
 
             long lockStart = timingCallback == null ? 0 : Stopwatch.GetTimestamp();
-            await _sendLock.WaitAsync(cancellationToken);
+            await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 long writeStart = timingCallback == null ? 0 : Stopwatch.GetTimestamp();
-                await _stream.WriteAsync(frame.AsMemory(0, frameLength), cancellationToken);
+                // A slow link can keep moving bytes even when a full 32 MiB frame takes much longer.
+                int writeSize = writeProgress == null ? frameLength : 1024 * 1024;
+                for (int written = 0; written < frameLength; written += writeSize)
+                {
+                    int count = Math.Min(writeSize, frameLength - written);
+                    await _stream.WriteAsync(frame.AsMemory(written, count), cancellationToken).ConfigureAwait(false);
+                    writeProgress?.Invoke();
+                }
                 timingCallback?.Invoke(lockStart - frameStart, writeStart - lockStart,
                     Stopwatch.GetTimestamp() - writeStart);
+            }
+            catch
+            {
+                Dispose();
+                throw;
             }
             finally
             {
@@ -218,10 +239,10 @@ public class SessionConnection : IDisposable
         }
     }
 
-    public async Task SendJsonAsync<T>(MessageType type, T obj)
+    public Task SendJsonAsync<T>(MessageType type, T obj, CancellationToken cancellationToken = default)
     {
         byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(obj));
-        await SendFrameAsync(type, bytes);
+        return SendFrameAsync(type, bytes, cancellationToken);
     }
 
     private Task SendSessionIdentityAsync(MessageType type) => SendJsonAsync(type, new
@@ -317,7 +338,7 @@ public class SessionConnection : IDisposable
         }
         finally
         {
-            UpdateState(SessionState.Disconnected);
+            Dispose();
         }
     }
 
@@ -465,7 +486,7 @@ public class SessionConnection : IDisposable
 
     private void TryCompleteAuthentication()
     {
-        if (PeerInfo == null || _disposed || State == SessionState.Connected) return;
+        if (PeerInfo == null || Volatile.Read(ref _disposed) != 0 || State == SessionState.Connected) return;
 
         if (_localPairingCode.Length > 0 && !_peerPairingVerified)
         {
@@ -606,11 +627,10 @@ public class SessionConnection : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        try { _cts.Cancel(); } catch { }
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try { _client.Close(); } catch { }
-        UpdateState(SessionState.Disconnected);
+        try { UpdateState(SessionState.Disconnected); }
+        finally { try { _cts.Cancel(); } catch { } }
     }
 }
 

@@ -9,6 +9,94 @@ namespace Hinge.Tests;
 
 public class TransferTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FileOfferWithoutAcceptance_ClosesStaleSessionAndAllowsFreshSend(bool disconnect)
+    {
+        var directory = Directory.CreateTempSubdirectory("hinge-transfer-");
+        try
+        {
+            string file = Path.Combine(directory.FullName, "test.txt");
+            File.WriteAllText(file, "data after reconnect");
+            var store = new TrustStore(Path.Combine(directory.FullName, "trust.json"));
+            using var sender = new SessionManager(new DeviceIdentity { DeviceId = "sender", Name = "Sender" }, store, 0);
+            using var receiver = new SessionManager(new DeviceIdentity { DeviceId = "receiver", Name = "Receiver" }, store, 0);
+            using var receiveTransfer = new TransferManager(Path.Combine(directory.FullName, "received"));
+            var logs = new List<string>();
+            using var sendTransfer = new TransferManager(directory.FullName, logs.Add, TimeSpan.FromSeconds(1));
+            var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            receiveTransfer.FileReceived += (_, path) => received.TrySetResult(path);
+            receiver.MessageReceived += (_, e) =>
+            {
+                if (e.Frame.Type == MessageType.FileOffer && disconnect) e.Connection.Dispose();
+            };
+            receiver.StartListener();
+            using var stale = await sender.ConnectToPeerAsync(IPAddress.Loopback, receiver.ListeningPort);
+
+            await Assert.ThrowsAsync<FileTransferStartException>(
+                () => sendTransfer.SendFileAsync(stale, file).WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(SessionState.Disconnected, stale.State);
+            Assert.Contains("phase=accept bytes=0", Assert.Single(logs));
+            Assert.Contains($"timeout={!disconnect}", logs[0]);
+
+            // Only the newly authenticated socket is allowed to carry the retry.
+            receiver.MessageReceived += async (_, e) => await receiveTransfer.HandleIncomingFrameAsync(e.Connection, e.Frame);
+            disconnect = false;
+            using var recovered = await sender.ConnectToPeerAsync(IPAddress.Loopback, receiver.ListeningPort);
+            await sendTransfer.SendFileAsync(recovered, file);
+            string receivedPath = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(File.ReadAllText(file), File.ReadAllText(receivedPath));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AcceptedFileWithBlockedFirstChunk_TimesOutAndClosesSocket()
+    {
+        var directory = Directory.CreateTempSubdirectory("hinge-stalled-transfer-");
+        using var resumeReceiver = new ManualResetEventSlim();
+        try
+        {
+            string file = Path.Combine(directory.FullName, "large.bin");
+            using (var stream = File.Create(file)) stream.SetLength(24 * 1024 * 1024);
+            var store = new TrustStore(Path.Combine(directory.FullName, "trust.json"));
+            using var sender = new SessionManager(new DeviceIdentity { DeviceId = "sender", Name = "Sender" }, store, 0);
+            using var receiver = new SessionManager(new DeviceIdentity { DeviceId = "receiver", Name = "Receiver" }, store, 0);
+            var logs = new List<string>();
+            using var transfer = new TransferManager(directory.FullName, logs.Add, TimeSpan.FromSeconds(2));
+            receiver.MessageReceived += (_, e) =>
+            {
+                if (e.Frame.Type != MessageType.FileOffer) return;
+                var offer = JsonSerializer.Deserialize<FileOfferMessage>(e.Frame.Payload)!;
+#pragma warning disable xUnit1031 // The receiver must stop reading immediately after sending acceptance.
+                e.Connection.SendJsonAsync(MessageType.FileAccept, new FileAcceptMessage
+                {
+                    TransferId = offer.TransferId,
+                    Accepted = true
+                }).GetAwaiter().GetResult();
+#pragma warning restore xUnit1031
+                resumeReceiver.Wait(TimeSpan.FromSeconds(8));
+            };
+            receiver.StartListener();
+            using var connection = await sender.ConnectToPeerAsync(IPAddress.Loopback, receiver.ListeningPort);
+
+            await Assert.ThrowsAsync<FileTransferStartException>(
+                () => transfer.SendFileAsync(connection, file).WaitAsync(TimeSpan.FromSeconds(6)));
+            Assert.Contains("phase=chunk bytes=0", Assert.Single(logs));
+            Assert.Contains("timeout=True", logs[0]);
+            Assert.Equal(SessionState.Disconnected, connection.State);
+        }
+        finally
+        {
+            resumeReceiver.Set();
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task TransferManager_SendText_Dispatches_TextReceived()
     {

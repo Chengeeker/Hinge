@@ -57,6 +57,7 @@ public partial class App : Application
 
         _mainInstance = instance;
         LogLifecycle("primary-instance-registered");
+        LogLifecycle($"adb-early-shutdown registered={AdbProcessGate.InitializeShutdownHandling()}");
         _mainInstance.Activated += MainInstance_Activated;
 
         if (_window is MainWindow existingWindow)
@@ -172,6 +173,7 @@ public partial class App : Application
 
     private void OnProcessExit(object? sender, EventArgs e)
     {
+        if (_mainInstance == null) return;
         // Fallback if Windows exits the process before the main window receives
         // WM_ENDSESSION (or if Hinge is terminated without a visible window).
         AdbProcessGate.Shared.SessionEnding = true;

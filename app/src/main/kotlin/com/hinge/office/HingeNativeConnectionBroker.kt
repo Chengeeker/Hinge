@@ -1906,6 +1906,8 @@ class HingeNativeConnectionBroker(
                     mapOf("address" to address, "reason" to error.javaClass.simpleName),
                 )
                 close(false, "connect_failed")
+            } finally {
+                finishInterruptedIncomingTransfers()
             }
         }
 
@@ -1921,6 +1923,19 @@ class HingeNativeConnectionBroker(
             } catch (error: Exception) {
                 diagnostics.log("socket_read_failed", mapOf("reason" to error.javaClass.simpleName))
                 close(false, "accepted_session_error")
+            } finally {
+                finishInterruptedIncomingTransfers()
+            }
+        }
+
+        private fun finishInterruptedIncomingTransfers() {
+            incomingTransfers.values.forEach { transfer ->
+                if (transfer.connectionId == connectionId && incomingTransfers.remove(transfer.transferId, transfer)) {
+                    logIncomingTransferTiming(transfer, "connection_closed")
+                    runCatching { transfer.output.close() }
+                    if (transfer.bytesReceived == 0L) runCatching { transfer.tempFile.delete() }
+                    emitIncomingTransferFailed(this, transfer, "连接中断，文件接收未完成")
+                }
             }
         }
 
@@ -2065,9 +2080,6 @@ class HingeNativeConnectionBroker(
             if (manual) manualClosed = true
             if (closed) return
             closed = true
-            incomingTransfers.values
-                .filter { it.connectionId == connectionId }
-                .forEach { logIncomingTransferTiming(it, "connection_closed") }
             reconnectSuppressed = !reconnect
             heartbeatFuture?.cancel(false)
             authFuture?.cancel(false)

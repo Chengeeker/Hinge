@@ -475,7 +475,7 @@ public sealed partial class MainWindow : Window
         _localIdentity = identityManager.GetOrCreateIdentity();
         _trustStore = new TrustStore();
         _pairingManager = new PairingManager(_localIdentity, _trustStore);
-        _transferManager = new TransferManager(_receiveDirectory);
+        _transferManager = new TransferManager(_receiveDirectory, App.LogLifecycle);
         _clipboardAdapter = new Win32ClipboardAdapter();
         _inputInjector = new Win32InputInjector();
         _remoteInputManager = new RemoteInputManager(_inputInjector, _trustStore, LoadRemoteInputEnabled(), LoadRemoteInputEncryptionRequired());
@@ -8832,12 +8832,28 @@ public sealed partial class MainWindow : Window
 #endif
             try
             {
-                var transferId = await _transferManager.SendFileAsync(
-                    connection,
+                Task<string> SendAsync(SessionConnection target) => _transferManager.SendFileAsync(
+                    target,
                     path,
                     progress: progressReporter,
                     cancellationToken: cancellationToken,
                     destinationPath: destination);
+
+                string transferId;
+                try
+                {
+                    transferId = await SendAsync(connection);
+                }
+                catch (FileTransferStartException) when (!string.IsNullOrEmpty(connection.EstablishedPeer?.DeviceId))
+                {
+                    string deviceId = connection.EstablishedPeer!.DeviceId;
+                    var recovered = await TryWakeDeviceAsync(deviceId, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (recovered == null || ReferenceEquals(connection, recovered)) throw;
+                    connection = recovered;
+                    App.LogLifecycle("file_send_retry route=lan reason=interrupted_before_first_chunk");
+                    transferId = await SendAsync(connection);
+                }
 #if HINGE_TRANSFER_DIAGNOSTICS
                 App.LogLifecycle(
                     $"file_send_timing route=lan transferId={transferId} " +

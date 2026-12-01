@@ -106,3 +106,5 @@ public sealed class TransferFailure
 }
 
 public sealed record FileReceipt(string DeviceId, string FilePath, string TransferId);
+
+public sealed class FileTransferStartException(string message, Exception cause) : IOException(message, cause);

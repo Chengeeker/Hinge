@@ -38,6 +38,8 @@ public class TransferManager : IDisposable
     private const int FileChunkSize = 32 * 1024 * 1024;
 #endif
     private const int FileReadAheadDepth = 3;
+    private readonly TimeSpan _sendIdleTimeout;
+    private readonly Action<string>? _log;
     private string _downloadDirectory;
     private readonly ConcurrentDictionary<string, IncomingFileContext> _incomingTransfers = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _cancellations = new();
@@ -90,8 +92,15 @@ public class TransferManager : IDisposable
             () => _incomingDirectories.TryRemove(key, out _));
     }
 
-    public TransferManager(string? downloadDirectory = null)
+    public TransferManager(string? downloadDirectory = null, Action<string>? log = null)
+        : this(downloadDirectory, log, TimeSpan.FromSeconds(30))
     {
+    }
+
+    internal TransferManager(string? downloadDirectory, Action<string>? log, TimeSpan sendIdleTimeout)
+    {
+        _log = log;
+        _sendIdleTimeout = sendIdleTimeout;
         if (string.IsNullOrEmpty(downloadDirectory))
         {
             string userDownloads = Path.Combine(
@@ -148,8 +157,11 @@ public class TransferManager : IDisposable
 
         var fileInfo = new FileInfo(filePath);
         string transferId = Guid.NewGuid().ToString();
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _cancellations[transferId] = cts;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var deadline = new CancellationTokenSource();
+        using var transferCts = CancellationTokenSource.CreateLinkedTokenSource(
+            cts.Token, conn.DisconnectedToken, deadline.Token);
+        var transferToken = transferCts.Token;
 
         // New peers can verify the digest carried by FILE_COMPLETE, allowing
         // the sender to hash bytes while they are read for transmission. An
@@ -164,7 +176,7 @@ public class TransferManager : IDisposable
 #endif
         string sha256 = supportsStreamingHash
             ? string.Empty
-            : await ComputeSha256Async(filePath, cts.Token);
+            : await ComputeSha256Async(filePath, cts.Token).ConfigureAwait(false);
 #if HINGE_TRANSFER_DIAGNOSTICS
         timing.PrehashTicks += Stopwatch.GetTimestamp() - phaseStart;
 #endif
@@ -179,7 +191,7 @@ public class TransferManager : IDisposable
         };
 
         // Send FILE_OFFER
-        var acceptTcs = new TaskCompletionSource<FileAcceptMessage>();
+        var acceptTcs = new TaskCompletionSource<FileAcceptMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         void OnFrame(object? s, ProtocolFrame frame)
         {
@@ -193,11 +205,16 @@ public class TransferManager : IDisposable
             }
             else if (frame.Type == MessageType.FileReject)
             {
-                acceptTcs.TrySetException(new InvalidOperationException("File transfer rejected by peer"));
+                var rejection = JsonSerializer.Deserialize<FileAcceptMessage>(frame.Payload);
+                if (rejection?.TransferId == transferId)
+                    acceptTcs.TrySetException(new InvalidOperationException($"File transfer rejected: {rejection.Reason}"));
             }
         }
 
+        _cancellations[transferId] = cts;
         conn.FrameReceived += OnFrame;
+        string phase = "offer";
+        long bytesSent = 0;
 
 #if HINGE_TRANSFER_DIAGNOSTICS
         bool sendCompleted = false;
@@ -207,7 +224,8 @@ public class TransferManager : IDisposable
 #if HINGE_TRANSFER_DIAGNOSTICS
             phaseStart = Stopwatch.GetTimestamp();
 #endif
-            await conn.SendJsonAsync(MessageType.FileOffer, offer);
+            deadline.CancelAfter(_sendIdleTimeout);
+            await conn.SendJsonAsync(MessageType.FileOffer, offer, transferToken).ConfigureAwait(false);
 #if HINGE_TRANSFER_DIAGNOSTICS
             timing.OfferTicks += Stopwatch.GetTimestamp() - phaseStart;
             timing.State = "waiting_accept";
@@ -215,11 +233,10 @@ public class TransferManager : IDisposable
 #endif
 
             // Wait for acceptance
-            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, timeoutCts.Token);
-            using (linked.Token.Register(() => acceptTcs.TrySetCanceled()))
+            phase = "accept";
+            deadline.CancelAfter(_sendIdleTimeout);
             {
-                var accept = await acceptTcs.Task;
+                var accept = await acceptTcs.Task.WaitAsync(transferToken).ConfigureAwait(false);
 #if HINGE_TRANSFER_DIAGNOSTICS
                 timing.AcceptWaitTicks += Stopwatch.GetTimestamp() - phaseStart;
 #endif
@@ -235,6 +252,9 @@ public class TransferManager : IDisposable
 
                 // Begin chunk stream from accept.Offset
                 long offset = Math.Clamp(accept.Offset, 0, fileInfo.Length);
+                bytesSent = offset;
+                phase = "chunk";
+                deadline.CancelAfter(_sendIdleTimeout);
 #if HINGE_TRANSFER_DIAGNOSTICS
                 timing.StartOffset = offset;
                 timing.BytesSent = offset;
@@ -249,7 +269,9 @@ public class TransferManager : IDisposable
 #if HINGE_TRANSFER_DIAGNOSTICS
                         phaseStart = Stopwatch.GetTimestamp();
 #endif
-                        sha256 = await ComputeSha256Async(filePath, cts.Token);
+                        deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+                        sha256 = await ComputeSha256Async(filePath, transferToken).ConfigureAwait(false);
+                        deadline.CancelAfter(_sendIdleTimeout);
 #if HINGE_TRANSFER_DIAGNOSTICS
                         timing.PrehashTicks += Stopwatch.GetTimestamp() - phaseStart;
 #endif
@@ -262,7 +284,8 @@ public class TransferManager : IDisposable
                     ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256)
                     : null;
                 string? completedStreamingHash = null;
-                using var pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                Action resetSendDeadline = () => deadline.CancelAfter(_sendIdleTimeout);
+                using var pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(transferToken);
                 var channel = Channel.CreateBounded<PooledFileChunk>(
                     new BoundedChannelOptions(FileReadAheadDepth)
                     {
@@ -298,7 +321,7 @@ public class TransferManager : IDisposable
 #endif
                                 int bytesRead = await fs.ReadAsync(
                                     buffer.AsMemory(0, fileChunkSize),
-                                    pipelineCts.Token);
+                                    pipelineCts.Token).ConfigureAwait(false);
 #if HINGE_TRANSFER_DIAGNOSTICS
                                 Interlocked.Add(ref timing.ReadTicks,
                                     Stopwatch.GetTimestamp() - readStart);
@@ -318,11 +341,11 @@ public class TransferManager : IDisposable
                                     bytesRead,
                                     readOffset,
                                     chunkIndex++);
-                                buffer = null;
 #if HINGE_TRANSFER_DIAGNOSTICS
                                 long queueStart = Stopwatch.GetTimestamp();
 #endif
-                                await channel.Writer.WriteAsync(chunk, pipelineCts.Token);
+                                await channel.Writer.WriteAsync(chunk, pipelineCts.Token).ConfigureAwait(false);
+                                buffer = null;
 #if HINGE_TRANSFER_DIAGNOSTICS
                                 Interlocked.Add(ref timing.QueueWaitTicks,
                                     Stopwatch.GetTimestamp() - queueStart);
@@ -350,10 +373,9 @@ public class TransferManager : IDisposable
                 }
 
                 var producerTask = ProduceChunksAsync();
-                long bytesSent = offset;
                 try
                 {
-                    await foreach (var chunk in channel.Reader.ReadAllAsync(pipelineCts.Token))
+                    await foreach (var chunk in channel.Reader.ReadAllAsync(pipelineCts.Token).ConfigureAwait(false))
                     {
                         try
                         {
@@ -363,11 +385,12 @@ public class TransferManager : IDisposable
                                 chunk.ChunkIndex,
                                 chunk.Offset,
                                 chunk.Buffer.AsMemory(0, chunk.Count),
-                                pipelineCts.Token
+                                pipelineCts.Token,
 #if HINGE_TRANSFER_DIAGNOSTICS
-                                , timing.AddSend
+                                timingCallback: timing.AddSend,
 #endif
-                                );
+                                writeProgress: resetSendDeadline
+                                ).ConfigureAwait(false);
                             bytesSent += chunk.Count;
 #if HINGE_TRANSFER_DIAGNOSTICS
                             timing.BytesSent = bytesSent;
@@ -392,12 +415,12 @@ public class TransferManager : IDisposable
                         }
                     }
 
-                    await producerTask;
+                    await producerTask.ConfigureAwait(false);
                 }
                 catch
                 {
                     pipelineCts.Cancel();
-                    try { await producerTask; } catch { }
+                    try { await producerTask.ConfigureAwait(false); } catch { }
                     throw;
                 }
                 finally
@@ -431,7 +454,8 @@ public class TransferManager : IDisposable
                     Sha256 = sha256,
                     Success = true
                 };
-                await conn.SendJsonAsync(MessageType.FileComplete, completeMsg);
+                phase = "complete";
+                await conn.SendJsonAsync(MessageType.FileComplete, completeMsg, transferToken).ConfigureAwait(false);
 #if HINGE_TRANSFER_DIAGNOSTICS
                 timing.CompleteTicks += Stopwatch.GetTimestamp() - phaseStart;
 #endif
@@ -453,6 +477,20 @@ public class TransferManager : IDisposable
 #endif
                 return transferId;
             }
+        }
+        catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException)
+        {
+            var disconnected = conn.DisconnectedToken.IsCancellationRequested;
+            var timedOut = deadline.IsCancellationRequested && !cts.IsCancellationRequested;
+            _log?.Invoke($"file_send_interrupted transferId={transferId} phase={phase} " +
+                $"bytes={bytesSent} size={fileInfo.Length} disconnected={disconnected} " +
+                $"timeout={timedOut} cancelled={cts.IsCancellationRequested} error={error.GetType().Name}");
+            if (cts.IsCancellationRequested || timedOut || disconnected) conn.Dispose();
+            cts.Token.ThrowIfCancellationRequested();
+            if (bytesSent == 0 && phase != "complete" && (timedOut || disconnected))
+                throw new FileTransferStartException("局域网连接在开始发送文件时中断或超时。", error);
+            if (timedOut) throw new TimeoutException("文件发送长时间没有进展，连接已关闭。", error);
+            throw;
         }
         finally
         {

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 
 namespace Hinge.App;
 
@@ -8,12 +9,29 @@ internal sealed class AdbProcessGate
 {
     internal static AdbProcessGate Shared { get; } = new();
 
+    private const int SmShuttingDown = 0x2000;
+    private const uint EarlyApplicationShutdown = 0x300;
+    private const uint SemFailCriticalErrors = 0x0001;
     private readonly object _lock = new();
+    private readonly Func<bool> _isSystemShuttingDown;
     private bool _sessionEnding;
+
+    internal AdbProcessGate(Func<bool>? isSystemShuttingDown = null)
+    {
+        _isSystemShuttingDown = isSystemShuttingDown ?? (() => GetSystemMetrics(SmShuttingDown) != 0);
+    }
+
     internal bool SessionEnding
     {
-        get { lock (_lock) return _sessionEnding; }
+        get { lock (_lock) return _sessionEnding || _isSystemShuttingDown(); }
         set { lock (_lock) _sessionEnding = value; }
+    }
+
+    internal static bool InitializeShutdownHandling()
+    {
+        // ADB clients inherit the host's critical error mode at process creation.
+        SetErrorMode(GetErrorMode() | SemFailCriticalErrors);
+        return SetProcessShutdownParameters(EarlyApplicationShutdown, 0);
     }
 
     internal void Start(Process process, CancellationToken cancellationToken, string failureMessage)
@@ -21,11 +39,24 @@ internal sealed class AdbProcessGate
         lock (_lock)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (_sessionEnding)
+            if (_sessionEnding || _isSystemShuttingDown())
                 throw new OperationCanceledException("Windows 正在结束会话，已暂停启动 ADB 和投屏。");
             if (!process.Start()) throw new InvalidOperationException(failureMessage);
         }
     }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern int GetSystemMetrics(int index);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessShutdownParameters(uint level, uint flags);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern uint GetErrorMode();
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern uint SetErrorMode(uint mode);
 
     // The standalone ADB server outlives the adb client that starts it. When
     // Windows closes a session, stop only Hinge's private server (port 5038),
@@ -50,4 +81,3 @@ internal sealed class AdbProcessGate
         catch (ObjectDisposedException) { return false; }
     }
 }
-

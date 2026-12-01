@@ -11,7 +11,8 @@ public sealed class AdbProcessGateTests
     [Fact]
     public async Task SessionEndBlocksLaunchAndCanceledShutdownAllowsItAgain()
     {
-        var gate = new AdbProcessGate { SessionEnding = true };
+        bool systemShuttingDown = true;
+        var gate = new AdbProcessGate(() => systemShuttingDown);
         using var process = new Process
         {
             StartInfo = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c exit 0")
@@ -20,6 +21,10 @@ public sealed class AdbProcessGateTests
                 CreateNoWindow = true
             }
         };
+        Assert.True(gate.SessionEnding);
+        Assert.Throws<OperationCanceledException>(() => gate.Start(process, CancellationToken.None, "launch failed"));
+        systemShuttingDown = false;
+        gate.SessionEnding = true;
         Assert.Throws<OperationCanceledException>(() => gate.Start(process, CancellationToken.None, "launch failed"));
 
         gate.SessionEnding = false;

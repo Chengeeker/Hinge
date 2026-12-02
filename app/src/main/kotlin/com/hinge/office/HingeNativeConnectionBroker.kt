@@ -1300,6 +1300,12 @@ class HingeNativeConnectionBroker(
         return try {
             transfer.output.flush()
             transfer.output.close()
+            if (transfer.bytesReceived != transfer.fileSize || transfer.tempFile.length() != transfer.fileSize) {
+                transfer.tempFile.delete()
+                logIncomingTransferTiming(transfer, "incomplete")
+                emitIncomingTransferFailed(connection, transfer, "收到的文件大小不完整")
+                return true
+            }
             val expected = json.optString("sha256").ifEmpty { transfer.expectedHash }
             val actual = if (transfer.hash != null && transfer.hashIsContiguous) {
                 transfer.hash!!.digest().joinToString("") { "%02x".format(it) }
@@ -1313,8 +1319,7 @@ class HingeNativeConnectionBroker(
                 emitIncomingTransferFailed(connection, transfer, "文件校验失败")
                 return true
             }
-            if (transfer.finalFile.exists()) transfer.finalFile.delete()
-            transfer.tempFile.renameTo(transfer.finalFile)
+            android.system.Os.rename(transfer.tempFile.absolutePath, transfer.finalFile.absolutePath)
             logIncomingTransferTiming(transfer, "completed")
             diagnostics.log(
                 "incoming_transfer_completed",

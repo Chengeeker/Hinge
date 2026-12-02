@@ -2238,7 +2238,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
         result.success(if (opened) "opened" else "failed")
     }
 
-    private fun openFileUsingDefaultApp(file: File, resolvedMime: String): Boolean {
+    internal fun openReceivedWithSystem(path: String): Boolean {
+        val file = File(path)
+        return file.isFile && openFileUsingDefaultApp(file, guessMimeType(file.name), useHingePreference = false)
+    }
+
+    private fun openFileUsingDefaultApp(file: File, resolvedMime: String, useHingePreference: Boolean = true): Boolean {
         try {
             val fileUri = FileProvider.getUriForFile(
                 this@MainActivity,
@@ -2250,9 +2255,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val preferredPackage = getSharedPreferences(DEFAULT_APPS_PREFS, MODE_PRIVATE)
-                .getString(defaultAppKey(resolvedMime), null)
-                ?.takeIf { it.isNotBlank() }
+            val preferredPackage = if (useHingePreference) getSharedPreferences(DEFAULT_APPS_PREFS, MODE_PRIVATE)
+                .getString(defaultAppKey(resolvedMime), null)?.takeIf { it.isNotBlank() } else null
             if (preferredPackage != null) {
                 openIntent.setPackage(preferredPackage)
             }
@@ -2408,10 +2412,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
         result.success(true)
     }
 
-    private fun openReceivedDirectory(path: String?) {
-        if (path.isNullOrBlank()) return
-        try {
-            val directory = File(path).canonicalFile.parentFile ?: return
+    internal fun openReceivedDirectory(path: String?): Boolean {
+        if (path.isNullOrBlank()) return false
+        return try {
+            val directory = File(path).canonicalFile.parentFile ?: return false
             val storageRoot = Environment.getExternalStorageDirectory().canonicalFile
             val rootPath = storageRoot.path.trimEnd(File.separatorChar)
             val directoryPath = directory.path
@@ -2432,8 +2436,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 )
             }
             startActivity(intent)
+            true
         } catch (_: Exception) {
-            startActivity(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
+            false
         }
     }
 

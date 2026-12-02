@@ -34,7 +34,16 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     var message by mutableStateOf("")
     var desktop by mutableStateOf<Map<String, Any?>>(emptyMap())
     var initialized by mutableStateOf(false)
-    var foreground by mutableStateOf(true)
+    var foreground by mutableStateOf(false)
+    private val receivedFiles = mutableStateListOf<ReceivedFile>()
+    internal val receivedFile get() = receivedFiles.firstOrNull()
+
+    internal fun dismissReceivedFile(file: ReceivedFile) { receivedFiles.remove(file) }
+
+    private fun offerReceivedFile(file: ReceivedFile?) {
+        if (file == null || receivedFiles.any { it.id == file.id }) return
+        if (receivedFiles.size < 8) receivedFiles.add(file)
+    }
     var discoveryListening by mutableStateOf(false)
     var discoveryError by mutableStateOf("")
     var connectingDevice by mutableStateOf("")
@@ -145,7 +154,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             }
             recentDevices=withContext(storage){readList("trust_store.json").filter{it.text("trustState")=="trusted"}.sortedByDescending{it.number("lastSeen")}}
             api.call("startNativeSession", identity + mapOf("localPairingCode" to settings.text("localPairingCode"), "listenPort" to 52831))
-            api.call("pendingNativeTransferReceipts").asRows().forEach(::onNative)
+            api.call("pendingNativeTransferReceipts").asRows().forEach { recordTransfer(it, live = false) }
             val active = (api.call("activeTransferHistoryIds") as? List<*>)?.map { it.toString() }?.toSet() ?: emptySet()
             val reconciled = reconcileTransferHistory(history, active)
             if (reconciled != history) {
@@ -331,7 +340,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             else -> if (event.text("event") == "file_received" || event.text("event").startsWith("file_transfer_") || event.text("event").startsWith("transfer_")) recordTransfer(event)
         }
     }
-    private fun recordTransfer(event: Map<String, Any?>) {
+    private fun recordTransfer(event: Map<String, Any?>, live: Boolean = true) {
         val incoming = event.text("event").startsWith("file_")
         val id = if (incoming) "lan-${event.text("transferId")}" else "native-${event.text("taskId")}"
         if (id in suppressedHistory) return
@@ -349,6 +358,9 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             "totalBytes" to event.number("totalBytes", previous.number("totalBytes")),
             "createdAt" to previous.text("createdAt", now), "updatedAt" to now, "error" to event.text("error"))
         history = (listOf(record) + history.filterNot { it.text("id") == id }).take(100)
+        if (kind == "file_received" && previous.text("status") != "completed") {
+            offerReceivedFile(receivedFilePrompt(record, live && foreground))
+        }
         if(status=="transferring"&&event.text("receiptId").isEmpty()) {
             if(historyWrite?.isActive!=true)historyWrite=run{delay(500);persistHistory()}
             return
@@ -401,6 +413,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 withContext(storage){atomicWrite(File(activity.filesDir,"compose-relay-received.json"),JSONObject(journal).toString())}
                 withContext(Dispatchers.Main){
                     relayProgress(id,file.name,file.length(),file.length(),"completed","receive",file.path)
+                    offerReceivedFile(receivedFilePrompt(history.firstOrNull { it.text("id") == "cloud-download-$id" }.orEmpty(), foreground))
                     api.call("showFileReceivedNotification",mapOf("path" to file.path))
                 }
             }) { id, name, bytes, total, stage ->

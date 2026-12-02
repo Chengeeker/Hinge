@@ -1,0 +1,47 @@
+name: Android ARM64 build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/android-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.8.2'
+      - name: Install Android SDK platform
+        run: sdkmanager --install 'platforms;android-37.2'
+      - name: Test and assemble ARM64 release
+        run: |
+          gradle :app:testDebugUnitTest --tests '*.ReceivedFilePromptTest' :app:lintRelease :app:assembleRelease --console=plain
+          cd app/build/outputs/apk/release
+          sha256sum app-release-unsigned.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hinge-android-arm64-unsigned
+          path: |
+            app/build/outputs/apk/release/app-release-unsigned.apk
+            app/build/outputs/apk/release/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

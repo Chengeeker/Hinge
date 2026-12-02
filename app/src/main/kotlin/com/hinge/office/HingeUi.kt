@@ -269,6 +269,9 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             HingeTextField(code,{code=it.filter(Char::isDigit).take(6);error=false},autofocus=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("6 位数字配对码")},isError=error,supportingText={Row(Modifier.fillMaxWidth()){if(error)Text("请输入完整的 6 位数字");Spacer(Modifier.weight(1f));Text("${code.length}/6")}})
         }},confirmButton={HingeFilledButton(onClick={if(code.length!=6)error=true else{model.connectPeer(peer,code);model.pairingRequest=null}}){Text("连接")}},dismissButton={TextButton(onClick={model.pairingRequest=null}){Text("取消")}})
     }
+    if (model.foreground && model.pairingRequest == null && settingsDialog.isEmpty()) {
+        model.receivedFile?.let { file -> ReceivedFileDialog(model, file) }
+    }
     OriginalPermissionPrompts(model){navigate("短信同步")}
     when(settingsDialog){
         "连接安全"->PairingSettings(model){settingsDialog=""}

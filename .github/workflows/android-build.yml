@@ -29,8 +29,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.8.2'
-      - name: Install Android SDK platform
-        run: sdkmanager --install 'platforms;android-37.2'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-37.2 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
       - name: Test and assemble ARM64 release
         run: |
           gradle :app:testDebugUnitTest --tests '*.ReceivedFilePromptTest' :app:lintRelease :app:assembleRelease --console=plain

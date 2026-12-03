@@ -187,11 +187,15 @@ public class TransferManager : IDisposable
             FileName = fileInfo.Name,
             FileSize = fileInfo.Length,
             Sha256 = sha256,
-            DestinationPath = NormalizeDestinationPath(destinationPath)
+            DestinationPath = NormalizeDestinationPath(destinationPath),
+            RequireSaveResult = conn.PeerInfo?.Capabilities?.Contains("file-save-result-v1", StringComparer.Ordinal) == true
         };
 
         // Send FILE_OFFER
         var acceptTcs = new TaskCompletionSource<FileAcceptMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var saveResult = offer.RequireSaveResult
+            ? new TaskCompletionSource<FileSaveResultMessage>(TaskCreationOptions.RunContinuationsAsynchronously)
+            : null;
 
         void OnFrame(object? s, ProtocolFrame frame)
         {
@@ -208,6 +212,11 @@ public class TransferManager : IDisposable
                 var rejection = JsonSerializer.Deserialize<FileAcceptMessage>(frame.Payload);
                 if (rejection?.TransferId == transferId)
                     acceptTcs.TrySetException(new InvalidOperationException($"File transfer rejected: {rejection.Reason}"));
+            }
+            else if (frame.Type == MessageType.FileSaveResult && saveResult != null)
+            {
+                var result = JsonSerializer.Deserialize<FileSaveResultMessage>(frame.Payload);
+                if (result?.TransferId == transferId) saveResult.TrySetResult(result);
             }
         }
 
@@ -460,6 +469,15 @@ public class TransferManager : IDisposable
                 timing.CompleteTicks += Stopwatch.GetTimestamp() - phaseStart;
 #endif
 
+                if (saveResult != null)
+                {
+                    phase = "save_result";
+                    deadline.CancelAfter(_sendIdleTimeout);
+                    var result = await saveResult.Task.WaitAsync(transferToken).ConfigureAwait(false);
+                    if (!result.Success)
+                        throw new InvalidOperationException(string.IsNullOrWhiteSpace(result.Error) ? "手机未能保存文件。" : result.Error);
+                }
+
                 var finalProg = new TransferProgress
                 {
                     TransferId = transferId,
@@ -485,6 +503,8 @@ public class TransferManager : IDisposable
             _log?.Invoke($"file_send_interrupted transferId={transferId} phase={phase} " +
                 $"bytes={bytesSent} size={fileInfo.Length} disconnected={disconnected} " +
                 $"timeout={timedOut} cancelled={cts.IsCancellationRequested} error={error.GetType().Name}");
+            if (phase == "save_result" && !cts.IsCancellationRequested)
+                throw new IOException("未收到手机保存确认，请查看手机传输记录。", error);
             if (cts.IsCancellationRequested || timedOut || disconnected) conn.Dispose();
             cts.Token.ThrowIfCancellationRequested();
             if (bytesSent == 0 && phase != "complete" && (timedOut || disconnected))

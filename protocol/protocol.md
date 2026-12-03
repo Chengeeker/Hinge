@@ -90,10 +90,11 @@ Hinge Protocol 采用分层解耦架构：
 | `0x0031` | `FILE_ACCEPT` | JSON | Transfer | 接受文件邀约并指定断点 offset |
 | `0x0032` | `FILE_REJECT` | JSON | Transfer | 拒绝接收文件 |
 | `0x0033` | `FILE_CHUNK` | Binary | Transfer | 28B子头 + 默认 2MiB 分块流；接收端兼容更小旧分块 |
-| `0x0034` | `FILE_COMPLETE` | JSON | Transfer | 文件传输完毕确认与哈希对齐 |
+| `0x0034` | `FILE_COMPLETE` | JSON | Transfer | 发送端数据结束与 SHA-256 摘要 |
 | `0x0035` | `SYNC_MANIFEST_REQ` | JSON | Sync | 请求目录同步清单 |
 | `0x0036` | `SYNC_MANIFEST_RESP`| JSON | Sync | 应答目录同步清单 |
 | `0x0037` | `SYNC_PULL_REQ` | JSON | Sync | 差量文件拉取请求 |
+| `0x0038` | `FILE_SAVE_RESULT` | JSON | Transfer | 支持保存确认的接收端回报校验及落盘结果 |
 | `0x0040` | 已废弃（保留编号） | — | — | 旧剪贴板同步帧；不得用于新功能 |
 | `0x0050` | `REMOTE_INPUT` | Binary | Remote | 16B 遥控键鼠事件或公开挑战 |
 | `0x0051` | `SECURE_REMOTE_INPUT` | Binary | Remote | AES-256-GCM 加密遥控事件 |
@@ -141,6 +142,12 @@ EnvelopeVersion (1B) + Flags (1B, must be 0) + InnerMessageType (2B, big-endian)
 
 该能力只改变摘要计算时机，不改变 `FILE_ACCEPT`、`FILE_CHUNK` 子头、`FILE_COMPLETE` 或
 旧版互操作语义；BLE 仍然只是唤醒通道，不能承载文件数据。
+
+Android 接收端声明 `file-save-result-v1` 后，Windows 发送端可在 `FILE_OFFER` 加上
+`requireSaveResult: true`。接收端校验大小和 SHA-256 并成功原子更名后，在原会话上发送
+`FILE_SAVE_RESULT`，包含 `transferId`、`success: true`。校验或保存失败时发送
+`success: false` 和 `error`。发送端按连接与传输 ID 匹配结果，只有收到肯定确认才标记完成。
+等待超时或断线时结果未知，须以接收端记录确认。未声明能力的接收端沿用原协议。
 
 ### 3.1 工作区工具命令 (`TOOL_COMMAND` / `TOOL_RESULT`)
 

@@ -111,10 +111,12 @@ private object HingeProtocol {
     const val fileReject = 0x0032
     const val fileChunk = 0x0033
     const val fileComplete = 0x0034
+    const val fileSaveResult = 0x0038
     const val toolCommand = 0x0080
     const val compressedControl = 0x0082
     const val compressionCapability = "control-compression-zlib-v1"
     const val streamingFileHashCapability = "streaming-file-hash-v1"
+    const val fileSaveResultCapability = "file-save-result-v1"
     val magic = byteArrayOf(0x4f, 0x53, 0x50, 0x31)
 }
 
@@ -133,6 +135,7 @@ private const val FOREGROUND_CONNECTION_TIMEOUT_MS = 45_000L
 private const val BACKGROUND_CONNECTION_SUSPEND_AFTER_MS = 180_000L
 private const val FOREGROUND_RECOVERY_GRACE_MS = 15_000L
 private const val FOREGROUND_RESUME_PROBE_MS = 5_000L
+private const val INCOMING_TRANSFER_IDLE_MS = 30_000L
 private const val FOREGROUND_RECOVERY_HEARTBEAT_INTERVAL_MS = 1_000L
 private val RECONNECT_BACKOFF_MS = longArrayOf(
     2_000L,
@@ -198,6 +201,7 @@ private data class NativeIncomingTransfer(
     val fileName: String,
     val fileSize: Long,
     val expectedHash: String,
+    val requireSaveResult: Boolean,
     val tempFile: File,
     val finalFile: File,
     val output: java.io.FileOutputStream,
@@ -1170,6 +1174,7 @@ class HingeNativeConnectionBroker(
                 fileName = fileName,
                 fileSize = size,
                 expectedHash = json.optString("sha256"),
+                requireSaveResult = json.optBoolean("requireSaveResult"),
                 tempFile = tempFile,
                 finalFile = finalFile,
                 output = java.io.FileOutputStream(tempFile, true),
@@ -1185,6 +1190,7 @@ class HingeNativeConnectionBroker(
             )
             incomingTransfers[transferId]?.let { runCatching { it.output.close() } }
             incomingTransfers[transferId] = transfer
+            connection.noteIncomingTransferProgress()
             connection.sendJson(
                 HingeProtocol.fileAccept,
                 JSONObject().apply {
@@ -1237,6 +1243,7 @@ class HingeNativeConnectionBroker(
         if (payload.size < 28) return false
         val transferId = uuidString(payload.copyOfRange(0, 16))
         val transfer = incomingTransfers[transferId] ?: return false
+        if (transfer.connectionId != connection.connectionId) return false
         return try {
             val chunkOffset = ByteBuffer.wrap(payload, 20, 8)
                 .order(ByteOrder.BIG_ENDIAN)
@@ -1296,7 +1303,9 @@ class HingeNativeConnectionBroker(
     ): Boolean {
         val json = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return false
         val transferId = json.optString("transferId").trim()
-        val transfer = incomingTransfers.remove(transferId) ?: return false
+        val transfer = incomingTransfers[transferId] ?: return false
+        if (transfer.connectionId != connection.connectionId ||
+            !incomingTransfers.remove(transferId, transfer)) return false
         return try {
             transfer.output.flush()
             transfer.output.close()
@@ -1320,6 +1329,7 @@ class HingeNativeConnectionBroker(
                 return true
             }
             android.system.Os.rename(transfer.tempFile.absolutePath, transfer.finalFile.absolutePath)
+            sendIncomingSaveResult(connection, transfer)
             logIncomingTransferTiming(transfer, "completed")
             diagnostics.log(
                 "incoming_transfer_completed",
@@ -1366,6 +1376,7 @@ class HingeNativeConnectionBroker(
         transfer: NativeIncomingTransfer,
         reason: String,
     ) {
+        sendIncomingSaveResult(connection, transfer, reason)
         runCatching {
             HingeFileTransferNotifier.cancelProgress(appContext, transfer.finalFile.absolutePath.hashCode())
         }
@@ -1379,9 +1390,22 @@ class HingeNativeConnectionBroker(
                 "name" to transfer.fileName,
                 "bytesTransferred" to transfer.bytesReceived,
                 "totalBytes" to transfer.fileSize,
-                "reason" to reason,
+                "error" to reason,
             ),
         )
+    }
+
+    private fun sendIncomingSaveResult(
+        connection: NativeConnection,
+        transfer: NativeIncomingTransfer,
+        error: String? = null,
+    ) {
+        if (!transfer.requireSaveResult) return
+        connection.sendJson(HingeProtocol.fileSaveResult, JSONObject().apply {
+            put("transferId", transfer.transferId)
+            put("success", error == null)
+            if (error != null) put("error", error)
+        })
     }
 
     private fun logIncomingTransferTiming(
@@ -1847,6 +1871,7 @@ class HingeNativeConnectionBroker(
             private set
         @Volatile
         private var lastInboundAt = SystemClock.elapsedRealtime()
+        @Volatile private var incomingTransferProgressAt = -1L
         private var lastHeartbeatAt = SystemClock.elapsedRealtime()
         private var lastHeartbeatWasBackground = false
         private val writeLock = Any()
@@ -1986,10 +2011,15 @@ class HingeNativeConnectionBroker(
                 }
                 val payload = ByteArray(payloadLength)
                 val readStarted = SystemClock.elapsedRealtimeNanos()
-                if (!readFully(input, payload)) break
+                val onRead = if (type == HingeProtocol.fileChunk && isReady && payloadLength >= 28) {
+                    ::noteIncomingTransferProgress
+                } else {
+                    null
+                }
+                if (!readFully(input, payload, onRead)) break
                 if (type == HingeProtocol.fileChunk && payload.size >= 28) {
                     val transferId = uuidString(payload.copyOfRange(0, 16))
-                    incomingTransfers[transferId]?.let { transfer ->
+                    incomingTransfers[transferId]?.takeIf { it.connectionId == connectionId }?.let { transfer ->
                         transfer.readElapsedNs +=
                             SystemClock.elapsedRealtimeNanos() - readStarted
                     }
@@ -2261,9 +2291,25 @@ class HingeNativeConnectionBroker(
         @Synchronized
         private fun expireForegroundProbe(probe: Any) {
             if (closed || foregroundProbe !== probe) return
+            val remaining = incomingTransferGrace(SystemClock.elapsedRealtime())
+            if (remaining > 0L) {
+                scheduler.schedule({ expireForegroundProbe(probe) }, remaining, TimeUnit.MILLISECONDS)
+                return
+            }
             foregroundProbe = null
             diagnostics.log("foreground_probe_timeout")
             close(false, "foreground_probe_timeout")
+        }
+
+        fun noteIncomingTransferProgress() {
+            incomingTransferProgressAt = SystemClock.elapsedRealtime()
+        }
+
+        private fun incomingTransferGrace(now: Long): Long {
+            val progressAt = incomingTransferProgressAt
+            val remaining = INCOMING_TRANSFER_IDLE_MS - (now - progressAt)
+            return if (progressAt >= 0L && remaining > 0L &&
+                incomingTransfers.values.any { it.connectionId == connectionId }) remaining else 0L
         }
 
         private fun heartbeat() {
@@ -2284,7 +2330,9 @@ class HingeNativeConnectionBroker(
                 now - lastHeartbeatAt > FOREGROUND_CONNECTION_TIMEOUT_MS
             lastHeartbeatAt = now
             lastHeartbeatWasBackground = background
-            if (background && elapsed > BACKGROUND_CONNECTION_SUSPEND_AFTER_MS) {
+            if (incomingTransferGrace(now) > 0L) {
+                // A PONG can be queued behind a partially read FILE_CHUNK.
+            } else if (background && elapsed > BACKGROUND_CONNECTION_SUSPEND_AFTER_MS) {
                 if (state != "suspended") {
                     interactiveRecoveryStartedAt = 0L
                     updateState("suspended")
@@ -2353,6 +2401,7 @@ class HingeNativeConnectionBroker(
             val capabilities = JSONArray()
                 .put(HingeProtocol.compressionCapability)
                 .put(HingeProtocol.streamingFileHashCapability)
+                .put(HingeProtocol.fileSaveResultCapability)
             val proof = if (ack) createProof(remotePairingCode, peerChallenge) else ""
             if (peerPairingRequired && proof.isNotEmpty()) pairingProofSent = true
             return JSONObject().apply {
@@ -2412,13 +2461,14 @@ class HingeNativeConnectionBroker(
             "remoteAddress" to address,
         )
 
-        private fun readFully(input: InputStream, target: ByteArray): Boolean {
+        private fun readFully(input: InputStream, target: ByteArray, onRead: (() -> Unit)? = null): Boolean {
             var offset = 0
             while (offset < target.size) {
                 val count = input.read(target, offset, target.size - offset)
                 if (count < 0) return false
                 if (count == 0) continue
                 offset += count
+                onRead?.invoke()
             }
             return true
         }

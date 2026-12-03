@@ -157,6 +157,32 @@ class BackgroundConnectionTest {
         assertNull(broker.connectionState("test-0"))
     }
 
+    @Test fun foregroundProbeWaitsForReceivingFileUntilProgressStalls() {
+        val connection = connection()
+        val id = UUID.randomUUID().toString()
+        val offer = JSONObject().put("transferId", id).put("fileName", "$id.txt").put("fileSize", 16)
+        assertTrue(ReflectionHelpers.callInstanceMethod<Boolean>(
+            broker, "handleIncomingOffer",
+            ReflectionHelpers.ClassParameter.from(connection.javaClass, connection),
+            ReflectionHelpers.ClassParameter.from(ByteArray::class.java, offer.toString().toByteArray()),
+        ))
+        broker.revalidateForegroundSessions()
+        val probe = get<Any>(connection, "foregroundProbe")
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(6))
+        expireProbe(connection, probe)
+        assertSame(probe, get<Any>(connection, "foregroundProbe"))
+
+        call(connection, "noteIncomingTransferProgress")
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(25))
+        expireProbe(connection, probe)
+        assertFalse(get<Boolean>(connection, "closed"))
+
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(6))
+        expireProbe(connection, probe)
+        assertTrue(get<Boolean>(connection, "closed"))
+        call(connection, "finishInterruptedIncomingTransfers")
+    }
+
     @Test fun newConnectedSessionReplacesOldSuspendedDuplicate() {
         val old = connection()
         val fresh = connection()

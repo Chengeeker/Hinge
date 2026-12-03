@@ -53,6 +53,10 @@ public class FileOfferMessage
 
     [JsonPropertyName("destinationPath")]
     public string DestinationPath { get; set; } = string.Empty;
+
+    [JsonPropertyName("requireSaveResult")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequireSaveResult { get; set; }
 }
 
 public class FileAcceptMessage
@@ -83,6 +87,18 @@ public class FileCompleteMessage
 
     [JsonPropertyName("error")]
     public string Error { get; set; } = string.Empty;
+}
+
+public sealed class FileSaveResultMessage
+{
+    [JsonPropertyName("transferId")]
+    public string TransferId { get; set; } = string.Empty;
+
+    [JsonPropertyName("success")]
+    public bool Success { get; set; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
 }
 
 public class TransferProgress

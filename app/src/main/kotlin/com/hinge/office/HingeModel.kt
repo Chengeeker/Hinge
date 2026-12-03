@@ -357,7 +357,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             "direction" to if (incoming) "receive" else "send", "status" to status,
             "bytesTransferred" to event.number("bytesTransferred", event.number("bytes", previous.number("bytesTransferred"))),
             "totalBytes" to event.number("totalBytes", previous.number("totalBytes")),
-            "createdAt" to previous.text("createdAt", now), "updatedAt" to now, "error" to event.text("error"))
+            "createdAt" to previous.text("createdAt", now), "updatedAt" to now, "error" to event.text("error", event.text("reason")))
         history = (listOf(record) + history.filterNot { it.text("id") == id }).take(100)
         if (kind == "file_received" && previous.text("status") != "completed") {
             offerReceivedFile(receivedFilePrompt(record, live && foreground))

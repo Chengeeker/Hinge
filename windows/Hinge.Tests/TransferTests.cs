@@ -10,6 +10,75 @@ namespace Hinge.Tests;
 public class TransferTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task SendingToSaveResultPeerWaitsForMatchingReceipt(bool? saved)
+    {
+        var directory = Directory.CreateTempSubdirectory("hinge-save-result-");
+        try
+        {
+            string file = Path.Combine(directory.FullName, "test.txt");
+            File.WriteAllText(file, "verify the saved file");
+            var store = new TrustStore(Path.Combine(directory.FullName, "trust.json"));
+            using var sender = new SessionManager(new DeviceIdentity { DeviceId = "sender", Name = "Sender" }, store, 0);
+            using var receiver = new SessionManager(new DeviceIdentity { DeviceId = "receiver", Name = "Receiver" }, store, 0);
+            using var transfer = new TransferManager(directory.FullName, null, TimeSpan.FromSeconds(3));
+            var complete = new TaskCompletionSource<(SessionConnection Connection, string TransferId)>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var offerReceived = new TaskCompletionSource<FileOfferMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            receiver.MessageReceived += async (_, e) =>
+            {
+                if (e.Frame.Type == MessageType.FileOffer)
+                {
+                    var offer = JsonSerializer.Deserialize<FileOfferMessage>(e.Frame.Payload)!;
+                    offerReceived.TrySetResult(offer);
+                    await e.Connection.SendJsonAsync(MessageType.FileAccept, new FileAcceptMessage { TransferId = offer.TransferId });
+                }
+                else if (e.Frame.Type == MessageType.FileComplete)
+                {
+                    var message = JsonSerializer.Deserialize<FileCompleteMessage>(e.Frame.Payload)!;
+                    complete.TrySetResult((e.Connection, message.TransferId));
+                }
+            };
+            receiver.StartListener();
+            using var connection = await sender.ConnectToPeerAsync(IPAddress.Loopback, receiver.ListeningPort);
+            var handshakeDeadline = DateTime.UtcNow.AddSeconds(5);
+            while ((!connection.IsSessionReady || receiver.ConnectionForDevice("sender") == null) &&
+                DateTime.UtcNow < handshakeDeadline)
+                await Task.Delay(20);
+            Assert.True(connection.IsSessionReady);
+            typeof(SessionConnection).GetProperty(nameof(SessionConnection.PeerInfo))!.SetValue(connection,
+                connection.PeerInfo! with { Capabilities = new[] { "file-save-result-v1" } });
+            var sending = transfer.SendFileAsync(connection, file);
+            var (peer, transferId) = await complete.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True((await offerReceived.Task).RequireSaveResult);
+            Assert.False(sending.IsCompleted);
+
+            await peer.SendJsonAsync(MessageType.FileSaveResult,
+                new FileSaveResultMessage { TransferId = Guid.NewGuid().ToString(), Success = true });
+            if (saved.HasValue)
+            {
+                await peer.SendJsonAsync(MessageType.FileSaveResult,
+                    new FileSaveResultMessage { TransferId = transferId, Success = saved.Value, Error = "文件保存失败" });
+                if (saved.Value)
+                    Assert.Equal(transferId, await sending.WaitAsync(TimeSpan.FromSeconds(5)));
+                else
+                    Assert.Equal("文件保存失败", (await Assert.ThrowsAsync<InvalidOperationException>(() => sending)).Message);
+            }
+            else
+            {
+                Assert.Contains("未收到手机保存确认", (await Assert.ThrowsAsync<IOException>(() => sending)).Message);
+                Assert.Equal(SessionState.Connected, connection.State);
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task FileOfferWithoutAcceptance_ClosesStaleSessionAndAllowsFreshSend(bool disconnect)

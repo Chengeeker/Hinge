@@ -47,7 +47,6 @@ import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
-import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import android.media.ImageReader
 import android.media.MediaMetadataRetriever
@@ -183,20 +182,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         configureNative()
         cleanupSharedFileCache()
         handleShareIntent(intent)
-        // A notification click can create the activity from a cold start.
-        // Handle the same deep link path as onNewIntent so the directory
-        // shortcut works whether Flutter is already running or not.
-        when (intent?.action) {
-            ACTION_OPEN_RECEIVED_DIRECTORY -> {
-                openReceivedDirectory(intent.getStringExtra(EXTRA_RECEIVED_FILE_PATH))
-            }
-            ACTION_OPEN_RECEIVED_FILE -> {
-                openReceivedFile(
-                    intent.getStringExtra(EXTRA_RECEIVED_FILE_PATH),
-                    intent.getStringExtra(EXTRA_RECEIVED_FILE_MIME),
-                )
-            }
-        }
+        handleReceivedFileNotification(intent)
     }
 
     private var gameProfileBridge: GameProfileBridge? = null
@@ -332,17 +318,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             startConnectionService(HingeForegroundService.ACTION_WAKE)
         }
         handleShareIntent(intent)
-        when (intent.action) {
-            ACTION_OPEN_RECEIVED_DIRECTORY -> {
-                openReceivedDirectory(intent.getStringExtra(EXTRA_RECEIVED_FILE_PATH))
-            }
-            ACTION_OPEN_RECEIVED_FILE -> {
-                openReceivedFile(
-                    intent.getStringExtra(EXTRA_RECEIVED_FILE_PATH),
-                    intent.getStringExtra(EXTRA_RECEIVED_FILE_MIME),
-                )
-            }
-        }
+        handleReceivedFileNotification(intent)
     }
 
     /**
@@ -2184,46 +2160,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
         )
     }
 
-    private fun receivedDirectoryIntent(path: String): PendingIntent {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            action = ACTION_OPEN_RECEIVED_DIRECTORY
-            putExtra(EXTRA_RECEIVED_FILE_PATH, path)
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_IMMUTABLE
-            } else {
-                0
-            }
-        return PendingIntent.getActivity(this, path.hashCode(), intent, flags)
-    }
-
-    private fun receivedFileIntent(path: String, mimeType: String): PendingIntent {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            action = ACTION_OPEN_RECEIVED_FILE
-            putExtra(EXTRA_RECEIVED_FILE_PATH, path)
-            putExtra(EXTRA_RECEIVED_FILE_MIME, mimeType)
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_IMMUTABLE
-            } else {
-                0
-            }
-        return PendingIntent.getActivity(this, path.hashCode(), intent, flags)
-    }
-
-    private fun openReceivedFile(path: String?, mimeType: String?) {
-        if (path.isNullOrBlank()) return
+    private fun handleReceivedFileNotification(intent: Intent?) {
+        val path = intent?.let(HingeFileTransferNotifier::notificationFilePath) ?: return
         val file = File(path)
-        if (!file.exists() || !file.isFile) return
-        val resolvedMime = mimeType?.takeIf { it.isNotBlank() } ?: guessMimeType(file.name)
-        if (!openFileUsingDefaultApp(file, resolvedMime)) {
-            // Keep the received-file notification useful if an OEM handler or
-            // FileProvider rejects the view intent.
-            openReceivedDirectory(path)
+        if (!file.isFile || file.extension.equals("apk", true) || !openFileUsingDefaultApp(file, guessMimeType(file.name))) {
+            model.receivedLocation = path
         }
     }
 
@@ -2234,13 +2175,30 @@ class MainActivity : androidx.activity.ComponentActivity() {
             result.success("missing")
             return
         }
+        if (file.extension.equals("apk", true)) {
+            result.success(openReceivedWithSystem(path).name.lowercase(Locale.ROOT))
+            return
+        }
         val opened = openFileUsingDefaultApp(file, guessMimeType(file.name))
         result.success(if (opened) "opened" else "failed")
     }
 
-    internal fun openReceivedWithSystem(path: String): Boolean {
+    internal fun openReceivedWithSystem(path: String): ReceivedOpenResult {
         val file = File(path)
-        return file.isFile && openFileUsingDefaultApp(file, guessMimeType(file.name), useHingePreference = false)
+        if (!file.isFile) return ReceivedOpenResult.Missing
+        if (file.extension.equals("apk", true) && Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            return try {
+                startActivity(unknownAppsSettingsIntent(packageName))
+                ReceivedOpenResult.Authorize
+            } catch (_: ActivityNotFoundException) {
+                ReceivedOpenResult.PermissionUnavailable
+            } catch (_: SecurityException) {
+                ReceivedOpenResult.PermissionUnavailable
+            }
+        }
+        return if (openFileUsingDefaultApp(file, guessMimeType(file.name), useHingePreference = false)) {
+            ReceivedOpenResult.Opened
+        } else ReceivedOpenResult.Failed
     }
 
     private fun openFileUsingDefaultApp(file: File, resolvedMime: String, useHingePreference: Boolean = true): Boolean {
@@ -2250,10 +2208,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 "${applicationContext.packageName}.fileprovider",
                 file,
             )
-            val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(fileUri, resolvedMime)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val openIntent = receivedFileViewIntent(fileUri, file.name, resolvedMime).apply {
+                if (useHingePreference) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             val preferredPackage = if (useHingePreference) getSharedPreferences(DEFAULT_APPS_PREFS, MODE_PRIVATE)
                 .getString(defaultAppKey(resolvedMime), null)?.takeIf { it.isNotBlank() } else null
@@ -2264,6 +2220,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 startActivity(openIntent)
                 return true
             } catch (_: ActivityNotFoundException) {
+                if (!useHingePreference) return false
                 if (preferredPackage != null) {
                     val editIntent = Intent(Intent.ACTION_EDIT).apply {
                         setDataAndType(fileUri, resolvedMime)
@@ -2410,36 +2367,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
             .putString(type.lowercase(Locale.ROOT), packageName)
             .apply()
         result.success(true)
-    }
-
-    internal fun openReceivedDirectory(path: String?): Boolean {
-        if (path.isNullOrBlank()) return false
-        return try {
-            val directory = File(path).canonicalFile.parentFile ?: return false
-            val storageRoot = Environment.getExternalStorageDirectory().canonicalFile
-            val rootPath = storageRoot.path.trimEnd(File.separatorChar)
-            val directoryPath = directory.path
-            val relativePath = if (directoryPath.startsWith(rootPath + File.separator)) {
-                directoryPath.removePrefix(rootPath + File.separator)
-                    .replace(File.separatorChar, '/')
-            } else {
-                ""
-            }
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && relativePath.isNotEmpty()) {
-                intent.putExtra(
-                    DocumentsContract.EXTRA_INITIAL_URI,
-                    DocumentsContract.buildTreeDocumentUri(
-                        "com.android.externalstorage.documents",
-                        "primary:$relativePath",
-                    ),
-                )
-            }
-            startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
-        }
     }
 
     private fun hasCalendarPermission(): Boolean {
@@ -4699,14 +4626,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private val RECENT_GENERIC_MIME_TYPES = setOf(
             "application/octet-stream", "binary/octet-stream", "unknown/unknown",
         )
-        private const val ACTION_OPEN_RECEIVED_DIRECTORY =
-            "com.hinge.office.OPEN_RECEIVED_DIRECTORY"
-        private const val ACTION_OPEN_RECEIVED_FILE =
-            HingeFileTransferNotifier.ACTION_OPEN_RECEIVED_FILE
-        private const val EXTRA_RECEIVED_FILE_PATH =
-            HingeFileTransferNotifier.EXTRA_RECEIVED_FILE_PATH
-        private const val EXTRA_RECEIVED_FILE_MIME =
-            HingeFileTransferNotifier.EXTRA_RECEIVED_FILE_MIME
         private const val FILE_CHANNEL_ID = HingeFileTransferNotifier.CHANNEL_ID
         private const val DEFAULT_APPS_PREFS = "default_apps"
     }

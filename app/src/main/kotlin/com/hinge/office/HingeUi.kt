@@ -129,7 +129,14 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
 
     fun closeRoute(expected: String) {
         val next = popHingeRoute(routes, expected)
-        if (next !== routes) routes = ArrayList(next)
+        if (next !== routes) {
+            routes = ArrayList(next)
+            if (expected == RECEIVED_FILE_LOCATION) model.receivedLocation = null
+        }
+    }
+
+    LaunchedEffect(model.receivedLocation) {
+        if (model.receivedLocation != null) navigate(RECEIVED_FILE_LOCATION)
     }
 
     val floating = model.settings["floatingCapsuleNavigation"] == true
@@ -269,7 +276,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             HingeTextField(code,{code=it.filter(Char::isDigit).take(6);error=false},autofocus=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("6 位数字配对码")},isError=error,supportingText={Row(Modifier.fillMaxWidth()){if(error)Text("请输入完整的 6 位数字");Spacer(Modifier.weight(1f));Text("${code.length}/6")}})
         }},confirmButton={HingeFilledButton(onClick={if(code.length!=6)error=true else{model.connectPeer(peer,code);model.pairingRequest=null}}){Text("连接")}},dismissButton={TextButton(onClick={model.pairingRequest=null}){Text("取消")}})
     }
-    if (model.foreground && model.pairingRequest == null && settingsDialog.isEmpty()) {
+    if (model.pairingRequest == null && settingsDialog.isEmpty() && model.receivedLocation == null) {
         model.receivedFile?.let { file -> ReceivedFileDialog(model, file) }
     }
     OriginalPermissionPrompts(model){navigate("短信同步")}
@@ -318,6 +325,8 @@ private fun HingePushedPage(model: HingeModel, route: String, active: Boolean, o
                 "默认应用" -> OriginalDefaultApps(model)
                 "Cloud Relay" -> RelaySettingsPage(model)
                 "按键预设" -> PresetsPage(model)
+                RECEIVED_FILE_LOCATION -> model.receivedLocation?.let { ReceivedFileLocation(model, it) }
+                    ?: Text("请从接收提示或通知打开文件位置。", Modifier.padding(16.dp))
             }
         }
     }

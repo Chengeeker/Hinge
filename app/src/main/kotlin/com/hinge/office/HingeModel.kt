@@ -37,6 +37,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     var foreground by mutableStateOf(false)
     private val receivedFiles = mutableStateListOf<ReceivedFile>()
     internal val receivedFile get() = receivedFiles.firstOrNull()
+    internal var receivedLocation by mutableStateOf<String?>(null)
 
     internal fun dismissReceivedFile(file: ReceivedFile) { receivedFiles.remove(file) }
 

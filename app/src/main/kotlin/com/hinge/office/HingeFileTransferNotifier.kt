@@ -14,9 +14,14 @@ import java.io.File
 /** Shared received-file notification path for Activity and background receiver. */
 internal object HingeFileTransferNotifier {
     const val ACTION_OPEN_RECEIVED_FILE = "com.hinge.office.OPEN_RECEIVED_FILE"
+    const val ACTIVITY_ALIAS = "com.hinge.office.ReceivedFileNotification"
     const val EXTRA_RECEIVED_FILE_PATH = "com.hinge.office.RECEIVED_FILE_PATH"
-    const val EXTRA_RECEIVED_FILE_MIME = "com.hinge.office.RECEIVED_FILE_MIME"
     const val CHANNEL_ID = "hinge_file_transfer"
+
+    fun notificationFilePath(intent: Intent): String? {
+        if (intent.action != ACTION_OPEN_RECEIVED_FILE || intent.component?.className != ACTIVITY_ALIAS) return null
+        return intent.getStringExtra(EXTRA_RECEIVED_FILE_PATH)?.takeIf { it.isNotBlank() }
+    }
 
     fun showProgress(context: Context, notificationId: Int, fileName: String, received: Long, total: Long) {
         if (!hasNotificationPermission(context)) return
@@ -61,11 +66,10 @@ internal object HingeFileTransferNotifier {
         val appContext = context.applicationContext
         val manager = appContext.getSystemService(NotificationManager::class.java)
         ensureChannel(manager)
-        val mimeType = HingeMimeDetector.fromName(file.name)
-        val intent = Intent(appContext, MainActivity::class.java).apply {
+        val intent = Intent().apply {
+            setClassName(appContext, ACTIVITY_ALIAS)
             action = ACTION_OPEN_RECEIVED_FILE
             putExtra(EXTRA_RECEIVED_FILE_PATH, file.absolutePath)
-            putExtra(EXTRA_RECEIVED_FILE_MIME, mimeType)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_NEW_TASK
@@ -92,7 +96,7 @@ internal object HingeFileTransferNotifier {
             builder
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("收到文件")
-                .setContentText("${file.name} · 点击使用默认应用打开")
+                .setContentText(if (file.extension.equals("apk", true)) "${file.name} · 点击查看安装包" else "${file.name} · 点击打开")
                 .setCategory(Notification.CATEGORY_PROGRESS)
                 .setAutoCancel(true)
                 // MainActivity may also refresh this notification when Flutter

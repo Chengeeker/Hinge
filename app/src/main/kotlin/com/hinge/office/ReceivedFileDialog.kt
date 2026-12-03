@@ -107,15 +107,15 @@ internal fun ReceivedFileDialog(model: HingeModel, file: ReceivedFile) {
             Row {
                 TextButton(onClick = ::dismiss) { Text("取消") }
                 TextButton(onClick = {
-                    if (activity.openReceivedDirectory(file.path)) dismiss()
-                    else error = "无法定位目录。文件位于 ${File(file.path).parent.orEmpty()}"
+                    model.receivedLocation = file.path
+                    dismiss()
                 }) { Text("查看") }
             }
         },
         confirmButton = {
             HingeFilledButton(onClick = {
-                if (activity.openReceivedWithSystem(file.path)) dismiss()
-                else error = "文件已移动，或系统没有可用的打开方式。"
+                val result = activity.openReceivedWithSystem(file.path)
+                if (result == ReceivedOpenResult.Opened) dismiss() else error = result.message
             }) { Text("打开") }
         },
     )

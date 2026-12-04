@@ -1,6 +1,7 @@
 package com.hinge.office
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ConnectedDevicesTest {
@@ -23,6 +24,17 @@ class ConnectedDevicesTest {
                 session("desktop-2", "sleep", "suspended"), session("desktop-3", "pending", "connecting"),
                 session("", "anonymous"), ready))
         )
+    }
+
+    @Test fun touchpadResumesOnlyWithAReadySessionForItsSelectedDevice() {
+        val original = session("desktop-1", "old")
+        val checking = session("desktop-1", "old", "suspended")
+        val other = session("desktop-2", "unrelated")
+        val replacement = session("DESKTOP-1", "new")
+        assertEquals(original, readyRemotePeer(original, listOf(other, replacement, original)))
+        assertNull(readyRemotePeer(original, listOf(other, checking, replacement + ("state" to "authenticating"))))
+        assertEquals(replacement, readyRemotePeer(original, listOf(other, checking, replacement)))
+        assertNull(readyRemotePeer(emptyMap(), listOf(other, replacement)))
     }
 
     @Test fun twoDifferentDeviceIdsWithTheSameNameRemainSeparate() {

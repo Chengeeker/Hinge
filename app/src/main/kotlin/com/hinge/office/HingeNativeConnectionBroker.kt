@@ -418,7 +418,7 @@ class HingeNativeConnectionBroker(
         physicalNetworkAvailable = true
         physicalNetwork = network
         if (previous == null || previous != network) {
-            diagnostics.log("lan_network_changed")
+            diagnostics.log("lan_network_changed", mapOf("previous" to previous, "network" to network))
             // The listener may have been created before Android's process
             // network policy changed (for example while a VPN was starting).
             // Recreate it after the service has selected the physical LAN so

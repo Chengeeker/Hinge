@@ -35,7 +35,7 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - name: Test and assemble ARM64 release
         run: |
-          gradle :app:testDebugUnitTest --tests '*.ReceivedFilePromptTest' --tests '*.BackgroundConnectionTest.foregroundProbeWaitsForReceivingFileUntilProgressStalls*' --tests '*.DesktopStreamTest' --tests '*.UnifiedFontSizeTest.longDeviceNamesFitNarrowRowsAndPairingContent' --tests '*.UnifiedFontSizeTest.desktopToolsFit*' --tests '*.UnifiedFontSizeTest.backButtonShowsArrowAndNavigates' :app:lintRelease :app:assembleRelease --console=plain
+          gradle :app:testDebugUnitTest --tests '*.ReceivedFilePromptTest' --tests '*.BackgroundConnectionTest.foregroundProbeWaitsForReceivingFileUntilProgressStalls*' --tests '*.BackgroundConnectionTest.additionalPhysicalNetworkDoesNotDisconnectTheActiveLanSession*' --tests '*.ConnectedDevicesTest' --tests '*.DesktopStreamTest' --tests '*.UnifiedFontSizeTest.longDeviceNamesFitNarrowRowsAndPairingContent' --tests '*.UnifiedFontSizeTest.desktopToolsFit*' --tests '*.UnifiedFontSizeTest.backButtonShowsArrowAndNavigates' :app:lintRelease :app:assembleRelease --console=plain
           cd app/build/outputs/apk/release
           sha256sum app-release-unsigned.apk > SHA256SUMS
       - uses: actions/upload-artifact@v7

@@ -1,6 +1,11 @@
 package com.hinge.office
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkInfo
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
@@ -20,6 +25,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowNetworkInfo
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 
@@ -155,6 +163,43 @@ class BackgroundConnectionTest {
         assertSame(probe, get<Any>(connection, "foregroundProbe"))
         expireProbe(connection, probe)
         assertNull(broker.connectionState("test-0"))
+    }
+
+    @Test fun additionalPhysicalNetworkDoesNotDisconnectTheActiveLanSession() {
+        val manager = service.getSystemService(ConnectivityManager::class.java)
+        val connectivity = shadowOf(manager)
+        connectivity.clearAllNetworks()
+        val wifi = ShadowNetwork.newInstance(100)
+        val ethernet = ShadowNetwork.newInstance(101)
+        val wifiCaps = ShadowNetworkCapabilities.newInstance()
+        val ethernetCaps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(wifiCaps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(ethernetCaps).addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+        connectivity.addNetwork(wifi, ShadowNetworkInfo.newInstance(
+            NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_WIFI, 0, true, true))
+        connectivity.setNetworkCapabilities(wifi, wifiCaps)
+        set(service, "lowPowerStandby", true) // No real UDP discovery in this callback test.
+        call(service, "registerPhysicalNetworkCallback")
+        assertEquals(wifi, get<Network>(service, "boundNetwork"))
+        val session = connection()
+
+        connectivity.addNetwork(ethernet, ShadowNetworkInfo.newInstance(
+            NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_ETHERNET, 0, true, true))
+        connectivity.setNetworkCapabilities(ethernet, ethernetCaps)
+        val callback = get<ConnectivityManager.NetworkCallback>(service, "networkCallback")
+        callback.onAvailable(ethernet)
+        callback.onCapabilitiesChanged(ethernet, ethernetCaps)
+        callback.onCapabilitiesChanged(wifi, wifiCaps)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(wifi, get<Network>(service, "boundNetwork"))
+        assertFalse(get<Boolean>(session, "closed"))
+        assertEquals("connected", broker.connectionState("test-0"))
+
+        // The system snapshot can still contain the network just reported lost.
+        callback.onLost(wifi)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(ethernet, get<Network>(service, "boundNetwork"))
+        assertTrue(get<Boolean>(session, "closed"))
     }
 
     @Test fun foregroundProbeWaitsForReceivingFileUntilProgressStalls() {

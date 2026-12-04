@@ -651,6 +651,19 @@ internal fun connectedDeviceRows(sessions: Collection<Map<String, Any?>>): List<
     sessions.filter { it.text("state") == "connected" && it.text("deviceId").isNotBlank() }
         .distinctBy { it.text("deviceId") }
 
+internal fun readyRemotePeer(
+    selected: Map<String, Any?>,
+    sessions: Collection<Map<String, Any?>>,
+): Map<String, Any?>? {
+    val deviceId = selected.text("deviceId")
+    val connectionId = selected.text("connectionId")
+    val current = sessions.filter {
+        it.text("state") == "connected" && it.text("connectionId").isNotBlank() &&
+            sameDeviceId(it.text("deviceId"), deviceId)
+    }
+    return current.firstOrNull { it.text("connectionId") == connectionId } ?: current.firstOrNull()
+}
+
 internal fun connectedDeviceLabel(peer: Map<String, Any?>, devices: List<Map<String, Any?>>): String {
     val name = peer.text("name")
     val id = peer.text("deviceId")

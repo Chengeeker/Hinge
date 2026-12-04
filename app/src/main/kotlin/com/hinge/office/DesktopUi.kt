@@ -29,12 +29,25 @@ import org.json.JSONObject
 import kotlin.math.*
 
 @Composable fun DesktopPage(model: HingeModel, mode: String, active: Boolean, exit: () -> Unit) {
-    val peer = model.selectedPeer.takeIf { it.isNotEmpty() } ?: model.ready.firstOrNull()
-    if (peer == null) { ContentColumn { Text("请先连接 Windows 电脑。"); HingeFilledButton(onClick=exit){Text("返回") } }; return }
     val desktopMode = mode == "电脑桌面"
+    val selected = remember(model.selectedPeer) { model.selectedPeer.ifEmpty { model.ready.firstOrNull().orEmpty() } }
+    val options=remember(selected.text("deviceId")) { DesktopOptions().apply { mapping=mode=="游戏模式";gameHaptics=model.settings["hapticFeedbackEnabled"]!=false } }
+    DisposableEffect(Unit) {
+        onDispose { model.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+    val peer = if (desktopMode) selected.takeIf { it.isNotEmpty() } else readyRemotePeer(selected, model.connections.values)
+    if (peer == null) {
+        BackHandler(enabled = active, onBack = exit)
+        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+            TopAppBar(title = { Text(mode) }, navigationIcon = { HingeBackButton(exit) })
+            Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(if (selected.isEmpty()) "请先连接 Windows 电脑。" else "正在等待电脑重新连接…", textAlign = TextAlign.Center)
+            }
+        }
+        return
+    }
     var sensitivityDialog by remember{mutableStateOf(false)}
     var gameDocument by remember { mutableStateOf<PresetDocument?>(null) }
-    val options=remember(peer.text("deviceId")) { DesktopOptions().apply { mapping=mode=="游戏模式";gameHaptics=model.settings["hapticFeedbackEnabled"]!=false } }
     val remote = remember(peer.text("connectionId"), desktopMode, model.remoteRevision) {
         RemoteController(model, peer, desktopMode, options.streamProfile, options.streamAudio)
     }
@@ -53,7 +66,7 @@ import kotlin.math.*
     DisposableEffect(remote) {
         model.remote=remote
         if(!desktopMode) remote.start()
-        onDispose { remote.close(); if(model.remote===remote) model.remote=null; model.activity.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        onDispose { remote.close(); if(model.remote===remote) model.remote=null }
     }
     LaunchedEffect(model.desktop["sessionId"]){options.systemPending=false}
     LaunchedEffect(remote){if(desktopMode){while(!model.activity.desktopSurface.isAvailable)delay(30);remote.start()}}
@@ -127,7 +140,7 @@ import kotlin.math.*
             else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
                 Text("单指移动 · 轻点左键\n双指轻点右键 · 双指滑动滚动\n双击后按住并移动以拖拽",textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            AndroidView(
+            key(remote) { AndroidView(
                 factory = { GestureSurface(model.activity, remote) },
                 modifier = Modifier.fillMaxSize(),
                 update = {
@@ -144,7 +157,7 @@ import kotlin.math.*
                     it.panY = options.panY
                     it.onViewChanged = { scale, x, y -> options.zoom = scale; options.panX = x; options.panY = y }
                 },
-            )
+            ) }
             if(desktopMode&&model.desktop.text("state") !in listOf("ready","stats","format"))Column(Modifier.align(Alignment.Center).padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 Text(remote.status,color=Color.White,textAlign=TextAlign.Center)
                 Spacer(Modifier.height(12.dp));TextButton(enabled=model.desktop.text("state") in listOf("error","stopped")||remote.isClosed,onClick={model.remoteRevision++}){Text("重新连接")}
@@ -194,7 +207,7 @@ import kotlin.math.*
         }
         if (showMappingControls && currentPreset != null) {
             Box(Modifier.fillMaxSize().then(if(fullDesktop)Modifier.windowInsetsPadding(WindowInsets.displayCutout)else Modifier)){
-                GameOverlay(model,remote,currentPreset,desktopMode,options)
+                key(remote) { GameOverlay(model,remote,currentPreset,desktopMode,options) }
                 Row(Modifier.align(Alignment.TopCenter).padding(top=2.dp)){FilledTonalIconButton(onClick={options.mapping=false}){HIcon("Icons.close","退出按键映射")};if(desktopMode){Spacer(Modifier.width(8.dp));FilledTonalIconButton(onClick={remote.releaseKeys();options.actions=true}){HIcon("Icons.settings_outlined","按键映射设置")}}}
                 if(!desktopMode)FilledTonalIconButton(onClick={remote.releaseKeys();options.presetPicker=true},modifier=Modifier.align(Alignment.TopEnd).padding(top=2.dp,end=8.dp)){HIcon("Icons.settings_outlined","游戏预设")}
                 if(!remote.ready||!remote.supportsGameKeys)Surface(Modifier.align(Alignment.BottomCenter).padding(start=16.dp,end=16.dp,bottom=8.dp),shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.errorContainer){Text("控制已停止，所有按键已释放。请返回触控板重新连接。",Modifier.padding(12.dp),color=MaterialTheme.colorScheme.onErrorContainer)}

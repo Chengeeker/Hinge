@@ -530,10 +530,17 @@ class HingeForegroundService : Service() {
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
             .build()
+        fun refresh(reason: String, lost: Network? = null) {
+            // Route selection and delayed retries share the service's main-thread state.
+            discoveryHandler.post {
+                if (connectivityManager === manager && (lost == null || lost == boundNetwork)) {
+                    refreshPhysicalNetwork(manager, reason, lost)
+                }
+            }
+        }
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                bindToPhysicalNetwork(manager, network)
-                broadcastDiscoveryBeacon()
+                refresh("physical_network_available")
             }
 
             override fun onCapabilitiesChanged(
@@ -541,26 +548,12 @@ class HingeForegroundService : Service() {
                 capabilities: NetworkCapabilities,
             ) {
                 if (isPhysicalLan(capabilities)) {
-                    bindToPhysicalNetwork(manager, network)
-                    broadcastDiscoveryBeacon()
+                    refresh("physical_network_capabilities_changed")
                 }
             }
 
             override fun onLost(network: Network) {
-                if (boundNetwork != network) return
-                boundNetwork = null
-                releaseVpnCompatibilityBinding(manager)
-                nativeConnectionBroker.onPhysicalNetworkLost(network)
-                val replacement = manager.allNetworks.firstOrNull { candidate ->
-                    val capabilities = manager.getNetworkCapabilities(candidate)
-                    capabilities != null && isPhysicalLan(capabilities)
-                }
-                if (replacement != null) {
-                    bindToPhysicalNetwork(manager, replacement)
-                    broadcastDiscoveryBeacon()
-                } else {
-                    schedulePhysicalNetworkRefresh(manager, "physical_network_lost")
-                }
+                refresh("physical_network_lost", network)
             }
         }
         val vpnRequest = NetworkRequest.Builder()
@@ -568,18 +561,18 @@ class HingeForegroundService : Service() {
             .build()
         val vpnCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                refreshPhysicalNetworkAfterVpnChange(manager, "vpn_available")
+                refresh("vpn_available")
             }
 
             override fun onCapabilitiesChanged(
                 network: Network,
                 capabilities: NetworkCapabilities,
             ) {
-                refreshPhysicalNetworkAfterVpnChange(manager, "vpn_capabilities_changed")
+                refresh("vpn_capabilities_changed")
             }
 
             override fun onLost(network: Network) {
-                refreshPhysicalNetworkAfterVpnChange(manager, "vpn_lost")
+                refresh("vpn_lost")
             }
         }
 
@@ -653,11 +646,12 @@ class HingeForegroundService : Service() {
         }
     }
 
-    private fun refreshPhysicalNetworkAfterVpnChange(
+    private fun refreshPhysicalNetwork(
         manager: ConnectivityManager,
         reason: String,
+        lost: Network? = null,
     ) {
-        val network = findPhysicalNetwork(manager)
+        val network = findPhysicalNetwork(manager, lost)
         if (network == null) {
             releaseVpnCompatibilityBinding(manager)
             val previous = boundNetwork
@@ -665,10 +659,6 @@ class HingeForegroundService : Service() {
             if (previous != null) {
                 nativeConnectionBroker.onPhysicalNetworkLost(previous)
             }
-            HingeDiagnostics.from(this).log(
-                "vpn_network_transition_waiting_for_lan",
-                mapOf("reason" to reason),
-            )
             schedulePhysicalNetworkRefresh(manager, reason)
             return
         }
@@ -696,13 +686,13 @@ class HingeForegroundService : Service() {
         }
     }
 
-    private fun findPhysicalNetwork(manager: ConnectivityManager): Network? =
-        manager.allNetworks.firstOrNull { candidate ->
-            val capabilities = runCatching {
-                manager.getNetworkCapabilities(candidate)
-            }.getOrNull()
-            capabilities != null && isPhysicalLan(capabilities)
-        }
+    private fun findPhysicalNetwork(manager: ConnectivityManager, lost: Network? = null): Network? =
+        sequenceOf(boundNetwork, manager.activeNetwork).filterNotNull().plus(manager.allNetworks.asSequence())
+            .distinct().firstOrNull { candidate ->
+                if (candidate == lost) return@firstOrNull false
+                val capabilities = runCatching { manager.getNetworkCapabilities(candidate) }.getOrNull()
+                capabilities != null && isPhysicalLan(capabilities)
+            }
 
     private fun hasActiveVpn(manager: ConnectivityManager): Boolean =
         manager.allNetworks.any { candidate ->

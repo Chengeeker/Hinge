@@ -202,7 +202,7 @@ fun DesktopTools(
                         };heading("常用按键");FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                             listOf("Esc" to 27,"Tab" to 9,"Enter" to 13,"退格" to 8,"Delete" to 46,"空格" to 32,"↑" to 38,"←" to 37,"↓" to 40,"→" to 39).forEach{(label,code)->keyButton(label,listOf(code))};(1..12).forEach{keyButton("F$it",listOf(111+it))}
                         };heading("编辑快捷键");FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){listOf("复制" to 67,"粘贴" to 86,"剪切" to 88,"全选" to 65,"撤销" to 90,"重做" to 89).forEach{(label,code)->keyButton(label,listOf(17,code))}}}
-                        else->{heading("系统快捷操作")
+                        else->{
                             DesktopSystemShortcuts(compact, canInput, ::shortcut)
                             if(model.desktop["systemActions"]==true){heading("电脑电源");group{listOf(1 to "锁定",2 to "重启",3 to "关机").forEach{entry->OriginalRow("${entry.second}电脑",icon="Icons.${if(entry.first==1)"lock_outline" else if(entry.first==2)"restart_alt" else "power_settings_new"}",action={if(canInput){state.actions=false;power=entry}})}}}}
                     }

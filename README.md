@@ -3,12 +3,11 @@
 Hinge 是一个局域网优先的 Android + Windows 跨设备工作台，支持文件传输、双向远控，以及在电脑上查看手机工作区数据。
 
 - 项目地址：[github.com/Chengeeker/Hinge](https://github.com/Chengeeker/Hinge)
-- Windows `3.0.2`：[下载 x64 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.0.2/Hinge-3.0.2-Windows-x64-Setup.exe)。
-- Android `3.0.2+198`：[下载 arm64-v8a 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.0.2/Hinge-3.0.2-Android-arm64.apk)。
+- Windows `3.1.0`：[x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v3.1.0/Hinge-3.1.0-Windows-x64-Setup.exe) · [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v3.1.0/Hinge-3.1.0-Windows-x64-Portable.zip)
+- Android `3.1.0+225`：[arm64-v8a 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.1.0/Hinge-3.1.0-Android-arm64.apk)
 - Android 使用 Kotlin / Jetpack Compose，构建产物为 `publish/Hinge.apk`。见[版本约定](docs/VERSIONING.md)。
 - 许可证：[MIT](LICENSE)
-- 3.0.2 更新：[中文更新日志](docs/CHANGELOG_v3.0.2.md)
-- 3.1.0 预发行：[查看测试版](https://github.com/Chengeeker/Hinge/releases/tag/v3.1.0-pre)
+- 3.1.0 更新：[中文更新日志](docs/CHANGELOG_v3.1.0.md) · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.1.0)
 - 3.0.0 完整变更：[v3.0.0 中文更新日志](docs/CHANGELOG_v3.0.0.md)
 
 ## 这是什么

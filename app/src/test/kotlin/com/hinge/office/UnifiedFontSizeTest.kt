@@ -88,6 +88,14 @@ class UnifiedFontSizeTest {
     @Config(qualifiers = "zh-rCN-w640dp-h320dp-mdpi")
     fun desktopToolsFitCompactLandscape() = checkDesktopActionLayout(fullscreen = true, fontScales = listOf(1.5f))
 
+    @Test fun backButtonShowsArrowAndNavigates() {
+        var pressed = false
+        compose.setContent { MaterialTheme { HingeBackButton { pressed = true } } }
+        compose.onNodeWithContentDescription("返回", useUnmergedTree = true).assertTextEquals("\uE5C4")
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.runOnIdle { assertTrue(pressed) }
+    }
+
     private fun checkDesktopActionLayout(fullscreen: Boolean, fontScales: List<Float>) {
         var fontScale by mutableFloatStateOf(fontScales.first())
         var selected by mutableStateOf(false)

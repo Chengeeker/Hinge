@@ -87,7 +87,7 @@ import kotlin.math.roundToInt
                         if(current!=null){
                             Text(current.label.ifEmpty{"未命名按键"},maxLines=2)
                             action("属性","tune"){checkpoint();properties=true}
-                            FlowRow(horizontalArrangement=Arrangement.Center){listOf(Triple("arrow_back",-1f,0f),Triple("arrow_forward",1f,0f),Triple("arrow_upward",0f,-1f),Triple("arrow_downward",0f,1f)).forEach{(icon,x,y)->IconButton(onClick={checkpoint();update(current.copy(x=(current.x+x/width).coerceIn(0f,1f),y=(current.y+y/height).coerceIn(0f,1f)))}){HIcon("Icons.$icon","微调按键位置")}}}
+                            FlowRow(horizontalArrangement=Arrangement.Center){listOf(Triple("arrow_back",-1f,0f),Triple("arrow_forward",1f,0f),Triple("arrow_upward",0f,-1f),Triple("arrow_downward",0f,1f)).forEach{(icon,x,y)->IconButton(onClick={checkpoint();update(current.copy(x=(current.x+x/width).coerceIn(0f,1f),y=(current.y+y/height).coerceIn(0f,1f)))}){HIcon("Symbols.${icon}_rounded","微调按键位置")}}}
                             Text("位置 ${(current.x*100).roundToInt()}%, ${(current.y*100).roundToInt()}%")
                         }else Text("轻点选中按键")
                         Spacer(Modifier.height(12.dp));Text("拖动按键移动，角标调整大小。空白处双指缩放、单指移动画布。")

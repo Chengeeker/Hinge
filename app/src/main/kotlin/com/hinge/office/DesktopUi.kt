@@ -168,7 +168,7 @@ import kotlin.math.*
             }
         } else if(!desktopMode&&landscape&&!options.mapping)Column(Modifier.fillMaxSize().systemBarsPadding()){
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())){
-                Row(verticalAlignment=Alignment.CenterVertically){icon("arrow_back","返回",click=exit);Text(remote.status,Modifier.weight(1f),maxLines=1,style=MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment=Alignment.CenterVertically){HingeBackButton(exit);Text(remote.status,Modifier.weight(1f),maxLines=1,style=MaterialTheme.typography.titleSmall)
                     icon("sports_esports","游戏模式",enabled=canInput&&remote.supportsGameKeys){if(remote.ready&&remote.supportsGameKeys)options.mapping=true}
                     icon("speed","调节灵敏度"){sensitivityDialog=true};icon("keyboard","发送文本",enabled=canInput){options.textInput=true};icon("screen_rotation","切换竖屏"){model.activity.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_PORTRAIT}}
                 Text("左侧轻点：左键 · 右侧轻点：右键 · 单指滑动：移动鼠标 · 双指滑动：滚动 · 左侧双击按住：拖拽",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall)
@@ -177,7 +177,7 @@ import kotlin.math.*
         } else Column(Modifier.fillMaxSize().navigationBarsPadding()) {
             TopAppBar(expandedHeight = 56.dp, title={
                 Text(mode, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            },navigationIcon={icon("arrow_back","返回",click=exit)},actions={
+            },navigationIcon={HingeBackButton(exit)},actions={
                 if(desktopMode) { icon("tune","桌面操作"){options.panelPage="操作";options.actions=true};icon(zoomIcon,zoomLabel,enabled=canAdjustView,click=::toggleZoomMode);icon("fullscreen","全屏显示桌面"){setDesktopFullscreen(true)} }
                 else { icon("screen_rotation","切换横屏"){model.activity.requestedOrientation=if(landscape)ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE};icon("sports_esports","游戏模式",enabled=canInput&&remote.supportsGameKeys){if(remote.supportsGameKeys){options.mapping=true;model.activity.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE}} }
                 icon("keyboard","虚拟键盘输入",enabled=canInput){if(desktopMode){options.panelPage="键盘";options.actions=true}else options.textInput=true}

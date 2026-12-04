@@ -130,7 +130,7 @@ fun historyStatus(row:Map<String,Any?>):String{
 fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f KB".format(value/1024.0);value<1024*1024*1024->"%.1f MB".format(value/1048576.0);else->"%.2f GB".format(value/1073741824.0)}
 @Composable fun OriginalHistory(model:HingeModel,back:()->Unit){
     var clear by remember{mutableStateOf(false)}
-    Scaffold(topBar={TopAppBar(expandedHeight = 56.dp, title={Text("文件传输记录",style=MaterialTheme.typography.titleLarge)},navigationIcon={IconButton(onClick=back){HIcon("Icons.arrow_back","返回")}},actions={IconButton(onClick={clear=true},enabled=model.history.isNotEmpty()){HIcon("Icons.delete_sweep_outlined","清空本机记录")}})}){padding->
+    Scaffold(topBar={TopAppBar(expandedHeight = 56.dp, title={Text("文件传输记录",style=MaterialTheme.typography.titleLarge)},navigationIcon={HingeBackButton(back)},actions={IconButton(onClick={clear=true},enabled=model.history.isNotEmpty()){HIcon("Icons.delete_sweep_outlined","清空本机记录")}})}){padding->
         if(model.history.isEmpty())Box(Modifier.fillMaxSize().padding(padding).padding(32.dp),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){HIcon("Icons.history_rounded",size=56.dp,color=MaterialTheme.colorScheme.onSurfaceVariant);Spacer(Modifier.height(12.dp));Text("暂无文件传输记录",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(6.dp));Text("通过局域网或 Cloud Relay 收发文件后，记录会显示在这里。",textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant)}}
         else LazyColumn(Modifier.padding(padding),contentPadding=PaddingValues(start=16.dp,top=12.dp,end=16.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             items(model.history,key={it.text("id")}){row->

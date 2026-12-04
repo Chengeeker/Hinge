@@ -29,6 +29,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 
+@Composable
+internal fun HingeBackButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick) { HIcon("Symbols.arrow_back_rounded", "返回") }
+}
+
 // app.dart's application-wide FilledButton/OutlinedButton/InputDecoration themes.
 @Composable fun HingeFilledButton(onClick: () -> Unit, modifier: Modifier = Modifier,
     enabled: Boolean = true, shape: Shape = RoundedCornerShape(50),

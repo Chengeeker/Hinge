@@ -35,7 +35,11 @@ import kotlin.math.*
     DisposableEffect(Unit) {
         onDispose { model.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
-    val peer = if (desktopMode) selected.takeIf { it.isNotEmpty() } else readyRemotePeer(selected, model.connections.values)
+    val peer = when {
+        desktopMode -> selected.takeIf { it.isNotEmpty() }
+        model.foreground -> readyRemotePeer(selected, model.connections.values)
+        else -> null
+    }
     if (peer == null) {
         BackHandler(enabled = active, onBack = exit)
         Column(Modifier.fillMaxSize().navigationBarsPadding()) {

@@ -80,6 +80,72 @@ class UnifiedFontSizeTest {
         compose.onNodeWithText("192.168.1.105").assertIsDisplayed()
     }
 
+    @Test
+    @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi")
+    fun desktopToolsFitNarrowPortrait() = checkDesktopActionLayout(fullscreen = false, fontScales = listOf(1f, 1.5f))
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w640dp-h320dp-mdpi")
+    fun desktopToolsFitCompactLandscape() = checkDesktopActionLayout(fullscreen = true, fontScales = listOf(1.5f))
+
+    private fun checkDesktopActionLayout(fullscreen: Boolean, fontScales: List<Float>) {
+        var fontScale by mutableFloatStateOf(fontScales.first())
+        var selected by mutableStateOf(false)
+        var sent: List<Int>? = null
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
+                MaterialTheme {
+                    DesktopToolsPanel(visible = true, active = true, reducedMotion = true, dismiss = {}) { compact ->
+                        Column(Modifier.padding(horizontal = if (compact) 12.dp else 16.dp)) {
+                            DesktopSessionActions(compact, fullscreen, selected, true, {}, {}, { selected = !selected })
+                            Spacer(Modifier.height(8.dp))
+                            DesktopSystemShortcuts(compact, !selected) { sent = it }
+                        }
+                    }
+                }
+            }
+        }
+        val actionRows = listOf(
+            listOf("退出远控", if (fullscreen) "退出全屏" else "全屏显示", "仅观看"),
+            listOf("显示桌面", "所有窗口", "切换窗口"),
+            listOf("资源管理器", "任务管理器", "开始菜单"),
+        )
+        for (scale in fontScales) {
+            compose.runOnIdle { fontScale = scale }
+            val rows = actionRows.map { labels ->
+                labels.map { label ->
+                    val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                    compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                        .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+                    val layout = layouts.single()
+                    assertFalse("$label at $scale: ${layout.size}, ${layout.layoutInput.constraints}, " +
+                        "paragraph ${layout.multiParagraph.width} × ${layout.multiParagraph.height}", layout.hasVisualOverflow)
+                    if (scale == 1f) assertEquals("$label wraps at standard size", 1, layout.lineCount)
+                    compose.onNodeWithText(label).assertHasClickAction().getUnclippedBoundsInRoot()
+                }
+            }
+            for (row in rows) {
+                val first = row.first()
+                for (cell in row) {
+                    assertEquals(first.top.value, cell.top.value, 1f)
+                    assertEquals(first.bottom.value, cell.bottom.value, 1f)
+                    assertEquals(first.width.value, cell.width.value, 1f)
+                    assertTrue(cell.height >= 48.dp)
+                }
+                for ((left, right) in row.zipWithNext()) assertTrue(left.right < right.left)
+            }
+            for ((upper, lower) in rows.zipWithNext()) {
+                assertTrue(upper.first().bottom < lower.first().top)
+                for ((top, bottom) in upper.zip(lower)) assertEquals(top.left.value, bottom.left.value, 1f)
+            }
+        }
+        compose.onNodeWithText("任务管理器").performClick()
+        compose.runOnIdle { assertEquals(listOf(17, 16, 27), sent) }
+        compose.onNodeWithText("仅观看").performClick()
+        compose.onNodeWithText("任务管理器").assertIsNotEnabled()
+    }
+
     private fun render(scale: Float) {
         var dark by mutableStateOf(false)
         compose.setContent { MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {

@@ -49,13 +49,11 @@ fun DesktopTools(
     val canControl = remote.ready && !state.viewOnly && !state.systemPending
     val canInput = canControl && !state.zoomMode
     val reducedMotion = rememberGlassReducedMotion(model.activity)
-    DesktopToolsPanel(state.actions, active, reducedMotion, dismiss = { state.actions = false }) { compact, panelWidth ->
-        val width = panelWidth.value
+    DesktopToolsPanel(state.actions, active, reducedMotion, dismiss = { state.actions = false }) { compact ->
         val inset=if(compact)12.dp else 16.dp
         fun shortcut(keys:List<Int>){if(canInput)remote.shortcut(keys)}
         @Composable fun heading(label:String){Text(label,Modifier.padding(start=inset,top=if(compact)8.dp else 20.dp,end=inset,bottom=if(compact)4.dp else 8.dp),style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
         @Composable fun group(content:@Composable ColumnScope.()->Unit){Surface(Modifier.fillMaxWidth().padding(bottom=if(compact)8.dp else 12.dp),shape=RoundedCornerShape(if(compact)16.dp else 24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh){Column(content=content)}}
-        @Composable fun action(label:String,icon:String,selected:Boolean=false,enabled:Boolean=true,click:()->Unit){HingeTonalButton(onClick=click,enabled=enabled,modifier=Modifier.width(if(compact)kotlin.math.floor((width-24-12)/3).dp else 108.dp).heightIn(min=if(compact)64.dp else 96.dp),shape=RoundedCornerShape(if(compact)14.dp else 20.dp),contentPadding=PaddingValues(if(compact)8.dp else 12.dp),colors=ButtonDefaults.filledTonalButtonColors(containerColor=if(selected)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,contentColor=if(selected)MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)){Column(horizontalAlignment=Alignment.CenterHorizontally){HIcon("Icons.$icon",size=if(compact)20.dp else 28.dp);Spacer(Modifier.height(if(compact)4.dp else 8.dp));Text(label,textAlign=TextAlign.Center,style=MaterialTheme.typography.labelMedium)}}}
         @Composable
         fun toggle(title: String, checked: Boolean, onChange: (Boolean) -> Unit,
             subtitle: String? = null, enabled: Boolean = true) {
@@ -72,10 +70,17 @@ fun DesktopTools(
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal=inset)){
                     when(state.panelPage){
                         "操作"->{
-                            FlowRow(horizontalArrangement=Arrangement.spacedBy(if(compact)6.dp else 8.dp),verticalArrangement=Arrangement.spacedBy(if(compact)8.dp else 16.dp)){
-                                action("退出远控","logout"){state.actions=false;exit()};action(if(fullscreen)"退出全屏" else "全屏显示",if(fullscreen)"fullscreen_exit" else "fullscreen"){state.actions=false;toggleFull()}
-                                action("仅观看","visibility_outlined",state.viewOnly||!remote.ready,remote.ready&&!state.systemPending){remote.releaseKeys();state.viewOnly=!state.viewOnly;if(state.viewOnly)state.mapping=false}
-                            };Spacer(Modifier.height(8.dp))
+                            DesktopSessionActions(
+                                compact, fullscreen, state.viewOnly || !remote.ready, remote.ready && !state.systemPending,
+                                exit = { state.actions = false; exit() },
+                                toggleFull = { state.actions = false; toggleFull() },
+                                toggleViewOnly = {
+                                    remote.releaseKeys()
+                                    state.viewOnly = !state.viewOnly
+                                    if (state.viewOnly) state.mapping = false
+                                },
+                            )
+                            Spacer(Modifier.height(8.dp))
                             group{
                                 toggle("启用按键映射", state.mapping, enableMapping,
                                     subtitle = if (remote.supportsGameKeys) "将常用按键叠加到桌面" else "需要电脑端支持游戏按键与相对鼠标",
@@ -197,9 +202,9 @@ fun DesktopTools(
                         };heading("常用按键");FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                             listOf("Esc" to 27,"Tab" to 9,"Enter" to 13,"退格" to 8,"Delete" to 46,"空格" to 32,"↑" to 38,"←" to 37,"↓" to 40,"→" to 39).forEach{(label,code)->keyButton(label,listOf(code))};(1..12).forEach{keyButton("F$it",listOf(111+it))}
                         };heading("编辑快捷键");FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){listOf("复制" to 67,"粘贴" to 86,"剪切" to 88,"全选" to 65,"撤销" to 90,"重做" to 89).forEach{(label,code)->keyButton(label,listOf(17,code))}}}
-                        else->{heading("系统快捷操作");FlowRow(horizontalArrangement=Arrangement.spacedBy(if(compact)6.dp else 8.dp),verticalArrangement=Arrangement.spacedBy(if(compact)8.dp else 16.dp)){
-                            action("显示桌面","desktop_windows_outlined",enabled=canInput){shortcut(listOf(91,68))};action("所有窗口","grid_view",enabled=canInput){shortcut(listOf(91,9))};action("切换窗口","swap_horiz",enabled=canInput){shortcut(listOf(18,9))};action("资源管理器","folder_outlined",enabled=canInput){shortcut(listOf(91,69))};action("任务管理器","query_stats",enabled=canInput){shortcut(listOf(17,16,27))};action("开始菜单","window",enabled=canInput){shortcut(listOf(91))}
-                        };if(model.desktop["systemActions"]==true){heading("电脑电源");group{listOf(1 to "锁定",2 to "重启",3 to "关机").forEach{entry->OriginalRow("${entry.second}电脑",icon="Icons.${if(entry.first==1)"lock_outline" else if(entry.first==2)"restart_alt" else "power_settings_new"}",action={if(canInput){state.actions=false;power=entry}})}}}}
+                        else->{heading("系统快捷操作")
+                            DesktopSystemShortcuts(compact, canInput, ::shortcut)
+                            if(model.desktop["systemActions"]==true){heading("电脑电源");group{listOf(1 to "锁定",2 to "重启",3 to "关机").forEach{entry->OriginalRow("${entry.second}电脑",icon="Icons.${if(entry.first==1)"lock_outline" else if(entry.first==2)"restart_alt" else "power_settings_new"}",action={if(canInput){state.actions=false;power=entry}})}}}}
                     }
                     Spacer(Modifier.height(if(compact)12.dp else 24.dp))
                 }

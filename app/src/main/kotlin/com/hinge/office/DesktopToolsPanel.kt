@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.hinge.office
 
@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -40,7 +41,7 @@ internal fun DesktopToolsPanel(
     active: Boolean,
     reducedMotion: Boolean,
     dismiss: () -> Unit,
-    content: @Composable (compact: Boolean, panelWidth: Dp) -> Unit,
+    content: @Composable (compact: Boolean) -> Unit,
 ) {
     BackHandler(enabled = active && visible, onBack = dismiss)
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -89,8 +90,77 @@ internal fun DesktopToolsPanel(
                     Modifier.width(width).height(height),
                     shape = RoundedCornerShape(if (compact) 16.dp else 24.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                ) { content(compact, width) }
+                ) { content(compact) }
             }
+        }
+    }
+}
+
+@Composable
+internal fun DesktopSessionActions(
+    compact: Boolean,
+    fullscreen: Boolean,
+    viewOnly: Boolean,
+    canToggleViewOnly: Boolean,
+    exit: () -> Unit,
+    toggleFull: () -> Unit,
+    toggleViewOnly: () -> Unit,
+) {
+    DesktopActionGrid(compact) {
+        DesktopAction(compact, "退出远控", "logout", onClick = exit)
+        DesktopAction(compact, if (fullscreen) "退出全屏" else "全屏显示",
+            if (fullscreen) "fullscreen_exit" else "fullscreen", onClick = toggleFull)
+        DesktopAction(compact, "仅观看", "visibility_outlined", viewOnly, canToggleViewOnly, toggleViewOnly)
+    }
+}
+
+@Composable
+internal fun DesktopSystemShortcuts(compact: Boolean, enabled: Boolean, shortcut: (List<Int>) -> Unit) {
+    DesktopActionGrid(compact) {
+        DesktopAction(compact, "显示桌面", "desktop_windows_outlined", enabled = enabled) { shortcut(listOf(91, 68)) }
+        DesktopAction(compact, "所有窗口", "grid_view", enabled = enabled) { shortcut(listOf(91, 9)) }
+        DesktopAction(compact, "切换窗口", "swap_horiz", enabled = enabled) { shortcut(listOf(18, 9)) }
+        DesktopAction(compact, "资源管理器", "folder_outlined", enabled = enabled) { shortcut(listOf(91, 69)) }
+        DesktopAction(compact, "任务管理器", "query_stats", enabled = enabled) { shortcut(listOf(17, 16, 27)) }
+        DesktopAction(compact, "开始菜单", "window", enabled = enabled) { shortcut(listOf(91)) }
+    }
+}
+
+@Composable
+private fun DesktopActionGrid(compact: Boolean, content: @Composable FlowRowScope.() -> Unit) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        maxItemsInEachRow = 3,
+        content = content,
+    )
+}
+
+@Composable
+private fun FlowRowScope.DesktopAction(
+    compact: Boolean,
+    label: String,
+    icon: String,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    HingeTonalButton(
+        onClick = onClick,
+        modifier = Modifier.weight(1f).fillMaxRowHeight().heightIn(min = if (compact) 64.dp else 72.dp),
+        enabled = enabled,
+        shape = RoundedCornerShape(if (compact) 14.dp else 16.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = if (selected) colors.primaryContainer else colors.surfaceContainerHigh,
+            contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface,
+        ),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            HIcon("Icons.$icon", size = if (compact) 20.dp else 24.dp)
+            Text(label, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

@@ -139,7 +139,16 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
                     Column(Modifier.padding(16.dp)){
                         Row(verticalAlignment=Alignment.CenterVertically){HIcon(if(row.text("direction")=="send")"Icons.upload_rounded" else "Icons.download_rounded",color=MaterialTheme.colorScheme.primary);Spacer(Modifier.width(10.dp));Text(row.text("fileName"),Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium);if(canOpen)HIcon("Icons.open_in_new_rounded",size=18.dp,color=MaterialTheme.colorScheme.onSurfaceVariant);if(!active)IconButton(onClick={model.deleteHistory(row.text("id"))},modifier=Modifier.size(40.dp)){HIcon("Icons.delete_outline_rounded","删除记录")}}
                         Spacer(Modifier.height(4.dp));val time=runCatching{Instant.parse(row.text("updatedAt")).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))}.getOrDefault("")
-                        Text(listOf(if(row.text("direction")=="send")"发送" else "接收",row.text("deviceName"),historyStatus(row),time).filter{it.isNotEmpty()}.joinToString(" · "),style=MaterialTheme.typography.bodySmall,color=if(status=="failed")MaterialTheme.colorScheme.error else if(active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        val direction = if (row.text("direction") == "send") "发送" else "接收"
+                        val deviceName = row.text("deviceName")
+                        if (deviceName.isNotBlank()) {
+                            Text("$direction · $deviceName", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        }
+                        val detail = listOf(if (deviceName.isBlank()) direction else "", historyStatus(row), time)
+                            .filter { it.isNotEmpty() }.joinToString(" · ")
+                        Text(detail, style = MaterialTheme.typography.bodySmall,
+                            color = if (status == "failed") MaterialTheme.colorScheme.error else if(active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         if(status=="transferring"&&row.number("totalBytes")>0){Spacer(Modifier.height(12.dp));HingeLinearProgressIndicator(progress={(row.number("bytesTransferred").toFloat()/row.number("totalBytes")).coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth());Spacer(Modifier.height(4.dp));Text("${formatBytes(row.number("bytesTransferred"))} / ${formatBytes(row.number("totalBytes"))}",Modifier.align(Alignment.End),style=MaterialTheme.typography.labelSmall)}
                     }
                 }

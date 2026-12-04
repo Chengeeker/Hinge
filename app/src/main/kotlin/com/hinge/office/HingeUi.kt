@@ -271,7 +271,8 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         }
     }
     model.pairingRequest?.let{peer->var code by remember(peer){mutableStateOf("")};var error by remember(peer){mutableStateOf(false)}
-        HingeAlertDialog(onDismissRequest={model.pairingRequest=null},title={Text("连接 ${peer.text("name")}")},text={Column{
+        HingeAlertDialog(onDismissRequest={model.pairingRequest=null},title={Text("连接设备")},text={Column{
+            PairingTargetText(peer)
             Text("该设备已启用本机配对码，请输入后继续连接。");Spacer(Modifier.height(16.dp))
             HingeTextField(code,{code=it.filter(Char::isDigit).take(6);error=false},autofocus=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("6 位数字配对码")},isError=error,supportingText={Row(Modifier.fillMaxWidth()){if(error)Text("请输入完整的 6 位数字");Spacer(Modifier.weight(1f));Text("${code.length}/6")}})
         }},confirmButton={HingeFilledButton(onClick={if(code.length!=6)error=true else{model.connectPeer(peer,code);model.pairingRequest=null}}){Text("连接")}},dismissButton={TextButton(onClick={model.pairingRequest=null}){Text("取消")}})

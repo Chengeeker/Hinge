@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -51,6 +52,34 @@ class UnifiedFontSizeTest {
     }
     @Test fun referenceLayout() = render(1f)
     @Test @Config(qualifiers = "zh-rCN-w320dp-h800dp-mdpi") fun narrowLargeFontLayout() = render(1.5f)
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w320dp-h800dp-mdpi")
+    fun longDeviceNamesFitNarrowRowsAndPairingContent() {
+        val name = "办公室-Windows-Workstation-".repeat(5) + " · 86ab42dc"
+        val pairingName = "研发测试电脑-".repeat(12)
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, 1.5f)) {
+                MaterialTheme {
+                    Column(Modifier.width(280.dp)) {
+                        OriginalRow(name, "已建立 TCP 会话", trailing = { Text("断开连接") }, singleLineTitle = true)
+                        PairingTargetText(mapOf("name" to pairingName, "address" to "192.168.1.105"))
+                    }
+                }
+            }
+        }
+        for (label in listOf(name, pairingName)) {
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            compose.onNodeWithText(label).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+            assertEquals(1, layouts.single().lineCount)
+            assertTrue(layouts.single().isLineEllipsized(0))
+        }
+        compose.onNodeWithText("断开连接").assertIsDisplayed()
+        compose.onNodeWithText("已建立 TCP 会话").assertIsDisplayed()
+        compose.onNodeWithText("192.168.1.105").assertIsDisplayed()
+    }
+
     private fun render(scale: Float) {
         var dark by mutableStateOf(false)
         compose.setContent { MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {

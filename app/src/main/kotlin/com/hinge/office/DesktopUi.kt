@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -175,8 +176,7 @@ import kotlin.math.*
             surface(Modifier.weight(3f).fillMaxWidth().padding(start=16.dp,top=4.dp,end=16.dp,bottom=8.dp))
         } else Column(Modifier.fillMaxSize().navigationBarsPadding()) {
             TopAppBar(expandedHeight = 56.dp, title={
-                Text(if (desktopMode) "电脑桌面" else "控制 ${peer.text("name")}",
-                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(mode, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             },navigationIcon={icon("arrow_back","返回",click=exit)},actions={
                 if(desktopMode) { icon("tune","桌面操作"){options.panelPage="操作";options.actions=true};icon(zoomIcon,zoomLabel,enabled=canAdjustView,click=::toggleZoomMode);icon("fullscreen","全屏显示桌面"){setDesktopFullscreen(true)} }
                 else { icon("screen_rotation","切换横屏"){model.activity.requestedOrientation=if(landscape)ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE};icon("sports_esports","游戏模式",enabled=canInput&&remote.supportsGameKeys){if(remote.supportsGameKeys){options.mapping=true;model.activity.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE}} }

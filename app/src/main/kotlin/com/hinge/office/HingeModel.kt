@@ -216,7 +216,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                     if(ready.none{sameDeviceId(it.text("deviceId"), id)})api.call("nativeDisconnect",mapOf("connectionId" to connection,"manual" to false))
                 }finally{expectedPeers.remove(connection)}
             }
-            if(!automatic&&ready.none{sameDeviceId(it.text("deviceId"), id)})message="无法连接 ${peer.text("name")}，请检查网络和配对码"
+            if(!automatic&&ready.none{sameDeviceId(it.text("deviceId"), id)})message="无法连接设备，请检查网络和配对码"
         }finally{connectingDevice=""}
     }
     fun probeManualIp(host:String)=run{

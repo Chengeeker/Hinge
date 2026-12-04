@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -86,10 +87,14 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
                 else HingeFilledButton(enabled=online&&model.connectingDevice.isEmpty(),onClick={if(peer["pairingRequired"]==true){device=peer;manual=true}else model.connectPeer(peer)}){Text(if(model.connectingDevice==peer.text("deviceId"))"连接中…" else "连接")}
             }
             OriginalCard{
-                if(connected)OriginalRow(connectedDeviceLabel(peer, devices),"已建立 TCP 会话",leading={OriginalDeviceIcon(peer.text("platform"))},startPadding=20.dp,endPadding=20.dp,verticalInset=10.dp,trailing={controls()})
+                if(connected)OriginalRow(connectedDeviceLabel(peer, devices),"已建立 TCP 会话",leading={OriginalDeviceIcon(peer.text("platform"))},startPadding=20.dp,endPadding=20.dp,verticalInset=10.dp,trailing={controls()},singleLineTitle=true)
                 else Row(Modifier.padding(18.dp),verticalAlignment=Alignment.CenterVertically){
                     OriginalDeviceIcon(peer.text("platform","android"));Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)){Text(peer.text("name"),style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(4.dp));Text("${if(session!=null)"已连接" else if(online)"在线" else "离线"} · $addresses",color=MaterialTheme.colorScheme.onSurfaceVariant)}
+                    Column(Modifier.weight(1f)) {
+                        Text(peer.text("name"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        Spacer(Modifier.height(4.dp))
+                        Text("${if(session!=null)"已连接" else if(online)"在线" else "离线"} · $addresses", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     controls()
                 }
             };Spacer(Modifier.height(12.dp))
@@ -97,8 +102,16 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
     }
     if(manual){
         var host by remember{mutableStateOf(device?.text("address")?:"")};var code by remember{mutableStateOf("")};var error by remember{mutableStateOf(false)}
-        HingeAlertDialog(onDismissRequest={manual=false;device=null},title={Text(if(device==null)"通过 IP 地址连接" else "连接 ${device?.text("name")}")},text={Column{if(device==null)HingeTextField(host,{host=it},keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("设备 IP 地址")},placeholder={Text("例如 192.168.1.105")});if(device?.get("pairingRequired")==true){Text("该设备已启用本机配对码，请输入后继续连接。");Spacer(Modifier.height(16.dp));HingeTextField(code,{code=it.filter(Char::isDigit).take(6);error=false},autofocus=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("6 位数字配对码")},isError=error,supportingText={Row(Modifier.fillMaxWidth()){if(error)Text("请输入完整的 6 位数字");Spacer(Modifier.weight(1f));Text("${code.length}/6")}})}}},confirmButton={HingeFilledButton(onClick={if(device==null&&host.isBlank())Unit else if(device!=null&&code.length!=6)error=true else{if(device==null)model.probeManualIp(host)else model.connectPeer(device!!,code);manual=false;device=null}}){Text(if(device==null)"探测" else "连接")}},dismissButton={TextButton(onClick={manual=false;device=null}){Text("取消")}})
+        HingeAlertDialog(onDismissRequest={manual=false;device=null},title={Text(if(device==null)"通过 IP 地址连接" else "连接设备")},text={Column{if(device==null)HingeTextField(host,{host=it},keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("设备 IP 地址")},placeholder={Text("例如 192.168.1.105")});if(device?.get("pairingRequired")==true){device?.let { PairingTargetText(it) };Text("该设备已启用本机配对码，请输入后继续连接。");Spacer(Modifier.height(16.dp));HingeTextField(code,{code=it.filter(Char::isDigit).take(6);error=false},autofocus=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("6 位数字配对码")},isError=error,supportingText={Row(Modifier.fillMaxWidth()){if(error)Text("请输入完整的 6 位数字");Spacer(Modifier.weight(1f));Text("${code.length}/6")}})}}},confirmButton={HingeFilledButton(onClick={if(device==null&&host.isBlank())Unit else if(device!=null&&code.length!=6)error=true else{if(device==null)model.probeManualIp(host)else model.connectPeer(device!!,code);manual=false;device=null}}){Text(if(device==null)"探测" else "连接")}},dismissButton={TextButton(onClick={manual=false;device=null}){Text("取消")}})
     }
+}
+@Composable internal fun PairingTargetText(peer: Map<String, Any?>) {
+    Text(peer.text("name"), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+    val address = peer.text("address").ifBlank { peer.text("remoteAddress") }
+    if (address.isNotBlank()) {
+        Text(address, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+    }
+    Spacer(Modifier.height(8.dp))
 }
 @Composable fun PairingSettings(model:HingeModel,close:()->Unit) {
     var code by remember{mutableStateOf(model.settings.text("localPairingCode"))};var error by remember{mutableStateOf(false)}
@@ -118,7 +131,7 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
             OriginalRow(connectedDeviceLabel(peer, computers),"已连接 · 等待开始控制","Icons.computer_outlined",trailing={Box{IconButton(onClick={menu=true}){HIcon("Icons.more_vert","电脑设置")};DropdownMenu(menu,{menu=false},modifier=Modifier.hingeWindowTapFeedback()){
                 DropdownMenuItem(text={Text("清除此电脑的桌面身份")},onClick={menu=false;model.run{model.api.call("forgetPeer",mapOf("peerId" to peer.text("deviceId")),"hinge/desktop_video")}})
                 DropdownMenuItem(text={Text("清除此电脑的已保存密钥")},onClick={menu=false;model.run{model.api.call("deleteRemoteControlKey",mapOf("peerId" to peer.text("deviceId")),"hinge/game_controls")}})
-            }}})
+            }}}, singleLineTitle = true)
             FlowRow(Modifier.padding(start=16.dp,end=16.dp,bottom=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 HingeFilledButton(enabled=enabled,onClick={model.selectedPeer=peer;open("电脑桌面")}){HIcon("Icons.desktop_windows",size=18.dp);Spacer(Modifier.width(8.dp));Text("电脑桌面")}
                 HingeTonalButton(enabled=enabled,onClick={model.selectedPeer=peer;open("触控板")}){Text("打开触控板")}

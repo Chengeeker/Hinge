@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,13 +102,18 @@ internal fun HingeSettingsCard(content: @Composable ColumnScope.() -> Unit) =
     OriginalCard(color = MaterialTheme.colorScheme.settingsCardColor(MaterialTheme.colorScheme.surface), content = content)
 
 @Composable fun OriginalCard(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surfaceContainer, content: @Composable ColumnScope.() -> Unit) = Surface(modifier.fillMaxWidth(), shape=RoundedCornerShape(20.dp),color=color) { Column(content=content) }
-@Composable fun OriginalRow(title: String, subtitle: String? = null, icon: String? = null, iconSlot: Dp = if(LocalHingeCompact.current)20.dp else 24.dp, action: (() -> Unit)? = null, trailing: @Composable (() -> Unit)? = null, titleStyle: TextStyle = MaterialTheme.typography.bodyLarge, subtitleStyle: TextStyle = MaterialTheme.typography.bodySmall, iconColor: Color = MaterialTheme.colorScheme.onSurfaceVariant, verticalInset: Dp = 0.dp, startPadding: Dp = if(LocalHingeCompact.current)12.dp else OriginalRowStartInset, endPadding: Dp = if(LocalHingeCompact.current)12.dp else 24.dp, leading: @Composable (() -> Unit)? = null, minHeight:Dp?=null, modifier: Modifier = Modifier, showActionChevron: Boolean = true) {
+@Composable fun OriginalRow(title: String, subtitle: String? = null, icon: String? = null, iconSlot: Dp = if(LocalHingeCompact.current)20.dp else 24.dp, action: (() -> Unit)? = null, trailing: @Composable (() -> Unit)? = null, titleStyle: TextStyle = MaterialTheme.typography.bodyLarge, subtitleStyle: TextStyle = MaterialTheme.typography.bodySmall, iconColor: Color = MaterialTheme.colorScheme.onSurfaceVariant, verticalInset: Dp = 0.dp, startPadding: Dp = if(LocalHingeCompact.current)12.dp else OriginalRowStartInset, endPadding: Dp = if(LocalHingeCompact.current)12.dp else 24.dp, leading: @Composable (() -> Unit)? = null, minHeight:Dp?=null, modifier: Modifier = Modifier, showActionChevron: Boolean = true, singleLineTitle: Boolean = false) {
     val rowGap=if(LocalHingeCompact.current)10.dp else 16.dp
     val verticalPadding=if(LocalHingeCompact.current)4.dp else 8.dp
     Row(modifier.fillMaxWidth().then(if(action!=null) Modifier.clickable(onClick=action) else Modifier).heightIn(min=(minHeight?:if(LocalHingeCompact.current)48.dp else if(subtitle==null) 56.dp else 72.dp)+verticalInset*2).padding(start=startPadding,end=endPadding,top=verticalPadding+verticalInset,bottom=verticalPadding+verticalInset),verticalAlignment=Alignment.CenterVertically) {
         if(leading!=null){leading();Spacer(Modifier.width(rowGap))}
         else if(icon!=null) { Box(Modifier.width(iconSlot), contentAlignment=Alignment.Center) { HIcon(icon,color=iconColor) }; Spacer(Modifier.width(rowGap)) }
-        Column(Modifier.weight(1f)) { Text(title,style=titleStyle); if(subtitle!=null) Text(subtitle,style=subtitleStyle,color=if(subtitleStyle.color==Color.Unspecified)MaterialTheme.colorScheme.onSurfaceVariant else subtitleStyle.color) }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = titleStyle, maxLines = if (singleLineTitle) 1 else Int.MAX_VALUE,
+                overflow = if (singleLineTitle) TextOverflow.MiddleEllipsis else TextOverflow.Clip)
+            if (subtitle != null) Text(subtitle, style = subtitleStyle,
+                color = if (subtitleStyle.color == Color.Unspecified) MaterialTheme.colorScheme.onSurfaceVariant else subtitleStyle.color)
+        }
         if(trailing!=null || (action!=null && showActionChevron))Spacer(Modifier.width(rowGap))
         if(trailing!=null) trailing() else if(action!=null && showActionChevron) HIcon("Symbols.chevron_right_rounded",size=20.dp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -150,7 +156,9 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.primaryContainer) {
         Row(Modifier.padding(16.dp)) { Column(Modifier.weight(1f)) {
             Text("Hinge Work",style=MaterialTheme.typography.titleLarge,color=MaterialTheme.colorScheme.onPrimaryContainer)
-            Spacer(Modifier.height(8.dp)); Text(if(selected==null) "连接手机后，在一处查看文件、日程和工作内容。" else "当前设备 · ${selected.text("name")}",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onPrimaryContainer)
+            Spacer(Modifier.height(8.dp)); Text(if(selected==null) "连接手机后，在一处查看文件、日程和工作内容。" else "当前设备 · ${selected.text("name")}",
+                style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = if (selected == null) Int.MAX_VALUE else 1, overflow = TextOverflow.MiddleEllipsis)
         }; BrandIcon(model) }
     }
     Spacer(Modifier.height(16.dp)); OriginalSection("设备","管理当前会话，或在局域网中连接新设备"); Spacer(Modifier.height(12.dp))
@@ -179,7 +187,8 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         Row(verticalAlignment=Alignment.CenterVertically){
             OriginalDeviceIcon(peer.text("platform"),32.dp);Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)){
-                Text(peer.text("name"),style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(4.dp))
+                Text(peer.text("name"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                Spacer(Modifier.height(4.dp))
                 Text(when {
                     connected -> "已建立会话 · ${peer.text("remoteAddress",peer.text("address"))}"
                     checkingConnection -> "正在确认连接…"

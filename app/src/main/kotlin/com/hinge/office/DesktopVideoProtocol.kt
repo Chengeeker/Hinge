@@ -9,7 +9,10 @@ import java.nio.ByteOrder
 internal data class DesktopVideoPacket(
     val codec: Int, val flags: Int, val sequence: Long,
     val presentationTimeUs: Long, val width: Int, val height: Int, val data: ByteArray,
-)
+) {
+    val isVideoFrame: Boolean get() = codec != DesktopVideoProtocol.PCM_STEREO && !DesktopVideoProtocol.isControl(flags) &&
+        (flags and DesktopVideoProtocol.CONFIGURATION == 0 || flags and DesktopVideoProtocol.KEY_FRAME != 0)
+}
 
 /** Dedicated media stream framing; payloads never cross Flutter's event channel. */
 internal object DesktopVideoProtocol {
@@ -18,6 +21,10 @@ internal object DesktopVideoProtocol {
     const val CONFIGURATION = 1
     const val KEY_FRAME = 2
     const val HEARTBEAT = 4
+    const val PROBE_ECHO = 8
+    const val PCM_STEREO = 3
+
+    fun isControl(flags: Int): Boolean = flags == HEARTBEAT || flags == PROBE_ECHO
 
     fun read(input: InputStream): DesktopVideoPacket? {
         val header = ByteArray(HEADER_SIZE)
@@ -35,15 +42,18 @@ internal object DesktopVideoProtocol {
         val width = buffer.int
         val height = buffer.int
         val length = buffer.int
-        if (codec !in 1..2 || flags and 7 != flags || pts < 0 ||
-            (flags and HEARTBEAT != 0 && (flags != HEARTBEAT || length != 1)) ||
+        if (codec == PCM_STEREO) {
+            val validLength = if (flags == CONFIGURATION) length == 1 else flags == 0 && length in 4..3840 && length % 4 == 0
+            if (pts < 0 || width != 2 || height != 2 || !validLength) throw IOException("Invalid desktop stereo audio packet")
+        } else if (codec !in 1..2 || (if (isControl(flags)) length != 1 else flags and 3 != flags) || pts < 0 ||
             width !in 2..8192 || height !in 2..8192 ||
             width % 2 != 0 || height % 2 != 0 || length !in 1..MAX_ACCESS_UNIT_SIZE) {
             throw IOException("Invalid desktop video packet metadata")
         }
         val data = ByteArray(length)
         DataInputStream(input).readFully(data)
-        if (flags == HEARTBEAT && data[0].toInt() != 0) throw IOException("Invalid desktop heartbeat")
+        if ((isControl(flags) || codec == PCM_STEREO && flags == CONFIGURATION) && data[0].toInt() != 0)
+            throw IOException("Invalid desktop media control payload")
         return DesktopVideoPacket(codec, flags, sequence, pts, width, height, data)
     }
 }

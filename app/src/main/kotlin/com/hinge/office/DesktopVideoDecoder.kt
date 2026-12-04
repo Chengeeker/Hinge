@@ -40,11 +40,16 @@ internal class DesktopVideoDecoder(
     @Volatile var decodedFrames = 0L
         private set
     private val progress = DesktopDecodeState(SystemClock::elapsedRealtime)
+    private val submittedAt = LinkedHashMap<Long, Long>()
+    private var decodeSamples = 0L
+    private var decodeTimeNs = 0L
     val pendingFrames: Int get() = progress.pending
     @Volatile var decoderName = ""
         private set
     @Volatile var decoderMode = "unknown"
         private set
+
+    @Synchronized fun decodeTiming(): Pair<Long, Long> = decodeSamples to decodeTimeNs
 
     @Synchronized fun submit(packet: DesktopVideoPacket, isActive: () -> Boolean) {
         failure?.let { throw it }
@@ -68,8 +73,11 @@ internal class DesktopVideoDecoder(
             val flags = if (packet.flags and DesktopVideoProtocol.CONFIGURATION != 0 &&
                 packet.flags and DesktopVideoProtocol.KEY_FRAME == 0)
                 MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
+            val nowNs = SystemClock.elapsedRealtimeNanos()
             decoder.queueInputBuffer(index, 0, packet.data.size, packet.presentationTimeUs, flags)
             if (flags == 0) {
+                submittedAt[packet.presentationTimeUs] = nowNs
+                if (submittedAt.size > 256) submittedAt.remove(submittedAt.keys.first())
                 submittedFrames++
                 progress.submitted()
             }
@@ -103,6 +111,10 @@ internal class DesktopVideoDecoder(
                         (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0 || info.size > 0)
                     if (render) {
                         decodedFrames++
+                        submittedAt.remove(info.presentationTimeUs)?.let { submitted ->
+                            decodeTimeNs += SystemClock.elapsedRealtimeNanos() - submitted
+                            decodeSamples++
+                        }
                         progress.decoded()
                     }
                     decoder.releaseOutputBuffer(index, render)
@@ -146,6 +158,7 @@ internal class DesktopVideoDecoder(
         val previous = codec
         codec = null
         formatKey = null
+        submittedAt.clear()
         progress.reset()
         previous?.let { decoder ->
             try { decoder.stop() } finally { decoder.release() }

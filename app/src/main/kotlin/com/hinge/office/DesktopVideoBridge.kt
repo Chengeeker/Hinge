@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.Build
+import android.os.SystemClock
 import android.view.WindowManager
 import org.json.JSONObject
 import java.io.Closeable
@@ -44,6 +45,8 @@ internal class DesktopVideoBridge(
                         val peer = call.argument<String>("peerId") ?: error("Missing desktop identity")
                         val localId = call.argument<String>("deviceId") ?: error("Missing local identity")
                         val name = call.argument<String>("name") ?: "Android 手机"
+                        val profile = call.argument<String>("profile") ?: "host"
+                        val audio = call.argument<Boolean>("audio") == true
                         require(host.length in 1..256 && port in 1..65535 && peer.length in 1..256 && localId.length in 1..256 && name.length in 1..128) { "桌面连接参数无效" }
                         stop()
                         stage = "创建桌面显示Surface"
@@ -51,7 +54,7 @@ internal class DesktopVideoBridge(
                         val texture = textures.createSurfaceProducer()
                         var session: Session? = null
                         try {
-                            session = Session(++nextId, texture, host, port, peer, localId, name)
+                            session = Session(++nextId, texture, host, port, peer, localId, name, profile, audio)
                             active = session
                             val running = session
                             Thread({ running.run() }, "HingeDesktopVideo").start()
@@ -123,6 +126,7 @@ internal class DesktopVideoBridge(
         val id: Long, private val texture: DesktopSurfaceHost.Producer,
         private val host: String, private val port: Int, private val peer: String,
         private val localId: String, private val name: String,
+        private val profile: String, private val requestAudio: Boolean,
     ) {
         private val stopped = AtomicBoolean(false)
         private val failed = AtomicBoolean(false)
@@ -130,6 +134,12 @@ internal class DesktopVideoBridge(
         val confirmation = CompletableFuture<Boolean>()
         val released = CompletableFuture<Void>()
         private val received = AtomicLong(0)
+        private val videoBytes = AtomicLong(0)
+
+        private fun recordVideoPacket(packet: DesktopVideoPacket) {
+            videoBytes.addAndGet(packet.data.size.toLong())
+            if (packet.isVideoFrame) received.incrementAndGet()
+        }
         private val scheduler = Executors.newSingleThreadScheduledExecutor()
         private val inputWriter = Executors.newSingleThreadExecutor()
         private val pairingReader = Executors.newSingleThreadExecutor()
@@ -140,6 +150,8 @@ internal class DesktopVideoBridge(
         @Volatile private var relativeMouse = false
         @Volatile private var absoluteMouse = false
         @Volatile private var systemActions = false
+        @Volatile private var audioStatus = "off"
+        private var streamOptions: Map<String, Any> = emptyMap()
         private val readySent = AtomicBoolean(false)
         private val firstFrameDeadline = Runnable {
             if (!readySent.get()) fail("未能在8秒内显示电脑首帧，请检查电脑采集和手机解码状态")
@@ -161,7 +173,8 @@ internal class DesktopVideoBridge(
         private fun framePresented() {
             if (!stopped.get() && established && readySent.compareAndSet(false, true)) {
                 main.removeCallbacks(firstFrameDeadline)
-                emit("ready", mapOf("canControl" to canControl, "relativeMouse" to relativeMouse, "absoluteMouse" to absoluteMouse, "systemActions" to systemActions))
+                emit("ready", streamOptions + mapOf("canControl" to canControl, "relativeMouse" to relativeMouse,
+                    "absoluteMouse" to absoluteMouse, "systemActions" to systemActions, "audioStatus" to audioStatus))
             }
         }
 
@@ -222,6 +235,7 @@ internal class DesktopVideoBridge(
         } catch (_: Exception) { 0f }
         fun run() {
             var decoder: DesktopVideoDecoder? = null
+            var audioPlayer: DesktopAudioPlayer? = null
             var tlsSocket: SSLSocket? = null
             var stage = "初始化手机桌面身份"
             try {
@@ -244,7 +258,9 @@ internal class DesktopVideoBridge(
                 val output = DataOutputStream(tls.outputStream)
                 val known = knownServer
                 tls.soTimeout = 65000
-                writeJson(output, JSONObject().put("version", 1).put("deviceId", localId).put("name", name).put("verifyIdentity", !known).put("mediaHeartbeat", true))
+                writeJson(output, JSONObject().put("version", 1).put("deviceId", localId).put("name", name)
+                    .put("verifyIdentity", !known).put("mediaHeartbeat", true).put("timingProbe", true)
+                    .put("profile", profile).put("audio", requestAudio))
                 var reply = readJson(input)
                 if (reply.optString("state") == "verify") {
                     knownServer = false
@@ -268,11 +284,24 @@ internal class DesktopVideoBridge(
                 stage = "接收电脑桌面"
                 identity.confirmServer(peer, DesktopClientIdentity.fingerprint(server.encoded))
                 tls.soTimeout = if (reply.optBoolean("mediaHeartbeat", false)) 6500 else 0
+                val audioEnabled = requestAudio && reply.optBoolean("audio", false)
+                val timingProbe = reply.optBoolean("timingProbe", false)
+                val sentProbe = AtomicLong(0)
+                val roundTripMs = AtomicLong(-1)
+                val lastEcho = AtomicLong(0)
+                audioStatus = if (audioEnabled) "waiting" else "off"
+                streamOptions = mapOf("qualityProfiles" to reply.optBoolean("qualityProfiles", false),
+                    "profile" to reply.optString("profile", "host"), "framesPerSecond" to reply.optInt("framesPerSecond"),
+                    "longestEdge" to reply.optInt("longestEdge"), "bitrate" to reply.optInt("bitrate"),
+                    "audioAvailable" to reply.optBoolean("audioAvailable", false))
                 main.postDelayed(firstFrameDeadline, 8000)
                 var firstPacket = DesktopVideoProtocol.read(input) ?: throw EOFException("电脑已停止桌面共享")
                 while (firstPacket.flags == DesktopVideoProtocol.HEARTBEAT) {
                     firstPacket = DesktopVideoProtocol.read(input) ?: throw EOFException("电脑已停止桌面共享")
                 }
+                if (firstPacket.codec == DesktopVideoProtocol.PCM_STEREO || DesktopVideoProtocol.isControl(firstPacket.flags))
+                    throw IOException("电脑未先发送桌面画面")
+                var videoPtsUs = firstPacket.presentationTimeUs
                 stage = "创建视频解码Surface"
                 texture.setSize(firstPacket.width, firstPacket.height)
                 val surface = texture.surface
@@ -286,7 +315,7 @@ internal class DesktopVideoBridge(
                 absoluteMouse = reply.optBoolean("absoluteMouse", false)
                 systemActions = canControl && reply.optBoolean("systemActions", false)
                 established = true
-                received.incrementAndGet()
+                recordVideoPacket(firstPacket)
                 stage = "初始化视频解码"
                 video.submit(firstPacket) { !stopped.get() }
                 if (canControl) inputWriter.execute {
@@ -304,8 +333,19 @@ internal class DesktopVideoBridge(
                 scheduler.scheduleAtFixedRate({
                     if (!stopped.get()) {
                         try {
-                            writeJson(output, JSONObject().put("action", "keepAlive"))
-                            emit("stats", mapOf("received" to received.get(), "submitted" to video.submittedFrames,
+                            val now = SystemClock.elapsedRealtime()
+                            val keepAlive = JSONObject().put("action", "keepAlive")
+                            if (timingProbe) {
+                                sentProbe.set(now)
+                                keepAlive.put("probeTimeMs", now)
+                            }
+                            writeJson(output, keepAlive)
+                            val (decodeSamples, decodeTimeNs) = video.decodeTiming()
+                            emit("stats", mapOf("received" to received.get(), "videoBytes" to videoBytes.get(),
+                                "decodeSamples" to decodeSamples, "decodeTimeNs" to decodeTimeNs,
+                                "audioStatus" to audioStatus,
+                                "roundTripMs" to if (now - lastEcho.get() <= 3000) roundTripMs.get() else -1L,
+                                "submitted" to video.submittedFrames,
                                 "decoded" to video.decodedFrames, "presented" to video.presentedFrames.get(),
                                 "pending" to video.pendingFrames, "decoderName" to video.decoderName, "decoderMode" to video.decoderMode,
                                 "maxVideoGapMs" to video.maxPresentedGapNs.getAndSet(0) / 1_000_000.0,
@@ -313,7 +353,7 @@ internal class DesktopVideoBridge(
                                 "consumed" to textureStatistics.consumedFrames.get(),
                                 "maxTextureGapMs" to textureStatistics.maxGapNs.getAndSet(0) / 1_000_000.0,
                                 "textureSampling" to textureStatistics.available,
-                                "timeMs" to android.os.SystemClock.elapsedRealtime()))
+                                "timeMs" to now))
                         } catch (_: IOException) { fail("桌面连接保活失败", true) }
                         catch (_: Exception) { fail("桌面连接保活失败") }
                     }
@@ -322,10 +362,37 @@ internal class DesktopVideoBridge(
                 while (!stopped.get()) {
                     val packet = DesktopVideoProtocol.read(input) ?: throw EOFException("电脑已停止桌面共享")
                     if (packet.flags == DesktopVideoProtocol.HEARTBEAT) continue
+                    if (packet.flags == DesktopVideoProtocol.PROBE_ECHO && packet.codec != DesktopVideoProtocol.PCM_STEREO) {
+                        if (!timingProbe) throw IOException("电脑发送了未经协商的会话探测")
+                        val now = SystemClock.elapsedRealtime()
+                        val token = packet.presentationTimeUs
+                        if (token > lastEcho.get() && token <= sentProbe.get() && now - token in 0L..3000L) {
+                            roundTripMs.set(now - token)
+                            lastEcho.set(token)
+                        }
+                        continue
+                    }
+                    if (packet.codec == DesktopVideoProtocol.PCM_STEREO) {
+                        if (!audioEnabled) throw IOException("电脑发送了未经协商的桌面音频")
+                        if (audioStatus == "unavailable") continue
+                        try {
+                            if (packet.flags == DesktopVideoProtocol.CONFIGURATION) throw IOException("电脑无法捕获系统声音")
+                            val player = audioPlayer ?: DesktopAudioPlayer().also { audioPlayer = it }
+                            player.offer(packet, videoPtsUs)
+                            audioStatus = "on"
+                        } catch (error: Exception) {
+                            runCatching { audioPlayer?.close() }
+                            audioPlayer = null
+                            audioStatus = "unavailable"
+                            android.util.Log.w("HingeDesktopVideo", "桌面声音不可用", error)
+                        }
+                        continue
+                    }
                     if (packet.width != firstPacket.width || packet.height != firstPacket.height) {
                         throw IOException("电脑视频尺寸已改变，请重新连接")
                     }
-                    received.incrementAndGet()
+                    recordVideoPacket(packet)
+                    if (packet.isVideoFrame) videoPtsUs = maxOf(videoPtsUs, packet.presentationTimeUs)
                     video.submit(packet) { !stopped.get() }
                 }
             } catch (error: Exception) {
@@ -333,6 +400,7 @@ internal class DesktopVideoBridge(
                     error is EOFException || error is SocketException || error is SocketTimeoutException)
             } finally {
                 stop()
+                runCatching { audioPlayer?.close() }
                 runCatching { tlsSocket?.close() }
                 videoDecoder = null
                 try { decoder?.close() } catch (_: Exception) { }

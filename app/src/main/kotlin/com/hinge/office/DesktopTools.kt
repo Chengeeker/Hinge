@@ -5,6 +5,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,7 +25,11 @@ class DesktopOptions {
     var opacity by mutableFloatStateOf(.55f);var presetPicker by mutableStateOf(false);var gamePreferences by mutableStateOf(false)
     var gameHaptics by mutableStateOf(true)
     var systemPending by mutableStateOf(false)
+    var streamProfile by mutableStateOf("host")
+    var streamAudio by mutableStateOf(false)
 }
+
+private val desktopProfiles = linkedMapOf("host" to "使用电脑设置", "clear" to "清晰", "balanced" to "均衡", "smooth" to "流畅")
 
 @Composable
 fun DesktopTools(
@@ -134,13 +140,57 @@ fun DesktopTools(
                         }
                         "显示"->{heading("画面");group{
                             OriginalRow("当前视频尺寸",trailing={Text(if(model.desktop.number("width")==0L)"等待画面" else "${model.desktop.number("width")} × ${model.desktop.number("height")}")})
+                            if (model.desktop["qualityProfiles"] == true && remote.desktopWatching) {
+                                val limit = model.desktop.number("framesPerSecond")
+                                val mbps = model.desktop.number("bitrate") / 1_000_000
+                                OriginalRow("串流画质", "帧率上限 $limit FPS · 目标码率 $mbps Mbps",
+                                    action = { state.panelPage = "串流画质" },
+                                    trailing = { Text(desktopProfiles[model.desktop.text("profile")] ?: desktopProfiles.getValue("host")) })
+                            }
                             toggle("缩放 / 平移画面", state.zoomMode,
                                 onChange = { remote.releaseKeys(); state.zoomMode = it },
                                 subtitle = "双指捏合缩放，拖动平移。切回鼠标操作后，双指滑动滚动。")
                             FlowRow(Modifier.padding(start=inset,end=inset,bottom=inset),horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf(1f,1.5f,2f).forEach{scale->AssistChip(onClick={state.zoom=scale;state.panX=0f;state.panY=0f},border=null,label={Text(if(scale==1f)"适应屏幕" else "${(scale*100).toInt()}%")})}}
                             toggle("性能信息", state.showStats, onChange = { state.showStats = it },
-                                subtitle = "显示实际视频输出、解码和帧间隔")
-                        };Text("帧率、码率与共享显示器在电脑端的远控设置中调整。",Modifier.padding(horizontal=inset),style=MaterialTheme.typography.bodySmall)}
+                                subtitle = "显示接收、解码、输出帧率和实际视频码率")
+                        }
+                            if (model.desktop["qualityProfiles"] == true && remote.desktopWatching) group {
+                                val audioAvailable = model.desktop["audioAvailable"] == true
+                                val audioStatus = model.desktop.text("audioStatus")
+                                toggle("电脑声音", audioAvailable && state.streamAudio, onChange = { enabled ->
+                                    if (remote.changeDesktopStream(state.streamProfile, enabled)) {
+                                        state.streamAudio = enabled
+                                        state.actions = false
+                                    }
+                                }, enabled = audioAvailable, subtitle = when {
+                                    !audioAvailable -> "在电脑的「手机远控电脑」设置中允许接收系统声音。"
+                                    audioStatus == "unavailable" -> "声音不可用，关闭后可重新开启。切换时会短暂重连。"
+                                    audioStatus == "waiting" -> "等待电脑播放声音。切换时会短暂重连。"
+                                    else -> "切换时会短暂重连。"
+                                })
+                            }
+                            if (remote.desktopWatching && model.desktop["qualityProfiles"] != true) {
+                                Text("在电脑端的远控设置中调整画质。", Modifier.padding(horizontal = inset), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        "串流画质" -> {
+                            heading("切换时会短暂重连")
+                            group {
+                                Column(Modifier.selectableGroup()) {
+                                    desktopProfiles.forEach { (profile, label) ->
+                                        val selected = model.desktop.text("profile") == profile
+                                        OriginalRow(label, modifier = Modifier.heightIn(min = 48.dp).selectable(
+                                            selected, enabled = remote.desktopWatching, role = Role.RadioButton, onClick = {
+                                                if (!selected && remote.changeDesktopStream(profile, state.streamAudio)) {
+                                                    state.streamProfile = profile
+                                                    state.panelPage = "显示"
+                                                    state.actions = false
+                                                }
+                                            }), trailing = { RadioButton(selected, onClick = null, enabled = remote.desktopWatching) })
+                                    }
+                                }
+                            }
+                        }
                         "键盘"->{heading("发送文本");group{
                             HingeTextField(text,{text=it.take(4096)},enabled=canInput,minLines=1,maxLines=4,placeholder={Text("输入到电脑当前光标处")},supportingText={Text(text.length.toString() + "/4096", Modifier.fillMaxWidth(), textAlign=TextAlign.End)},modifier=Modifier.padding(inset).fillMaxWidth())
                             HingeFilledButton(enabled=canInput,onClick={if(text.isNotEmpty()){remote.sendText(text);text=""}},modifier=Modifier.padding(start=inset,end=inset,bottom=inset).fillMaxWidth()){HIcon("Symbols.send_rounded",size=16.dp);Spacer(Modifier.width(8.dp));Text("发送文本")}

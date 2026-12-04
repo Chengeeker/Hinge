@@ -30,13 +30,16 @@ class RemoteCipher(private val key: ByteArray, private val challenge: ByteArray,
     fun clear() { key.fill(0); sendKey.fill(0); receiveKey.fill(0) }
 }
 
-class RemoteController(private val model: HingeModel, val peer: Map<String, Any?>, val desktopMode: Boolean) : Closeable {
+class RemoteController(private val model: HingeModel, val peer: Map<String, Any?>, val desktopMode: Boolean,
+    private var desktopProfile: String = "host", private var desktopAudio: Boolean = false) : Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     var allowRecovery=true
     var ready by mutableStateOf(false)
     var status by mutableStateOf("正在验证远控密钥…")
     var needsKey by mutableStateOf(false)
     var supportsGameKeys by mutableStateOf(false)
+    var desktopWatching by mutableStateOf(false)
+        private set
     val encrypted get()=desktopMode||cipher!=null
     val isClosed get() = closed
     private var sessionId: Long? = null
@@ -66,10 +69,17 @@ class RemoteController(private val model: HingeModel, val peer: Map<String, Any?
         if (desktopMode) {
             eventSubscription = model.api.listen("hinge/desktop_video/events") { value ->
                 val event=value.asMap()
-                if(sessionId!=null&&event.number("sessionId")!=sessionId)return@listen
+                if (event.number("sessionId") != sessionId) return@listen
                 when(event.text("state")){
                     "connecting"->{status="身份已验证，正在接收首帧…"}
-                    "ready"->{ready=event["canControl"]==true;supportsGameKeys=ready&&event["relativeMouse"]==true;status="桌面画面已加密";stable?.cancel();stable=scope.launch{delay(10000);retries=0}}
+                    "ready" -> {
+                        desktopWatching = true
+                        ready = event["canControl"] == true
+                        supportsGameKeys = ready && event["relativeMouse"] == true
+                        status = if (ready) "桌面画面已加密 · 可控制" else "桌面画面已加密 · 仅观看"
+                        stable?.cancel()
+                        stable = scope.launch { delay(10000); retries = 0 }
+                    }
                     "error"->{fail(event.text("message"));if(event["retryable"]==true)scheduleRecovery()}
                     "stopped"->{if(!starting&&retry==null)fail("桌面共享已停止")}
                 }
@@ -81,19 +91,42 @@ class RemoteController(private val model: HingeModel, val peer: Map<String, Any?
             deadline = scope.launch { delay(8000); if (!ready && !needsKey) fail("验证超时，请核对密钥，并更新电脑端 Hinge。") }
         }
     }
+
+    fun changeDesktopStream(profile: String, audio: Boolean): Boolean {
+        if (!desktopWatching || starting || closed) return false
+        desktopProfile = profile
+        desktopAudio = audio
+        stable?.cancel()
+        retry?.cancel()
+        retry = null
+        retries = 0
+        releaseKeys()
+        ready = false
+        desktopWatching = false
+        status = "正在重新连接桌面…"
+        scope.launch { connectDesktop() }
+        return true
+    }
+
     private suspend fun connectDesktop(){
         if(closed||starting||!model.foreground)return
         starting=true
         try{
-            sessionId?.let{model.api.call("stop",mapOf("sessionId" to it),"hinge/desktop_video")}
+            val previousSession = sessionId
             sessionId=null
+            while (queue.tryReceive().isSuccess) { /* Discard input from the previous desktop session. */ }
+            previousSession?.let{model.api.call("stop",mapOf("sessionId" to it),"hinge/desktop_video")}
+            if (closed) return
             val description=model.describeDesktop(peer.text("connectionId"))
             check(description["enabled"]==true){"请在电脑的“设置 → 投屏与远控 → 手机远控电脑”开启桌面共享"}
             check(description.number("version")==1L)
             if(closed)return
             status="正在连接电脑桌面…"
             model.desktop=emptyMap()
-            val result=model.api.call("start",mapOf("host" to peer.text("remoteAddress"),"port" to description.number("port").toInt(),"peerId" to peer.text("deviceId"),"deviceId" to model.identity.text("deviceId"),"name" to model.identity.text("name")),"hinge/desktop_video").asMap()
+            val result = model.api.call("start", mapOf("host" to peer.text("remoteAddress"),
+                "port" to description.number("port").toInt(), "peerId" to peer.text("deviceId"),
+                "deviceId" to model.identity.text("deviceId"), "name" to model.identity.text("name"),
+                "profile" to desktopProfile, "audio" to desktopAudio), "hinge/desktop_video").asMap()
             sessionId=result.number("sessionId")
         }catch(e:CancellationException){throw e}catch(e:Exception){fail(e.message?:"连接失败");if((e as? NativeFailure)?.details.asMap()["retryable"]==true)scheduleRecovery()}
         finally{starting=false}
@@ -139,7 +172,8 @@ class RemoteController(private val model: HingeModel, val peer: Map<String, Any?
     private suspend fun transmit(bytes: ByteArray) {
         if (desktopMode) {
             val id = sessionId ?: return
-            check(model.api.call("sendInput", mapOf("sessionId" to id, "data" to bytes), "hinge/desktop_video") == true) { "桌面控制通道已关闭" }
+            val sent = model.api.call("sendInput", mapOf("sessionId" to id, "data" to bytes), "hinge/desktop_video") == true
+            check(sent || id != sessionId || closed) { "桌面控制通道已关闭" }
         } else {
             val encrypted = cipher?.encrypt(bytes)
             if (encrypted != null) model.sendFrame(peer.text("connectionId"), 0x51, encrypted)
@@ -165,13 +199,13 @@ class RemoteController(private val model: HingeModel, val peer: Map<String, Any?
     }
     fun releaseKeys() { held.keys.toList().forEach { held[it]=1; key(it, false) } }
     fun shortcut(keys:List<Int>){keys.forEach{key(it,true)};keys.asReversed().forEach{key(it,false)}}
-    private fun fail(message: String) { stable?.cancel();releaseKeys(); ready = false; status = message; keepAlive?.cancel() }
+    private fun fail(message: String) { stable?.cancel();releaseKeys(); ready = false; desktopWatching = false; status = message; keepAlive?.cancel() }
     fun connectionLost(){fail("电脑连接已断开，请重新连接");close()}
     override fun close() {
         if (closed) return
         releaseKeys()
         if (ready && !desktopMode) enqueue(Wire.input(0x21))
-        closed = true; ready = false; keepAlive?.cancel(); deadline?.cancel();retry?.cancel();stable?.cancel()
+        closed = true; ready = false; desktopWatching = false; keepAlive?.cancel(); deadline?.cancel();retry?.cancel();stable?.cancel()
         frameSubscription?.close(); eventSubscription?.close()
         queue.close()
         scope.launch {

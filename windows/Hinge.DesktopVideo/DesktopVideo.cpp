@@ -7,8 +7,11 @@
 #include <mferror.h>
 #include <codecapi.h>
 #include <wmcodecdsp.h>
+#include <audioclient.h>
+#include <mmdeviceapi.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdint>
@@ -49,19 +52,78 @@ static void SetCodec(ICodecAPI* codec, const GUID& key, ULONG value) {
 }
 static void Put32(unsigned char* p, uint32_t n) { for (int i = 3; i >= 0; --i) { p[i] = (unsigned char)n; n >>= 8; } }
 static void Put64(unsigned char* p, uint64_t n) { for (int i = 7; i >= 0; --i) { p[i] = (unsigned char)n; n >>= 8; } }
+static bool WriteMediaPacket(BYTE codec, BYTE flags, uint32_t sequence, uint64_t ptsUs,
+    UINT width, UINT height, const BYTE* bytes, DWORD length) {
+    BYTE header[32] = {'H', 'D', 'V', '1', codec, flags};
+    Put32(header + 8, sequence); Put64(header + 12, ptsUs);
+    Put32(header + 20, width); Put32(header + 24, height); Put32(header + 28, length);
+    return fwrite(header, 1, sizeof(header), stdout) == sizeof(header) &&
+        fwrite(bytes, 1, length, stdout) == length && fflush(stdout) == 0;
+}
 static void WritePacket(IMFSample* sample, UINT width, UINT height, uint32_t& sequence) {
     ComPtr<IMFMediaBuffer> buffer; Check(sample->ConvertToContiguousBuffer(&buffer), "output buffer");
     BYTE* bytes = nullptr; DWORD length = 0; Check(buffer->Lock(&bytes, nullptr, &length), "output lock");
     if (!length || length > 4 * 1024 * 1024) { buffer->Unlock(); throw std::runtime_error("Invalid encoded access unit size"); }
     LONGLONG pts = 0; sample->GetSampleTime(&pts);
     UINT32 key = 0; sample->GetUINT32(MFSampleExtension_CleanPoint, &key);
-    unsigned char header[32] = {'H','D','V','1',1,0}; header[5] = key ? 2 : 0;
-    Put32(header + 8, sequence++); Put64(header + 12, (uint64_t)std::max<LONGLONG>(0, pts / 10));
-    Put32(header + 20, width); Put32(header + 24, height); Put32(header + 28, length);
-    bool written = fwrite(header, 1, sizeof(header), stdout) == sizeof(header) && fwrite(bytes, 1, length, stdout) == length;
+    bool written = WriteMediaPacket(1, key ? 2 : 0, sequence++, (uint64_t)std::max<LONGLONG>(0, pts / 10), width, height, bytes, length);
     buffer->Unlock();
-    if (!written || fflush(stdout)) throw std::runtime_error("Desktop media pipe closed");
+    if (!written) throw std::runtime_error("Desktop media pipe closed");
 }
+
+class DesktopAudioCapture {
+    static constexpr UINT32 SampleRate = 48000;
+    static constexpr UINT32 FrameBytes = 4;
+    static constexpr UINT32 ChunkFrames = SampleRate / 50;
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioCaptureClient> capture;
+    const uint64_t originUs;
+
+public:
+    explicit DesktopAudioCapture(uint64_t origin) : originUs(origin) {
+        ComPtr<IMMDeviceEnumerator> devices;
+        Check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&devices)), "audio devices");
+        ComPtr<IMMDevice> endpoint;
+        Check(devices->GetDefaultAudioEndpoint(eRender, eConsole, &endpoint), "default audio output");
+        Check(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_INPROC_SERVER, nullptr,
+            reinterpret_cast<void**>(client.GetAddressOf())), "audio capture client");
+        WAVEFORMATEX format{ WAVE_FORMAT_PCM, 2, SampleRate, SampleRate * FrameBytes, FrameBytes, 16, 0 };
+        Check(client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+            1000000, 0, &format, nullptr), "audio loopback format");
+        Check(client->GetService(IID_PPV_ARGS(&capture)), "audio loopback capture");
+        Check(client->Start(), "audio loopback start");
+    }
+
+    ~DesktopAudioCapture() { client->Stop(); }
+
+    void Pump(uint64_t nowUs) {
+        const std::array<BYTE, ChunkFrames * FrameBytes> silent{};
+        UINT32 available = 0;
+        for (unsigned packet = 0; packet < 10; ++packet) {
+            Check(capture->GetNextPacketSize(&available), "audio available");
+            if (available == 0) return;
+            BYTE* samples = nullptr;
+            UINT32 frames = 0;
+            DWORD flags = 0;
+            UINT64 time100ns = 0;
+            Check(capture->GetBuffer(&samples, &frames, &flags, nullptr, &time100ns), "audio buffer");
+            const uint64_t startUs = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) || time100ns / 10 < originUs
+                ? nowUs : time100ns / 10 - originUs;
+            bool written = true;
+            for (UINT32 offset = 0; offset < frames && written; offset += ChunkFrames) {
+                const UINT32 chunk = std::min(ChunkFrames, frames - offset);
+                const uint64_t ptsUs = startUs + 1000000ull * offset / SampleRate;
+                if (nowUs > ptsUs && nowUs - ptsUs > 100000) continue;
+                const BYTE* data = (flags & AUDCLNT_BUFFERFLAGS_SILENT) ? silent.data() : samples + offset * FrameBytes;
+                written = WriteMediaPacket(3, 0, 0, ptsUs, 2, 2, data, chunk * FrameBytes);
+            }
+            Check(capture->ReleaseBuffer(frames), "release audio buffer");
+            if (!written) throw std::runtime_error("Desktop audio pipe closed");
+        }
+    }
+};
 
 class Encoder {
     ComPtr<IMFTransform> transform;
@@ -547,7 +609,7 @@ static void VerifyFile(const wchar_t* path) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    bool pattern = false, capture = false, software = false; UINT fps = 60, longest = 1920, bitrate = 8000000, monitor = 0, duration = 0, parentPid = 0;
+    bool pattern = false, capture = false, software = false, audio = false; UINT fps = 60, longest = 1920, bitrate = 8000000, monitor = 0, duration = 0, parentPid = 0;
     std::wstring monitorName;
     try {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -575,6 +637,7 @@ int wmain(int argc, wchar_t** argv) {
             if (arg == L"--test-pattern") pattern = true;
             else if (arg == L"--capture") capture = true;
             else if (arg == L"--software") software = true;
+            else if (arg == L"--audio") audio = true;
             else if (arg == L"--fps" && i+1 < argc) fps = std::stoul(argv[++i]);
             else if (arg == L"--longest" && i+1 < argc) longest = std::stoul(argv[++i]);
             else if (arg == L"--bitrate" && i+1 < argc) bitrate = std::stoul(argv[++i]);
@@ -584,7 +647,7 @@ int wmain(int argc, wchar_t** argv) {
             else if (arg == L"--parent-pid" && i+1 < argc) parentPid = std::stoul(argv[++i]);
             else throw std::runtime_error("Unknown or missing desktop video argument");
         }
-        if (pattern == capture || fps < 15 || fps > 120 || longest < 640 || longest > 3840 || bitrate < 1000000 || bitrate > 50000000 || monitor > 15 || duration > 3600000 || monitorName.size()>32)
+        if (pattern == capture || (audio && !capture) || fps < 15 || fps > 120 || longest < 640 || longest > 3840 || bitrate < 1000000 || bitrate > 50000000 || monitor > 15 || duration > 3600000 || monitorName.size()>32)
             throw std::runtime_error("Specify --capture or --test-pattern and valid bounded settings");
         Check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM init"); Check(MFStartup(MF_VERSION), "Media Foundation init");
         _setmode(_fileno(stdout), _O_BINARY); setvbuf(stdout, nullptr, _IONBF, 0);
@@ -598,10 +661,29 @@ int wmain(int argc, wchar_t** argv) {
             std::vector<BYTE> pixels((size_t)width * height * 3 / 2, 128);
             TickWait tick;
             const auto start = Clock::now(); auto next = start; uint64_t submitted = 0;
+            std::unique_ptr<DesktopAudioCapture> audioCapture;
+            bool startAudio = audio;
+            auto nextAudio = start;
             while (true) {
                 auto now = Clock::now(); auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now-start).count();
                 if (parent && WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) break;
                 if (duration && ms >= duration) break;
+                if ((startAudio && encoder.OutputCount() != 0) || (audioCapture && now >= nextAudio)) {
+                    try {
+                        if (startAudio) {
+                            startAudio = false;
+                            const auto originUs = std::chrono::duration_cast<std::chrono::microseconds>(start.time_since_epoch()).count();
+                            audioCapture = std::make_unique<DesktopAudioCapture>(static_cast<uint64_t>(originUs));
+                        }
+                        nextAudio = now + std::chrono::milliseconds(5);
+                        audioCapture->Pump(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now-start).count()));
+                    } catch (const std::exception& error) {
+                        fprintf(stderr, "desktop-audio error: %s\n", error.what());
+                        audioCapture.reset();
+                        const BYTE unavailable = 0;
+                        if (!WriteMediaPacket(3, 1, 0, 0, 2, 2, &unavailable, 1)) throw;
+                    }
+                }
                 if (!encoder.Ready() || now < next) { tick.Wait(); continue; }
                 next += std::chrono::microseconds(1000000 / fps);
                 if (next < now) next = now + std::chrono::microseconds(1000000 / fps);

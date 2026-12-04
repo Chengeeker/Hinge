@@ -62,7 +62,8 @@
                         <TextBlock x:Name="DesktopBitrateLabel" Style="{StaticResource HingeM3BodyStyle}" />
                         <Slider x:Name="DesktopBitrateSlider" Minimum="1" Maximum="50" StepFrequency="1" AutomationProperties.Name="桌面视频码率 Mbps" />
                         <TextBlock Text="建议先用 60 FPS、1920 像素、8 Mbps。帧率是上限，静止桌面不会重复发送画面；更高参数需要两端编解码和网络共同支持。保存时会结束当前观看，手机可重新连接。" Style="{StaticResource HingeM3BodyVariantStyle}" TextWrapping="Wrap" />
-                        <Button x:Name="ApplyDesktopVideoButton" Content="保存桌面画质设置" />
+                        <CheckBox x:Name="ShareDesktopAudioCheckBox" Content="允许手机接收电脑系统声音" AutomationProperties.AutomationId="RemoteInputSettingsPage.ShareDesktopAudio" />
+                        <Button x:Name="ApplyDesktopVideoButton" Content="保存桌面音画设置" AutomationProperties.AutomationId="RemoteInputSettingsPage.ApplyDesktopVideo" />
                         <Button x:Name="StopDesktopButton" Content="停止桌面共享" IsEnabled="False" AutomationProperties.AutomationId="RemoteInputSettingsPage.StopDesktop" />
                         <Button x:Name="ResetDesktopPeersButton" Content="清除已确认的手机桌面身份" AutomationProperties.AutomationId="RemoteInputSettingsPage.ResetDesktopPeers" />
                     </StackPanel>

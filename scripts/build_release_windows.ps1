@@ -118,10 +118,10 @@ if (Test-Path -LiteralPath $shellOutput) {
     Remove-Item -LiteralPath $shellOutput -Recurse -Force
 }
 New-Item -ItemType Directory -Path $shellOutput -Force | Out-Null
-$msbuild = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe'
-if (-not (Test-Path -LiteralPath $msbuild)) {
-    throw "未找到 Visual Studio Build Tools：$msbuild"
-}
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (-not (Test-Path -LiteralPath $vswhere)) { throw '未找到 Visual Studio 安装定位工具。' }
+$msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+if (-not $msbuild) { throw '未找到 Visual Studio MSBuild。' }
 $shellProject = Join-Path $repoRoot 'windows\Hinge.ShellExtension\Hinge.ShellExtension.vcxproj'
 & $msbuild $shellProject /p:Configuration=Release /p:Platform=x64 "/p:OutDir=$shellOutput\" /m
 if ($LASTEXITCODE -ne 0) {

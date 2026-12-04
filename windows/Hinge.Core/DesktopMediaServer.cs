@@ -5,10 +5,14 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Threading.Channels;
 
 namespace Hinge.Core;
 
 public sealed record DesktopPairingRequest(string DeviceId, string Name, string VerificationCode);
+public sealed record DesktopStreamRequest(string Profile, bool Audio);
+public sealed record DesktopStreamViewer(IAsyncEnumerable<DesktopVideoPacket> Media,
+    RemoteInputManager.AuthenticatedControlLease? Control, DesktopVideoSettings? Settings = null);
 
 /// <summary>Dedicated mutual-TLS video listener. A new peer cannot receive pixels before local confirmation.</summary>
 public sealed class DesktopMediaServer : IAsyncDisposable
@@ -16,7 +20,7 @@ public sealed class DesktopMediaServer : IAsyncDisposable
     private readonly X509Certificate2 _certificate;
     private readonly Func<string, bool> _isConnectedTrustedPeer;
     private readonly Func<DesktopPairingRequest, CancellationToken, Task<bool>> _approve;
-    private readonly Func<string, CancellationToken, ValueTask<(IAsyncEnumerable<DesktopVideoPacket> Video, RemoteInputManager.AuthenticatedControlLease? Control)>> _prepareViewer;
+    private readonly Func<string, DesktopStreamRequest, CancellationToken, ValueTask<DesktopStreamViewer>> _prepareViewer;
     private readonly string _pinsPath;
     private readonly Action<DesktopSystemAction>? _systemAction;
     private readonly Dictionary<string, string> _pins;
@@ -38,6 +42,16 @@ public sealed class DesktopMediaServer : IAsyncDisposable
         Func<string, CancellationToken, ValueTask<(IAsyncEnumerable<DesktopVideoPacket> Video, RemoteInputManager.AuthenticatedControlLease? Control)>> prepareViewer,
         string pinsPath,
         Action<DesktopSystemAction>? systemAction = null)
+        : this(certificate, isConnectedTrustedPeer, approve, async (id, _, token) =>
+        {
+            var viewer = await prepareViewer(id, token);
+            return new DesktopStreamViewer(viewer.Video, viewer.Control);
+        }, pinsPath, systemAction) { }
+
+    public DesktopMediaServer(X509Certificate2 certificate, Func<string, bool> isConnectedTrustedPeer,
+        Func<DesktopPairingRequest, CancellationToken, Task<bool>> approve,
+        Func<string, DesktopStreamRequest, CancellationToken, ValueTask<DesktopStreamViewer>> prepareViewer,
+        string pinsPath, Action<DesktopSystemAction>? systemAction = null)
     {
         if (!certificate.HasPrivateKey) throw new ArgumentException("Desktop server certificate needs a private key.");
         _certificate = certificate;
@@ -156,17 +170,31 @@ public sealed class DesktopMediaServer : IAsyncDisposable
                 }
                 if (!_isConnectedTrustedPeer(id)) throw new AuthenticationException("Hinge peer disconnected during pairing.");
                 stage = "准备桌面显示器";
-                var viewer = await _prepareViewer(id, session.Token);
+                string? requestedProfile = hello.RootElement.TryGetProperty("profile", out var profileProperty) &&
+                    profileProperty.ValueKind == JsonValueKind.String ? profileProperty.GetString() : null;
+                string profile = requestedProfile is "clear" or "balanced" or "smooth" ? requestedProfile : "host";
+                bool requestedAudio = hello.RootElement.TryGetProperty("audio", out var audioProperty) &&
+                    audioProperty.ValueKind == JsonValueKind.True;
+                var viewer = await _prepareViewer(id, new(profile, requestedAudio), session.Token);
                 using var control = viewer.Control;
                 if (!_isConnectedTrustedPeer(id)) throw new AuthenticationException("Hinge peer disconnected during desktop preparation.");
                 stage = "桌面视频传输";
                 bool mediaHeartbeat = hello.RootElement.TryGetProperty("mediaHeartbeat", out var heartbeatProperty) && heartbeatProperty.GetBoolean();
+                bool timingProbe = mediaHeartbeat && hello.RootElement.TryGetProperty("timingProbe", out var timingProperty) &&
+                    timingProperty.ValueKind == JsonValueKind.True;
+                var probes = timingProbe ? Channel.CreateBounded<long>(new BoundedChannelOptions(1)
+                { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest }) : null;
+                bool audioAvailable = viewer.Settings?.ShareAudio == true;
+                bool audio = audioAvailable && requestedAudio;
                 await WriteJsonAsync(tls, new { state = "ready", version = 1, canControl = control != null,
                     relativeMouse = control != null, absoluteMouse = control != null,
-                    systemActions = control != null && _systemAction != null, mediaHeartbeat }, session.Token);
+                    systemActions = control != null && _systemAction != null, mediaHeartbeat, timingProbe,
+                    qualityProfiles = viewer.Settings != null, profile = viewer.Settings != null ? profile : "host",
+                    framesPerSecond = viewer.Settings?.FramesPerSecond, longestEdge = viewer.Settings?.LongestEdge,
+                    bitrate = viewer.Settings?.Bitrate, audioAvailable, audio }, session.Token);
                 Volatile.Write(ref _activeDevice, id); StatusChanged?.Invoke(this, EventArgs.Empty);
-                Task video = PumpAsync(viewer.Video, tls, mediaHeartbeat, session.Token);
-                Task heartbeat = WatchViewerAsync(tls, id, control, session.Token);
+                Task video = PumpAsync(viewer.Media, tls, mediaHeartbeat, audio, probes?.Reader, session.Token);
+                Task heartbeat = WatchViewerAsync(tls, id, control, probes?.Writer, session.Token);
                 try { await await Task.WhenAny(video, heartbeat); }
                 finally
                 {
@@ -190,11 +218,13 @@ public sealed class DesktopMediaServer : IAsyncDisposable
         }
     }
 
-    private static async Task PumpAsync(IAsyncEnumerable<DesktopVideoPacket> video, Stream stream, bool mediaHeartbeat, CancellationToken cancellationToken)
+    private static async Task PumpAsync(IAsyncEnumerable<DesktopVideoPacket> video, Stream stream, bool mediaHeartbeat,
+        bool audio, ChannelReader<long>? probes, CancellationToken cancellationToken)
     {
         using var sourceStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         await using var source = video.GetAsyncEnumerator(sourceStop.Token);
         Task<bool>? pending = null;
+        Task<long>? probe = null;
         uint sequence = 0;
         int width = 2, height = 2;
         try
@@ -205,13 +235,26 @@ public sealed class DesktopMediaServer : IAsyncDisposable
                 DesktopVideoPacket packet;
                 try
                 {
-                    bool next = mediaHeartbeat
-                        ? await pending.WaitAsync(TimeSpan.FromSeconds(1), sourceStop.Token)
-                        : await pending;
-                    if (!next) return;
-                    packet = source.Current with { Sequence = sequence++ };
-                    width = packet.Width; height = packet.Height;
-                    pending = null;
+                    if (probes != null) probe ??= probes.ReadAsync(sourceStop.Token).AsTask();
+                    if (mediaHeartbeat && !pending.IsCompleted && probe?.IsCompleted != true)
+                    {
+                        Task available = probe is null ? pending : Task.WhenAny(pending, probe);
+                        await available.WaitAsync(TimeSpan.FromSeconds(1), sourceStop.Token);
+                    }
+                    if (probe?.IsCompletedSuccessfully == true)
+                    {
+                        packet = new(DesktopVideoCodec.H264, DesktopVideoFlags.ProbeEcho, sequence++, await probe, width, height, [0]);
+                        probe = null;
+                    }
+                    else
+                    {
+                        if (!await pending) return;
+                        pending = null;
+                        if (source.Current.Codec == DesktopVideoCodec.PcmStereo && !audio) continue;
+                        packet = source.Current with { Sequence = sequence++ };
+                        if (packet.Codec != DesktopVideoCodec.PcmStereo)
+                        { width = packet.Width; height = packet.Height; }
+                    }
                 }
                 catch (TimeoutException) when (pending is { IsFaulted: false, IsCanceled: false })
                 {
@@ -237,7 +280,8 @@ public sealed class DesktopMediaServer : IAsyncDisposable
         }
     }
 
-    private async Task WatchViewerAsync(Stream stream, string id, RemoteInputManager.AuthenticatedControlLease? control, CancellationToken cancellationToken)
+    private async Task WatchViewerAsync(Stream stream, string id, RemoteInputManager.AuthenticatedControlLease? control,
+        ChannelWriter<long>? probes, CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -269,6 +313,9 @@ public sealed class DesktopMediaServer : IAsyncDisposable
             else if (action == "keepAlive")
             {
                 if (control != null && !control.Send(new RemoteInputEvent { ActionType = RemoteActionType.ControlKeepAlive })) return;
+                if (probes != null && message.RootElement.TryGetProperty("probeTimeMs", out var time) &&
+                    time.ValueKind == JsonValueKind.Number && time.TryGetInt64(out long token) && token > 0)
+                    probes.TryWrite(token);
             }
             else
                 throw new InvalidDataException("Unexpected desktop viewer message.");

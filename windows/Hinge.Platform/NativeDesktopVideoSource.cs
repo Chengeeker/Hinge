@@ -71,7 +71,7 @@ public sealed class NativeDesktopVideoSource
     }
 
     public async IAsyncEnumerable<DesktopVideoPacket> CaptureAsync(DesktopVideoSettings settings,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        [EnumeratorCancellation] CancellationToken cancellationToken = default, bool captureAudio = false)
     {
         settings.Validate();
         if (!File.Exists(_executable)) throw new FileNotFoundException("桌面采集组件缺失，请重新安装 Hinge。", _executable);
@@ -85,6 +85,7 @@ public sealed class NativeDesktopVideoSource
             "--fps", settings.FramesPerSecond.ToString(), "--longest", settings.LongestEdge.ToString(),
             "--bitrate", settings.Bitrate.ToString(), "--parent-pid", Environment.ProcessId.ToString() }) info.ArgumentList.Add(argument);
         if (settings.SoftwareEncoding) info.ArgumentList.Add("--software");
+        if (captureAudio && settings.ShareAudio) info.ArgumentList.Add("--audio");
         if (settings.MonitorDeviceName != null) {
             info.ArgumentList.Add("--monitor-name"); info.ArgumentList.Add(settings.MonitorDeviceName);
         }
@@ -131,8 +132,7 @@ public sealed class NativeDesktopVideoSource
             catch (OperationCanceledException) when (startup.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             { throw new TimeoutException("电脑桌面采集未能在8秒内输出首帧，请检查编码器状态。"); }
             if (packet == null) yield break;
-            if (packet.Flags != DesktopVideoFlags.Heartbeat &&
-                ((packet.Flags & DesktopVideoFlags.Configuration) == 0 || (packet.Flags & DesktopVideoFlags.KeyFrame) != 0))
+            if (packet.IsVideoFrame)
             {
                 hasVideo = true;
                 startup.CancelAfter(Timeout.InfiniteTimeSpan);

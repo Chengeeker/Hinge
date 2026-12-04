@@ -76,6 +76,7 @@ public sealed partial class MainWindow
         page.DesktopFps.Value = _desktopVideoSettings.FramesPerSecond;
         page.DesktopEdge.Value = _desktopVideoSettings.LongestEdge;
         page.DesktopBitrate.Value = _desktopVideoSettings.Bitrate / 1_000_000.0;
+        page.ShareDesktopAudio.IsChecked = _desktopVideoSettings.ShareAudio;
         void UpdateQualityLabels()
         {
             page.DesktopFpsCaption.Text = $"帧率上限：{page.DesktopFps.Value:0} FPS";
@@ -101,7 +102,8 @@ public sealed partial class MainWindow
                     Monitor = monitor.Index, MonitorDeviceName = monitor.DeviceName,
                     FramesPerSecond = (int)Math.Round(page.DesktopFps.Value),
                     LongestEdge = (int)Math.Round(page.DesktopEdge.Value),
-                    Bitrate = (int)Math.Round(page.DesktopBitrate.Value) * 1_000_000 };
+                    Bitrate = (int)Math.Round(page.DesktopBitrate.Value) * 1_000_000,
+                    ShareAudio = page.ShareDesktopAudio.IsChecked == true };
                 settings.Validate();
                 var json = JsonSerializer.Serialize(settings);
                 WriteUserSetting(DesktopVideoSettingsSettingName, json);
@@ -205,12 +207,12 @@ public sealed partial class MainWindow
             if (_desktopSharingClosed) return;
             var settings = _desktopVideoSettings;
             var server = new DesktopMediaServer(_desktopCertificate, IsDesktopPeerAllowed, ApproveDesktopPeerAsync,
-                async (id, token) =>
+                async (id, request, token) =>
                 {
                     // Windows can renumber displays after sleep; capture and input must share the same current target.
-                    var videoSettings = await source.BindMonitorAsync(settings, token);
+                    var videoSettings = await source.BindMonitorAsync(settings.ForProfile(request.Profile), token);
                     var control = _remoteInputManager.BeginAuthenticatedControl(id, Win32InputInjector.ForDesktop(videoSettings.MonitorDeviceName!));
-                    return (source.CaptureAsync(videoSettings), control);
+                    return new DesktopStreamViewer(source.CaptureAsync(videoSettings, captureAudio: request.Audio), control, videoSettings);
                 },
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Hinge", "desktop-peer-pins.json"),
                 action =>

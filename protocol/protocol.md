@@ -247,6 +247,14 @@ A client advertises `mediaHeartbeat:true` in its TLS hello. Ready echoes whether
 
 Negotiated Android reads use a 6500ms socket-read timeout. A static desktop can therefore remain connected without fake encoded frames, while a dead downlink times out. Each server packet write is bounded to two seconds; prolonged backpressure closes the session and releases input rather than accumulating old video. Source iterator cancellation is awaited before disposal so a pending native pipe read cannot race disposal. The native encoder also limits in-flight inputs to three and detects three seconds without output while inputs remain pending; a truly static capture with no pending input does not trigger that encoder watchdog.
 
+## HDV1 quality profiles, system audio and timing probe
+
+The optional hello `profile` selects `host`, `clear`, `balanced` or `smooth` for this viewer. Missing and unknown values use the saved host settings. Ready advertises `qualityProfiles` and returns `profile`, `framesPerSecond`, `longestEdge` and `bitrate` for the selected profile. The host resolves the same saved monitor for capture and input. Profile changes reconnect the desktop viewer and leave the host settings and ordinary Hinge session intact.
+
+Ready advertises `audioAvailable` when the host explicitly allows desktop system audio. A client opts in with `audio:true`. Only a session with both permissions receives `audio:true` and PCM packets. Codec `3` carries little-endian PCM16 at 48 kHz, stereo interleaved. Dimensions are `2 × 2`. Audio data has flags `0` and 4..3840 payload bytes in multiples of four. A single zero byte with flag `0x01` reports audio capture unavailable, allowing video to continue. Data PTS shares the host monotonic media timeline in microseconds. Optional audio counts toward the media write deadline and stays outside video frame and video bitrate statistics.
+
+`timingProbe:true` is negotiated with `mediaHeartbeat:true`. After negotiation the client may include a positive local monotonic millisecond `probeTimeMs` in `keepAlive`. The host echoes it in the HDV1 time field with flag `0x08` and one zero payload byte. The writer retains at most one queued probe. Android computes elapsed time on the same clock and excludes the echo from video and audio statistics. The result includes session processing and transport queuing. Older peers ignore the optional fields and receive only media they negotiated.
+
 ## Desktop game relative-pointer capability
 
 A current server adds `relativeMouse:true` to its authenticated TLS ready message when control is granted. Absence/false disables the Android desktop game overlay; older viewers ignore the additive field. No extra control socket or plaintext fallback is created.

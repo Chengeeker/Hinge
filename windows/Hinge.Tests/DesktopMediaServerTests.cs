@@ -13,6 +13,61 @@ namespace Hinge.Tests;
 public class DesktopMediaServerTests
 {
     [Theory]
+    [InlineData(true, true, "smooth", 1280)]
+    [InlineData(true, false, "clear", 1920)]
+    [InlineData(false, true, "unsupported", 2560)]
+    public async Task AuthorizedViewerReceivesOnlyNegotiatedMedia(bool requestsAudio, bool allowsAudio, string requestedProfile, int edge)
+    {
+        using var certificate = CreateCertificate("server", "1.3.6.1.5.5.7.3.1");
+        using var identity = CreateCertificate("client", "1.3.6.1.5.5.7.3.2");
+        string path = Path.Combine(Path.GetTempPath(), "HingeDesktop-" + Guid.NewGuid().ToString("N") + ".json");
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new Dictionary<string, string>
+            { ["phone"] = DesktopPeerIdentity.Fingerprint(identity.RawData) }));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var settings = new DesktopVideoSettings(LongestEdge: 2560, MonitorDeviceName: @"\\.\DISPLAY3", ShareAudio: allowsAudio);
+        await using var server = new DesktopMediaServer(certificate, _ => true, (_, _) => Task.FromResult(false),
+            (_, request, token) =>
+            {
+                var applied = settings.ForProfile(request.Profile);
+                Assert.Equal(settings.MonitorDeviceName, applied.MonitorDeviceName);
+                return ValueTask.FromResult(new DesktopStreamViewer(AudioFrames(token), null, applied));
+            }, path);
+        try
+        {
+            server.Start();
+            using var socket = new TcpClient();
+            await socket.ConnectAsync("127.0.0.1", server.Port, timeout.Token);
+            using var tls = await ConnectAsync(socket, identity, timeout.Token);
+            await SendAsync(tls, new { version = 1, deviceId = "phone", name = "Phone", mediaHeartbeat = true, timingProbe = true,
+                audio = requestsAudio, profile = requestedProfile }, timeout.Token);
+            using var ready = await ReadAsync(tls, timeout.Token);
+            Assert.True(ready.RootElement.GetProperty("qualityProfiles").GetBoolean());
+            Assert.Equal(edge, ready.RootElement.GetProperty("longestEdge").GetInt32());
+            Assert.Equal(requestedProfile == "unsupported" ? "host" : requestedProfile, ready.RootElement.GetProperty("profile").GetString());
+            Assert.Equal(allowsAudio, ready.RootElement.GetProperty("audioAvailable").GetBoolean());
+            Assert.Equal(allowsAudio && requestsAudio, ready.RootElement.GetProperty("audio").GetBoolean());
+            Assert.True((await DesktopVideoProtocol.ReadAsync(tls, timeout.Token))!.IsVideoFrame);
+            var next = await DesktopVideoProtocol.ReadAsync(tls, timeout.Token);
+            Assert.Equal(allowsAudio && requestsAudio ? DesktopVideoCodec.PcmStereo : DesktopVideoCodec.H264, next!.Codec);
+            if (allowsAudio && requestsAudio) Assert.True((await DesktopVideoProtocol.ReadAsync(tls, timeout.Token))!.IsVideoFrame);
+            await SendAsync(tls, new { action = "keepAlive", probeTimeMs = 123L }, timeout.Token);
+            var echo = await DesktopVideoProtocol.ReadAsync(tls, timeout.Token);
+            Assert.Equal(DesktopVideoFlags.ProbeEcho, echo!.Flags);
+            Assert.Equal(123L, echo.PresentationTimeUs);
+            Assert.False(echo.IsVideoFrame);
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static async IAsyncEnumerable<DesktopVideoPacket> AudioFrames([EnumeratorCancellation] CancellationToken token)
+    {
+        yield return new(DesktopVideoCodec.H264, DesktopVideoFlags.KeyFrame, 0, 0, 1280, 720, [1, 2, 3]);
+        yield return new(DesktopVideoCodec.PcmStereo, DesktopVideoFlags.None, 1, 10_000, 2, 2, [0, 0, 0, 0]);
+        yield return new(DesktopVideoCodec.H264, DesktopVideoFlags.None, 2, 20_000, 1280, 720, [1, 2, 3]);
+        await Task.Delay(Timeout.InfiniteTimeSpan, token);
+    }
+
+    [Theory]
     [InlineData("allowed")]
     [InlineData("viewOnly")]
     [InlineData("revoked")]

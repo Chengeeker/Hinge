@@ -31,10 +31,12 @@ import kotlin.math.*
     val peer = model.selectedPeer.takeIf { it.isNotEmpty() } ?: model.ready.firstOrNull()
     if (peer == null) { ContentColumn { Text("请先连接 Windows 电脑。"); HingeFilledButton(onClick=exit){Text("返回") } }; return }
     val desktopMode = mode == "电脑桌面"
-    val remote = remember(peer.text("connectionId"), desktopMode,model.remoteRevision) { RemoteController(model, peer, desktopMode) }
     var sensitivityDialog by remember{mutableStateOf(false)}
     var gameDocument by remember { mutableStateOf<PresetDocument?>(null) }
-    val options=remember { DesktopOptions().apply { mapping=mode=="游戏模式";gameHaptics=model.settings["hapticFeedbackEnabled"]!=false } }
+    val options=remember(peer.text("deviceId")) { DesktopOptions().apply { mapping=mode=="游戏模式";gameHaptics=model.settings["hapticFeedbackEnabled"]!=false } }
+    val remote = remember(peer.text("connectionId"), desktopMode, model.remoteRevision) {
+        RemoteController(model, peer, desktopMode, options.streamProfile, options.streamAudio)
+    }
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val railWidth=(LocalConfiguration.current.screenWidthDp*.07f).coerceIn(64f,72f).dp
     val density=androidx.compose.ui.platform.LocalDensity.current
@@ -149,7 +151,7 @@ import kotlin.math.*
             if(desktopMode&&model.desktop.text("state") in listOf("ready","stats","format")){
                 val inputLabel=if(options.zoomMode)"画面缩放 / 平移" else if(options.viewOnly)"仅观看" else if(options.mapping)"按键映射 · ${if(options.gameCamera)"游戏视角" else if(options.direct&&model.desktop["absoluteMouse"]==true)"直接触控" else "鼠标指针"}" else if(options.direct&&model.desktop["absoluteMouse"]==true)"直接触控" else "鼠标指针"
                 Text(inputLabel,Modifier.align(Alignment.BottomStart).padding(start=12.dp,bottom=12.dp).background(Color.Black.copy(alpha=.54f),RoundedCornerShape(12.dp)).padding(horizontal=10.dp,vertical=6.dp),color=Color.White,style=MaterialTheme.typography.bodyMedium.flutterFontSize(12f))
-                if(options.showStats)Text(statistics.ifEmpty{remote.status},Modifier.align(Alignment.TopStart).padding(8.dp).fillMaxWidth().background(Color.Black.copy(alpha=.54f),RoundedCornerShape(8.dp)).padding(6.dp),color=Color.White,style=MaterialTheme.typography.bodyMedium.flutterFontSize(11f),maxLines=4,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                if(options.showStats)Text(statistics.ifEmpty{remote.status},Modifier.align(Alignment.TopStart).padding(8.dp).fillMaxWidth().background(Color.Black.copy(alpha=.54f),RoundedCornerShape(8.dp)).padding(6.dp),color=Color.White,style=MaterialTheme.typography.bodyMedium.flutterFontSize(11f),maxLines=7,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
         }
     }

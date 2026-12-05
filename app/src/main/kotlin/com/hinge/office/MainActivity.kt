@@ -47,7 +47,6 @@ import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
-import androidx.core.content.FileProvider
 import android.media.ImageReader
 import android.media.MediaMetadataRetriever
 import android.media.projection.MediaProjection
@@ -182,7 +181,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         configureNative()
         cleanupSharedFileCache()
         handleShareIntent(intent)
-        handleReceivedFileNotification(intent)
     }
 
     private var gameProfileBridge: GameProfileBridge? = null
@@ -318,7 +316,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
             startConnectionService(HingeForegroundService.ACTION_WAKE)
         }
         handleShareIntent(intent)
-        handleReceivedFileNotification(intent)
     }
 
     /**
@@ -2160,98 +2157,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
         )
     }
 
-    private fun handleReceivedFileNotification(intent: Intent?) {
-        val path = intent?.let(HingeFileTransferNotifier::notificationFilePath) ?: return
-        val file = File(path)
-        if (!file.isFile || file.extension.equals("apk", true) || !openFileUsingDefaultApp(file, guessMimeType(file.name))) {
-            model.receivedLocation = path
-        }
-    }
-
     private fun openTransferHistoryFile(call: NativeCall, result: NativeResult) {
-        val path = call.argument<String>("path")?.trim().orEmpty()
-        val file = File(path)
-        if (path.isEmpty() || !file.isFile) {
-            result.success("missing")
-            return
-        }
-        if (file.extension.equals("apk", true)) {
-            result.success(openReceivedWithSystem(path).name.lowercase(Locale.ROOT))
-            return
-        }
-        val opened = openFileUsingDefaultApp(file, guessMimeType(file.name))
-        result.success(if (opened) "opened" else "failed")
-    }
-
-    internal fun openReceivedWithSystem(path: String): ReceivedOpenResult {
-        val file = File(path)
-        if (!file.isFile) return ReceivedOpenResult.Missing
-        if (file.extension.equals("apk", true) && Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-            return try {
-                startActivity(unknownAppsSettingsIntent(packageName))
-                ReceivedOpenResult.Authorize
-            } catch (_: ActivityNotFoundException) {
-                ReceivedOpenResult.PermissionUnavailable
-            } catch (_: SecurityException) {
-                ReceivedOpenResult.PermissionUnavailable
-            }
-        }
-        return if (openFileUsingDefaultApp(file, guessMimeType(file.name), useHingePreference = false)) {
-            ReceivedOpenResult.Opened
-        } else ReceivedOpenResult.Failed
-    }
-
-    private fun openFileUsingDefaultApp(file: File, resolvedMime: String, useHingePreference: Boolean = true): Boolean {
-        try {
-            val fileUri = FileProvider.getUriForFile(
-                this@MainActivity,
-                "${applicationContext.packageName}.fileprovider",
-                file,
-            )
-            val openIntent = receivedFileViewIntent(fileUri, file.name, resolvedMime).apply {
-                if (useHingePreference) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val preferredPackage = if (useHingePreference) getSharedPreferences(DEFAULT_APPS_PREFS, MODE_PRIVATE)
-                .getString(defaultAppKey(resolvedMime), null)?.takeIf { it.isNotBlank() } else null
-            if (preferredPackage != null) {
-                openIntent.setPackage(preferredPackage)
-            }
-            try {
-                startActivity(openIntent)
-                return true
-            } catch (_: ActivityNotFoundException) {
-                if (!useHingePreference) return false
-                if (preferredPackage != null) {
-                    val editIntent = Intent(Intent.ACTION_EDIT).apply {
-                        setDataAndType(fileUri, resolvedMime)
-                        setPackage(preferredPackage)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    try {
-                        startActivity(editIntent)
-                        return true
-                    } catch (_: ActivityNotFoundException) {
-                        // The selected package may have disappeared between
-                        // listing and notification click; fall back to the
-                        // system chooser below.
-                    }
-                }
-                openIntent.setPackage(null)
-                startActivity(Intent.createChooser(openIntent, "选择打开方式"))
-                return true
-            }
-        } catch (_: Exception) {
-            return false
-        }
-    }
-
-    private fun defaultAppKey(mimeType: String): String {
-        return when {
-            mimeType.startsWith("image/") -> "image"
-            mimeType.startsWith("video/") -> "video"
-            else -> "file"
-        }
+        val path = call.argument<String>("path").orEmpty()
+        result.success(openReceivedFile(path, useHingePreference = true).name.lowercase(Locale.ROOT))
     }
 
     private fun defaultAppMimeType(type: String): String {
@@ -4627,6 +4535,5 @@ class MainActivity : androidx.activity.ComponentActivity() {
             "application/octet-stream", "binary/octet-stream", "unknown/unknown",
         )
         private const val FILE_CHANNEL_ID = HingeFileTransferNotifier.CHANNEL_ID
-        private const val DEFAULT_APPS_PREFS = "default_apps"
     }
 }

@@ -8,19 +8,24 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import java.io.File
 
 /** Shared received-file notification path for Activity and background receiver. */
 internal object HingeFileTransferNotifier {
     const val ACTION_OPEN_RECEIVED_FILE = "com.hinge.office.OPEN_RECEIVED_FILE"
-    const val ACTIVITY_ALIAS = "com.hinge.office.ReceivedFileNotification"
     const val EXTRA_RECEIVED_FILE_PATH = "com.hinge.office.RECEIVED_FILE_PATH"
     const val CHANNEL_ID = "hinge_file_transfer"
+    private const val COMPLETED_ID = 1
+    private const val FILE_SCHEME = "hinge-received-file"
 
     fun notificationFilePath(intent: Intent): String? {
-        if (intent.action != ACTION_OPEN_RECEIVED_FILE || intent.component?.className != ACTIVITY_ALIAS) return null
-        return intent.getStringExtra(EXTRA_RECEIVED_FILE_PATH)?.takeIf { it.isNotBlank() }
+        if (intent.action != ACTION_OPEN_RECEIVED_FILE || intent.component?.className != ReceivedFileNotification::class.java.name) return null
+        val uri = intent.data
+        val path = if (uri == null) intent.getStringExtra(EXTRA_RECEIVED_FILE_PATH)
+            else uri.takeIf { it.scheme == FILE_SCHEME }?.schemeSpecificPart
+        return path?.takeIf { it.isNotBlank() }
     }
 
     fun showProgress(context: Context, notificationId: Int, fileName: String, received: Long, total: Long) {
@@ -58,54 +63,42 @@ internal object HingeFileTransferNotifier {
             .cancel(notificationId)
     }
 
-    fun show(context: Context, path: String, notificationId: Int = path.hashCode()): Boolean {
-        val file = File(path.trim())
+    fun show(context: Context, path: String): Boolean {
+        val file = File(path)
         if (path.isBlank() || !file.isFile || !hasNotificationPermission(context)) {
             return false
         }
         val appContext = context.applicationContext
         val manager = appContext.getSystemService(NotificationManager::class.java)
         ensureChannel(manager)
-        val intent = Intent().apply {
-            setClassName(appContext, ACTIVITY_ALIAS)
+        val intent = Intent(appContext, ReceivedFileNotification::class.java).apply {
             action = ACTION_OPEN_RECEIVED_FILE
-            putExtra(EXTRA_RECEIVED_FILE_PATH, file.absolutePath)
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_NEW_TASK
+            data = Uri.fromParts(FILE_SCHEME, file.absolutePath, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_IMMUTABLE
-            } else {
-                0
-            }
-        val pendingIntent = PendingIntent.getActivity(
-            appContext,
-            file.absolutePath.hashCode(),
-            intent,
-            pendingFlags,
-        )
+        val pendingIntent = PendingIntent.getActivity(appContext, 0, intent, PendingIntent.FLAG_IMMUTABLE)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(appContext, CHANNEL_ID)
         } else {
             Notification.Builder(appContext)
         }
+        manager.cancel(file.absolutePath.hashCode())
         manager.notify(
-            notificationId,
+            file.absolutePath, COMPLETED_ID,
             builder
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("收到文件")
-                .setContentText(if (file.extension.equals("apk", true)) "${file.name} · 点击查看安装包" else "${file.name} · 点击打开")
+                .setContentText("${file.name} · 点击打开")
                 .setCategory(Notification.CATEGORY_PROGRESS)
-                .setAutoCancel(true)
-                // MainActivity may also refresh this notification when Flutter
-                // receives the same completion event; don't alert twice.
                 .setOnlyAlertOnce(true)
                 .setContentIntent(pendingIntent)
                 .build(),
         )
         return true
+    }
+
+    fun cancelCompleted(context: Context, path: String) {
+        context.getSystemService(NotificationManager::class.java).cancel(path, COMPLETED_ID)
     }
 
     private fun ensureChannel(manager: NotificationManager) {

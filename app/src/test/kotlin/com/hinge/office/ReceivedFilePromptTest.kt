@@ -1,19 +1,34 @@
 package com.hinge.office
 
+import android.Manifest
+import android.app.Application
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -66,10 +81,94 @@ class ReceivedFilePromptTest {
         val intent = Intent(notifier.ACTION_OPEN_RECEIVED_FILE)
             .putExtra(notifier.EXTRA_RECEIVED_FILE_PATH, "/storage/emulated/0/Download/download.apk")
         assertNull(notifier.notificationFilePath(intent.setClass(context, MainActivity::class.java)))
-        val alias = ComponentName(context, notifier.ACTIVITY_ALIAS)
+        val opener = ComponentName(context, ReceivedFileNotification::class.java)
         @Suppress("DEPRECATION")
-        val info = context.packageManager.getActivityInfo(alias, 0)
+        val info = context.packageManager.getActivityInfo(opener, 0)
         assertFalse(info.exported)
-        assertEquals("/storage/emulated/0/Download/download.apk", notifier.notificationFilePath(intent.setComponent(alias)))
+        assertEquals("/storage/emulated/0/Download/download.apk", notifier.notificationFilePath(intent.setComponent(opener)))
+    }
+
+    @Test fun notificationsKeepTheirOwnFilesEvenWhenPathsHaveTheSameHash() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val inbox = File(app.cacheDir, "received-notifications").apply { mkdirs() }
+        val first = File(inbox, "Aa.txt").apply { writeText("first") }
+        val latest = File(inbox, "BB.txt").apply { writeText("latest") }
+        assertEquals(first.absolutePath.hashCode(), latest.absolutePath.hashCode())
+
+        val manager = app.getSystemService(NotificationManager::class.java)
+        HingeFileTransferNotifier.showProgress(app, first.absolutePath.hashCode(), first.name, 5, 5)
+        assertEquals(1, manager.activeNotifications.size)
+        assertTrue(HingeFileTransferNotifier.show(app, first.absolutePath))
+        assertTrue(HingeFileTransferNotifier.show(app, latest.absolutePath))
+
+        val pending = manager.activeNotifications.associate { it.tag to it.notification.contentIntent }
+        assertEquals(setOf(first.absolutePath, latest.absolutePath), pending.keys)
+        assertNotEquals(pending[first.absolutePath], pending[latest.absolutePath])
+        for (file in listOf(latest, first)) {
+            val click = shadowOf(pending.getValue(file.absolutePath)).savedIntent
+            assertEquals(ReceivedFileNotification::class.java.name, click.component?.className)
+            assertEquals(file.absolutePath, HingeFileTransferNotifier.notificationFilePath(click))
+        }
+    }
+
+    @Test fun notificationOpensTheCurrentFileDirectlyInTheSystemViewer() {
+        assumeTrue("AndroidX FileProvider requires Android-style paths", File.separatorChar == '/')
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val file = File(app.cacheDir, "最新 # 文件.txt").apply { writeText("latest") }
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val uri = registerSystemViewer(app, file)
+        assertTrue(HingeFileTransferNotifier.show(app, file.absolutePath))
+        val click = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+        val activity = Robolectric.buildActivity(ReceivedFileNotification::class.java, click).create().get()
+        assertTrue(activity.isFinishing)
+        val opened = shadowOf(activity).nextStartedActivity
+        assertNotNull(ShadowToast.getTextOfLatestToast(), opened)
+        assertEquals(Intent.ACTION_VIEW, opened.action)
+        assertEquals(uri, opened.data)
+        assertEquals(uri, opened.clipData?.getItemAt(0)?.uri)
+        assertTrue(opened.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
+    @Test fun apkNotificationSurvivesAuthorizationAndThenOpensTheInstaller() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val apk = File(app.cacheDir, "notification-update.apk").apply { writeText("APK fixture") }
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val packageManager = shadowOf(app.packageManager)
+        packageManager.setCanRequestPackageInstalls(false)
+        assertTrue(HingeFileTransferNotifier.show(app, apk.absolutePath))
+        val click = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+
+        val authorization = Robolectric.buildActivity(ReceivedFileNotification::class.java, click).create().get()
+        assertEquals(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, shadowOf(authorization).nextStartedActivity.action)
+        assertEquals(apk.absolutePath, manager.activeNotifications.single().tag)
+
+        assumeTrue("AndroidX FileProvider requires Android-style paths", File.separatorChar == '/')
+        packageManager.setCanRequestPackageInstalls(true)
+        val uri = registerSystemViewer(app, apk)
+        val install = Robolectric.buildActivity(ReceivedFileNotification::class.java, click).create().get()
+        val opened = shadowOf(install).nextStartedActivity
+        assertNotNull(ShadowToast.getTextOfLatestToast(), opened)
+        assertEquals(Intent.ACTION_VIEW, opened.action)
+        assertEquals("application/vnd.android.package-archive", opened.type)
+        assertEquals(uri, opened.data)
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
+    private fun registerSystemViewer(app: Application, file: File): Uri {
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+        val view = receivedFileViewIntent(uri, file.name, HingeMimeDetector.fromName(file.name))
+        shadowOf(app.packageManager).addResolveInfoForIntent(view, ResolveInfo().apply {
+            activityInfo = ActivityInfo().apply {
+                packageName = "com.example.viewer"
+                name = "com.example.viewer.FileActivity"
+                exported = true
+                applicationInfo = ApplicationInfo().apply { packageName = "com.example.viewer" }
+            }
+        })
+        return uri
     }
 }

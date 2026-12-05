@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import java.io.File
+import java.security.MessageDigest
 
 /** Shared received-file notification path for Activity and background receiver. */
 internal object HingeFileTransferNotifier {
@@ -84,7 +86,7 @@ internal object HingeFileTransferNotifier {
         }
         manager.cancel(file.absolutePath.hashCode())
         manager.notify(
-            file.absolutePath, COMPLETED_ID,
+            completedTag(file.absolutePath), COMPLETED_ID,
             builder
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("收到文件")
@@ -98,8 +100,11 @@ internal object HingeFileTransferNotifier {
     }
 
     fun cancelCompleted(context: Context, path: String) {
-        context.getSystemService(NotificationManager::class.java).cancel(path, COMPLETED_ID)
+        context.getSystemService(NotificationManager::class.java).cancel(completedTag(path), COMPLETED_ID)
     }
+
+    private fun completedTag(path: String): String =
+        Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(path.toByteArray()), Base64.NO_WRAP)
 
     private fun ensureChannel(manager: NotificationManager) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -102,7 +102,13 @@ class ReceivedFilePromptTest {
         assertTrue(HingeFileTransferNotifier.show(app, first.absolutePath))
         assertTrue(HingeFileTransferNotifier.show(app, latest.absolutePath))
 
-        val pending = manager.activeNotifications.associate { it.tag to it.notification.contentIntent }
+        val posted = manager.activeNotifications
+        assertEquals(2, posted.map { it.tag }.toSet().size)
+        assertFalse(posted.any { it.tag == first.absolutePath || it.tag == latest.absolutePath })
+        val pending = posted.associate { notification ->
+            val action = notification.notification.contentIntent
+            HingeFileTransferNotifier.notificationFilePath(shadowOf(action).savedIntent) to action
+        }
         assertEquals(setOf(first.absolutePath, latest.absolutePath), pending.keys)
         assertNotEquals(pending[first.absolutePath], pending[latest.absolutePath])
         for (file in listOf(latest, first)) {
@@ -140,11 +146,12 @@ class ReceivedFilePromptTest {
         val packageManager = shadowOf(app.packageManager)
         packageManager.setCanRequestPackageInstalls(false)
         assertTrue(HingeFileTransferNotifier.show(app, apk.absolutePath))
-        val click = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+        val notification = manager.activeNotifications.single()
+        val click = shadowOf(notification.notification.contentIntent).savedIntent
 
         val authorization = Robolectric.buildActivity(ReceivedFileNotification::class.java, click).create().get()
         assertEquals(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, shadowOf(authorization).nextStartedActivity.action)
-        assertEquals(apk.absolutePath, manager.activeNotifications.single().tag)
+        assertEquals(notification.key, manager.activeNotifications.single().key)
 
         assumeTrue("AndroidX FileProvider requires Android-style paths", File.separatorChar == '/')
         packageManager.setCanRequestPackageInstalls(true)

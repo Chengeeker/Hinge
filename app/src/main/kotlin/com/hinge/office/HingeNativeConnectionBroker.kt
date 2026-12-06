@@ -789,6 +789,8 @@ class HingeNativeConnectionBroker(
             try {
                 val server = ServerSocket()
                 server.reuseAddress = true
+                // TCP negotiates the receive window before accept() returns.
+                runCatching { server.receiveBufferSize = BULK_SOCKET_BUFFER_SIZE }
                 server.bind(InetSocketAddress("0.0.0.0", listenPort))
                 listener = server
                 listenerError = null
@@ -1264,29 +1266,7 @@ class HingeNativeConnectionBroker(
                 logIncomingTransferTiming(transfer, "in_progress")
                 transfer.nextDiagnosticByte = transfer.bytesReceived + 16L * 1024 * 1024
             }
-            val now = SystemClock.elapsedRealtime()
-            if (now - transfer.lastProgressAtMs >= 100L || transfer.bytesReceived >= transfer.fileSize) {
-                transfer.lastProgressAtMs = now
-                runCatching {
-                    HingeFileTransferNotifier.showProgress(
-                        appContext,
-                        transfer.finalFile.absolutePath.hashCode(),
-                        transfer.fileName,
-                        transfer.bytesReceived,
-                        transfer.fileSize,
-                    )
-                }
-                HingeNativeConnectionEvents.emit(
-                    mapOf(
-                        "event" to "file_transfer_progress",
-                        "connectionId" to connection.connectionId,
-                        "transferId" to transferId,
-                        "name" to transfer.fileName,
-                        "bytesTransferred" to transfer.bytesReceived,
-                        "totalBytes" to transfer.fileSize,
-                    ),
-                )
-            }
+            reportIncomingProgress(transfer, transfer.bytesReceived)
             true
         } catch (error: Exception) {
             diagnostics.log("incoming_transfer_write_failed", mapOf("reason" to error.javaClass.simpleName))
@@ -1295,6 +1275,26 @@ class HingeNativeConnectionBroker(
             emitIncomingTransferFailed(connection, transfer, "文件写入失败")
             true
         }
+    }
+
+    private fun reportIncomingProgress(transfer: NativeIncomingTransfer, bytes: Long) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - transfer.lastProgressAtMs < 100L && bytes < transfer.fileSize) return
+        transfer.lastProgressAtMs = now
+        runCatching {
+            HingeFileTransferNotifier.showProgress(appContext, transfer.finalFile.absolutePath.hashCode(),
+                transfer.fileName, bytes, transfer.fileSize)
+        }
+        HingeNativeConnectionEvents.emit(
+            mapOf(
+                "event" to "file_transfer_progress",
+                "connectionId" to transfer.connectionId,
+                "transferId" to transfer.transferId,
+                "name" to transfer.fileName,
+                "bytesTransferred" to bytes,
+                "totalBytes" to transfer.fileSize,
+            ),
+        )
     }
 
     private fun handleIncomingComplete(
@@ -2011,12 +2011,12 @@ class HingeNativeConnectionBroker(
                 }
                 val payload = ByteArray(payloadLength)
                 val readStarted = SystemClock.elapsedRealtimeNanos()
-                val onRead = if (type == HingeProtocol.fileChunk && isReady && payloadLength >= 28) {
-                    ::noteIncomingTransferProgress
+                val complete = if (type == HingeProtocol.fileChunk && isReady && payloadLength >= 28) {
+                    readIncomingChunkPayload(input, payload)
                 } else {
-                    null
+                    readFully(input, payload)
                 }
-                if (!readFully(input, payload, onRead)) break
+                if (!complete) break
                 if (type == HingeProtocol.fileChunk && payload.size >= 28) {
                     val transferId = uuidString(payload.copyOfRange(0, 16))
                     incomingTransfers[transferId]?.takeIf { it.connectionId == connectionId }?.let { transfer ->
@@ -2461,14 +2461,33 @@ class HingeNativeConnectionBroker(
             "remoteAddress" to address,
         )
 
-        private fun readFully(input: InputStream, target: ByteArray, onRead: (() -> Unit)? = null): Boolean {
+        private fun readIncomingChunkPayload(input: InputStream, payload: ByteArray): Boolean {
+            var resolved = false
+            var transfer: NativeIncomingTransfer? = null
+            return readFully(input, payload) { received ->
+                noteIncomingTransferProgress()
+                if (!resolved && received >= 28 && received < payload.size) {
+                    resolved = true
+                    val offset = ByteBuffer.wrap(payload, 20, 8).long
+                    transfer = incomingTransfers[uuidString(payload.copyOfRange(0, 16))]?.takeIf {
+                        it.connectionId == connectionId && offset == it.bytesReceived &&
+                            payload.size - 28L <= it.fileSize - it.bytesReceived
+                    }
+                }
+                if (received in 29 until payload.size) {
+                    transfer?.let { reportIncomingProgress(it, it.bytesReceived + received - 28L) }
+                }
+            }
+        }
+
+        private fun readFully(input: InputStream, target: ByteArray, onRead: ((Int) -> Unit)? = null): Boolean {
             var offset = 0
             while (offset < target.size) {
                 val count = input.read(target, offset, target.size - offset)
                 if (count < 0) return false
                 if (count == 0) continue
                 offset += count
-                onRead?.invoke()
+                onRead?.invoke(offset)
             }
             return true
         }

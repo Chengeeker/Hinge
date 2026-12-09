@@ -8775,10 +8775,8 @@ public sealed partial class MainWindow : Window
             _transferHistoryStore.Upsert(history);
             RefreshTransferHistory();
 
-            // SendFileAsync already reports progress per chunk. Persist and
-            // repaint it at a modest cadence so the history card moves
-            // smoothly without turning every network frame into a disk write
-            // and a full ListView rebuild.
+            // SendFileAsync reports progress per chunk. Limit disk writes and UI updates
+            // while allowing the final byte count through before the save confirmation.
             var progressGate = new object();
             var latestHistory = history;
             var lastProgressUpdate = DateTimeOffset.MinValue;

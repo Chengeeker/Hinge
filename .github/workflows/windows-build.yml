@@ -24,8 +24,8 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '8.0.x'
-      - name: Test desktop streaming
-        run: dotnet test windows/Hinge.Tests/Hinge.Tests.csproj --configuration Release --filter 'FullyQualifiedName~Desktop'
+      - name: Test desktop streaming and transfer history
+        run: dotnet test windows/Hinge.Tests/Hinge.Tests.csproj --configuration Release --filter 'FullyQualifiedName~Desktop|FullyQualifiedName~TransferHistory'
       - name: Assemble Windows x64
         shell: pwsh
         run: ./scripts/build_release_windows.ps1

@@ -165,9 +165,9 @@ public sealed class TransferHistoryStore
                 items.Add(normalized);
             }
 
+            // Files in one batch share a creation time. Keep their stored order as progress changes.
             items = items
                 .OrderByDescending(item => item.CreatedAtUtc)
-                .ThenByDescending(item => item.UpdatedAtUtc)
                 .Take(MaxItems)
                 .ToList();
             SaveLocked(items);
@@ -219,7 +219,6 @@ public sealed class TransferHistoryStore
                     !string.IsNullOrWhiteSpace(item.Id) &&
                     !string.IsNullOrWhiteSpace(item.FileName))
                 .OrderByDescending(item => item.CreatedAtUtc)
-                .ThenByDescending(item => item.UpdatedAtUtc)
                 .Take(MaxItems)
                 .ToList() ?? new List<TransferHistoryRecord>();
         }

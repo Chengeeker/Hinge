@@ -6,6 +6,42 @@ namespace Hinge.Tests;
 public sealed class TransferHistoryTests
 {
     [Fact]
+    public void ProgressUpdates_KeepRecordsInTheSameOrderWithinABatch()
+    {
+        var directory = Directory.CreateTempSubdirectory("hinge-transfer-history-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "history.json");
+            var store = new TransferHistoryStore(path);
+            var createdAt = DateTimeOffset.UnixEpoch;
+            var first = new TransferHistoryRecord
+            {
+                Id = "first",
+                FileName = "first.zip",
+                State = TransferState.Transferring,
+                TotalBytes = 100,
+                CreatedAtUtc = createdAt,
+                UpdatedAtUtc = createdAt
+            };
+            var second = first with { Id = "second", FileName = "second.zip" };
+            var newer = first with { Id = "newer", CreatedAtUtc = createdAt.AddMinutes(1) };
+            store.Upsert(first);
+            store.Upsert(second);
+            store.Upsert(newer);
+
+            store.Upsert(second with { BytesTransferred = 50, UpdatedAtUtc = createdAt.AddMinutes(2) });
+            var history = new TransferHistoryStore(path).GetAll();
+
+            Assert.Equal(new[] { "newer", "first", "second" }, history.Select(record => record.Id));
+            Assert.Equal(50, history[2].BytesTransferred);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void DeleteOperations_RemoveHistoryOnly_AndKeepActiveTransfers()
     {
         var storagePath = Path.Combine(

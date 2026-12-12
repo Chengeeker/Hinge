@@ -96,6 +96,47 @@ class UnifiedFontSizeTest {
         compose.runOnIdle { assertTrue(pressed) }
     }
 
+    @Test fun bidirectionalTransfersKeepTheirRowsWhileProgressAlternates() {
+        val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get()
+        val model = HingeModel(activity, NativeApi())
+        val incoming = mapOf("transferId" to "a", "name" to "incoming.zip", "totalBytes" to 1000L)
+        val outgoing = mapOf("taskId" to "b", "name" to "outgoing.zip", "totalBytes" to 1000L)
+        fun positions() = listOf("outgoing.zip", "incoming.zip").map { name ->
+            compose.onNodeWithText(name, useUnmergedTree = true).assertIsDisplayed()
+                .getUnclippedBoundsInRoot().top
+        }
+        try {
+            compose.runOnIdle {
+                model.recordTransfer(incoming + ("event" to "file_transfer_started"))
+                model.recordTransfer(outgoing + mapOf("event" to "transfer_progress", "bytesTransferred" to 10L))
+            }
+            compose.setContent { MaterialTheme { OriginalHistory(model) {} } }
+            val initial = positions()
+            assertTrue(initial.first() < initial.last())
+            for (step in 1L..5L) {
+                compose.runOnIdle {
+                    model.recordTransfer(incoming + mapOf("event" to "file_transfer_progress", "bytesTransferred" to step * 100))
+                }
+                assertEquals(initial, positions())
+                compose.runOnIdle {
+                    model.recordTransfer(outgoing + mapOf("event" to "transfer_progress", "bytesTransferred" to step * 150))
+                }
+                assertEquals(initial, positions())
+            }
+            compose.onNodeWithText("正在接收 · 50%", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("正在发送 · 75%", substring = true).assertIsDisplayed()
+            compose.runOnIdle {
+                model.recordTransfer(incoming + ("event" to "file_received"))
+                model.recordTransfer(incoming + ("event" to "file_transfer_progress"))
+                assertEquals(listOf("native-b", "lan-a"), model.history.map { it.text("id") })
+            }
+            compose.onNodeWithText("接收完成", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("正在发送 · 75%", substring = true).assertIsDisplayed()
+        } finally {
+            model.close()
+        }
+    }
+
     private fun checkDesktopActionLayout(fullscreen: Boolean, fontScales: List<Float>) {
         var fontScale by mutableFloatStateOf(fontScales.first())
         var selected by mutableStateOf(false)

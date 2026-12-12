@@ -1603,6 +1603,7 @@ class HingeNativeConnectionBroker(
             }
 
             var bytesSent = offset
+            var nextProgressAtMs = 0L
             val transferUuid = uuidBytes(task.id)
             while (true) {
                 val chunk = chunkQueue.take()
@@ -1618,6 +1619,9 @@ class HingeNativeConnectionBroker(
                     )
                     if (!connection.isReady) throw IllegalStateException("connection_lost")
                     bytesSent += chunk.count
+                    val now = SystemClock.elapsedRealtime()
+                    if (now < nextProgressAtMs && bytesSent < fileLength) continue
+                    nextProgressAtMs = now + 100L
                     HingeNativeConnectionEvents.emit(
                         mapOf(
                             "event" to "transfer_progress",

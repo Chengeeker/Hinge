@@ -34,6 +34,19 @@ import java.io.File
 @Config(sdk = [35])
 class ReceivedFilePromptTest {
     @get:Rule val files = TemporaryFolder()
+    @Test fun fullHistoryKeepsOlderActiveTransfersWhenAnotherFileArrives() {
+        val model = HingeModel(Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
+        model.use {
+            model.history = List(99) { mapOf("id" to "old-$it", "status" to "completed") } +
+                listOf(mapOf("id" to "native-send", "status" to "transferring"))
+            model.recordTransfer(mapOf("event" to "file_transfer_started", "transferId" to "receive"))
+            assertEquals(100, model.history.size)
+            assertEquals("lan-receive", model.history.first().text("id"))
+            assertEquals("native-send", model.history.last().text("id"))
+            assertFalse(model.history.any { it.text("id") == "old-98" })
+        }
+    }
+
     @Test fun promptsForLiveCompletedReceivesOnly() {
         val receipt = mapOf("id" to "lan-1", "direction" to "receive", "status" to "completed",
             "localFilePath" to "/storage/emulated/0/Download/Hinge/demo.apk", "totalBytes" to 2048L)

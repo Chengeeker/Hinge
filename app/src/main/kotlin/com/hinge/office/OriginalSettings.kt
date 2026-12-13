@@ -118,25 +118,30 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
     val explanation = "其他设备连接时需验证这 6 位数字。更改或清除配对码会断开当前局域网连接。留空表示关闭。"
     HingeAlertDialog(onDismissRequest=close,title={Text("本机配对码")},text={Column{Text(explanation);Spacer(Modifier.height(16.dp));HingeTextField(code,{code=it.filter(Char::isDigit).take(6);error=false},autofocus=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("6 位数字")},isError=error,supportingText={Row(Modifier.fillMaxWidth()){if(error)Text("请输入完整的 6 位数字");Spacer(Modifier.weight(1f));Text("${code.length}/6")}})}},confirmButton={HingeFilledButton(onClick={if(code.isNotEmpty()&&code.length!=6)error=true else model.run{model.saveSetting("localPairingCode",code);close()}}){Text("保存")}},dismissButton={TextButton(onClick=close){Text("取消")}})
 }
-@Composable fun PhoneRemoteSettings(model:HingeModel,open:(String)->Unit)=OriginalPage(topPadding=12.dp,bottomPadding=24.dp) {
-    val enabled=model.settings["phoneRemoteControlEnabled"]==true
-    val computers=model.ready.filter{it.text("platform").contains("windows",true)}
-    HingeSettingsCard { OriginalRow("启用手机远控电脑","开启后，可用此手机控制已连接的 Windows 电脑。","Icons.touch_app_outlined",trailing={Switch(enabled,{model.run{model.saveSetting("phoneRemoteControlEnabled",it)}})}) }
-    Spacer(Modifier.height(12.dp));HingeSettingsCard {Column(Modifier.padding(16.dp)){Text("当前状态",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp));Text(if(!enabled)"已关闭" else if(computers.isEmpty())"已开启 · 等待 Windows 电脑连接" else "已开启 · ${computers.size} 台电脑在线",style=MaterialTheme.typography.bodyLarge);Spacer(Modifier.height(8.dp));Text("单指滑动移鼠标，轻点左键，双指右键/滚动。电脑桌面长按后移动可拖拽，抬手即松开。")}}
-    Spacer(Modifier.height(20.dp));Text("已连接的 Windows 电脑",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp))
-    if(computers.isEmpty())HingeSettingsCard {OriginalRow("没有已连接的 Windows 电脑","请先在 Hinge 首页连接电脑，再返回此处打开触控板。","Icons.computer_outlined")}
-    computers.forEach{peer->
-        HingeSettingsCard {
-            var menu by remember{mutableStateOf(false)}
-            OriginalRow(connectedDeviceLabel(peer, computers),"已连接 · 等待开始控制","Icons.computer_outlined",trailing={Box{IconButton(onClick={menu=true}){HIcon("Icons.more_vert","电脑设置")};DropdownMenu(menu,{menu=false},modifier=Modifier.hingeWindowTapFeedback()){
-                DropdownMenuItem(text={Text("清除此电脑的桌面身份")},onClick={menu=false;model.run{model.api.call("forgetPeer",mapOf("peerId" to peer.text("deviceId")),"hinge/desktop_video")}})
-                DropdownMenuItem(text={Text("清除此电脑的已保存密钥")},onClick={menu=false;model.run{model.api.call("deleteRemoteControlKey",mapOf("peerId" to peer.text("deviceId")),"hinge/game_controls")}})
-            }}}, singleLineTitle = true)
-            FlowRow(Modifier.padding(start=16.dp,end=16.dp,bottom=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                HingeFilledButton(enabled=enabled,onClick={model.selectedPeer=peer;open("电脑桌面")}){HIcon("Icons.desktop_windows",size=18.dp);Spacer(Modifier.width(8.dp));Text("电脑桌面")}
-                HingeTonalButton(enabled=enabled,onClick={model.selectedPeer=peer;open("触控板")}){Text("打开触控板")}
+@Composable fun PhoneRemoteSettings(model:HingeModel,open:(String)->Unit) {
+    val menuHost = rememberListMenuHost(model.settings)
+    Box(menuHost.capture) {
+        OriginalPage(topPadding=12.dp,bottomPadding=24.dp) {
+            val enabled=model.settings["phoneRemoteControlEnabled"]==true
+            val computers=model.ready.filter{it.text("platform").contains("windows",true)}
+            HingeSettingsCard { OriginalRow("启用手机远控电脑","开启后，可用此手机控制已连接的 Windows 电脑。","Icons.touch_app_outlined",trailing={Switch(enabled,{model.run{model.saveSetting("phoneRemoteControlEnabled",it)}})}) }
+            Spacer(Modifier.height(12.dp));HingeSettingsCard {Column(Modifier.padding(16.dp)){Text("当前状态",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp));Text(if(!enabled)"已关闭" else if(computers.isEmpty())"已开启 · 等待 Windows 电脑连接" else "已开启 · ${computers.size} 台电脑在线",style=MaterialTheme.typography.bodyLarge);Spacer(Modifier.height(8.dp));Text("单指滑动移鼠标，轻点左键，双指右键/滚动。电脑桌面长按后移动可拖拽，抬手即松开。")}}
+            Spacer(Modifier.height(20.dp));Text("已连接的 Windows 电脑",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp))
+            if(computers.isEmpty())HingeSettingsCard {OriginalRow("没有已连接的 Windows 电脑","请先在 Hinge 首页连接电脑，再返回此处打开触控板。","Icons.computer_outlined")}
+            computers.forEach{peer->
+                HingeSettingsCard {
+                    var menu by remember{mutableStateOf(false)}
+                    OriginalRow(connectedDeviceLabel(peer, computers),"已连接 · 等待开始控制","Icons.computer_outlined",trailing={Box{IconButton(onClick={menu=true}){HIcon("Icons.more_vert","电脑设置")};ListMenu(menuHost,menu,{menu=false}){
+                        DropdownMenuItem(text={Text("清除此电脑的桌面身份")},onClick={menu=false;model.run{model.api.call("forgetPeer",mapOf("peerId" to peer.text("deviceId")),"hinge/desktop_video")}})
+                        DropdownMenuItem(text={Text("清除此电脑的已保存密钥")},onClick={menu=false;model.run{model.api.call("deleteRemoteControlKey",mapOf("peerId" to peer.text("deviceId")),"hinge/game_controls")}})
+                    }}}, singleLineTitle = true)
+                    FlowRow(Modifier.padding(start=16.dp,end=16.dp,bottom=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        HingeFilledButton(enabled=enabled,onClick={model.selectedPeer=peer;open("电脑桌面")}){HIcon("Icons.desktop_windows",size=18.dp);Spacer(Modifier.width(8.dp));Text("电脑桌面")}
+                        HingeTonalButton(enabled=enabled,onClick={model.selectedPeer=peer;open("触控板")}){Text("打开触控板")}
+                    }
+                }
             }
+            Spacer(Modifier.height(12.dp));Text("电脑端需开启桌面共享与远控。首次连接核对身份码；独立触控板仅在电脑开启可选加密时需要密钥。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    Spacer(Modifier.height(12.dp));Text("电脑端需开启桌面共享与远控。首次连接核对身份码；独立触控板仅在电脑开启可选加密时需要密钥。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
 }

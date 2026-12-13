@@ -39,7 +39,8 @@ import kotlin.math.roundToInt
     val type=MaterialTheme.typography
     val typography=if(desktop)type.copy(titleLarge=type.titleLarge.flutterFontSize(18f),bodyLarge=type.bodyLarge.flutterFontSize(13f),bodyMedium=type.bodyMedium.flutterFontSize(13f),bodySmall=type.bodySmall.flutterFontSize(11f)) else type
     MaterialTheme(typography=typography){ProvideTextStyle(typography.bodyMedium){
-    LazyColumn(contentPadding = PaddingValues(16.dp)) {
+    val menuHost = rememberListMenuHost(model.settings)
+    LazyColumn(modifier = menuHost.capture, contentPadding = PaddingValues(16.dp)) {
         item { Row(verticalAlignment=Alignment.CenterVertically){Text(if(desktop)"操控方案" else "游戏预设",modifier=Modifier.weight(1f),style = MaterialTheme.typography.titleLarge);TextButton(onClick={editing=document?.presets?.firstOrNull{it.id==document?.selected}}){Text("编辑布局")}};Text("空白区域滑动：移动视角 · 按住按钮：持续按键 · 多指可同时操作",style=MaterialTheme.typography.bodySmall);Spacer(Modifier.height(8.dp)) }
         item { HingeOutlinedButton(enabled=document!=null,modifier=Modifier.fillMaxWidth(),onClick = { model.run {
             val current = requireNotNull(document); require(current.presets.size < 32) { "最多保存32套预设" }
@@ -50,7 +51,7 @@ import kotlin.math.roundToInt
         items(document?.presets.orEmpty(), key = { it.id }) { preset ->
             var menu by remember { mutableStateOf(false) }
             OriginalRow(preset.name, "${preset.controls.size} 个控件", minHeight=if(desktop)48.dp else null,icon=if(document?.selected==preset.id)"Icons.radio_button_checked" else "Icons.radio_button_off", action = { model.run { save(requireNotNull(document).copy(selected = preset.id)) } }, trailing = {
-                Box { IconButton(onClick = { menu = true }) { HIcon("Icons.more_vert", "预设菜单") }; DropdownMenu(menu, { menu = false }, modifier = Modifier.hingeWindowTapFeedback()) {
+                Box { IconButton(onClick = { menu = true }) { HIcon("Icons.more_vert", "预设菜单") }; ListMenu(menuHost, menu, { menu = false }) {
                     DropdownMenuItem(text = { Text("导出预设文件") }, onClick = { menu = false; model.run { model.api.call("exportPreset", JSONObject(preset.map()).toString(), "hinge/game_controls") } })
                     DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; namingMode="rename"; rename = preset })
                     DropdownMenuItem(text = { Text("复制为新预设") }, onClick = { menu=false;namingMode="copy";rename=preset.copy(name="${preset.name} 副本") })

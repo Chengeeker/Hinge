@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.sp
     val bottom=with(density){WindowInsets.navigationBars.getBottom(this).toDp()}
     val titleStyle = MaterialTheme.typography.bodyLarge
     val subtitleStyle = MaterialTheme.typography.bodySmall
-    val floating = model.settings["floatingCapsuleNavigation"] == true
     fun save(key:String,value:Any)=model.run{model.saveSetting(key,value)}
     @Composable fun toggle(title:String,key:String,icon:String,subtitle:String?=null,default:Boolean=false) {
         AppearanceToggle(title, icon, model.settings[key] as? Boolean ?: default, summary = subtitle.orEmpty()) { save(key, it) }
@@ -57,8 +56,8 @@ import androidx.compose.ui.unit.sp
             onReset = { save("customFontWeight", false) }, onCommit = { save("fontWeightDelta", it); save("customFontWeight", true) }) }
         item("font-size") { FontSizeSetting(hingeAppFontScale(model.settings["fontScale"])) { save("fontScale", it) } }
         item("navigation") { AppearanceSection("底部导航"){toggle("使用悬浮底栏","floatingCapsuleNavigation","dock")} }
-        item("glass") { AppearanceSection("显示效果"){toggle("使用液态玻璃效果","useLiquidGlass","blur_on",if(floating)null else "开启悬浮底栏后生效")
-            if(floating && model.settings["useLiquidGlass"] == true) NavigationGlassChoice(model.settings["translucentNavigationGlass"] as? Boolean ?: false, hapticsEnabled = model.settings["hapticFeedbackEnabled"] as? Boolean ?: true) { save("translucentNavigationGlass", it) }
+        item("glass") { AppearanceSection("显示效果"){toggle("使用液态玻璃效果","useLiquidGlass","blur_on","用于悬浮底栏、通知历史和预设列表菜单")
+            if(model.settings["useLiquidGlass"] == true) NavigationGlassChoice(model.settings["translucentNavigationGlass"] as? Boolean ?: false, hapticsEnabled = model.settings["hapticFeedbackEnabled"] as? Boolean ?: true) { save("translucentNavigationGlass", it) }
         } }
         item("feedback") { AppearanceSection("触感与震动"){toggle("触感与震动反馈","hapticFeedbackEnabled","vibration",default=true)} }
     }

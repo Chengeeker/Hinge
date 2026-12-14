@@ -131,11 +131,11 @@ class GuideTest {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
         compose.setContent {
             LucentTheme {
-                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.6.1+241", 241), glass,
+                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.6.2+242", 242), glass,
                     { error("unexpected settings") }, { error("unexpected launch") })
             }
         }
-        compose.onNodeWithText("暂不支持 Hinge 3.6.1+241").assertIsDisplayed()
+        compose.onNodeWithText("暂不支持 Hinge 3.6.2+242").assertIsDisplayed()
         compose.onNodeWithText("打开 Hinge").assertDoesNotExist()
         compose.onNodeWithText("指南").performClick()
         compose.onNodeWithText("打开 Hinge 应用信息", substring = true).assertHasNoClickAction()
@@ -210,7 +210,8 @@ class GuideTest {
         assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 238))
         assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 239))
         assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 240))
-        assertNull(standbyResult(Activity.RESULT_OK, extras, 241))
+        assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 241))
+        assertNull(standbyResult(Activity.RESULT_OK, extras, 242))
     }
 
     @Test fun refreshWithoutAReplyDoesNotInferActivationOrLaunchTheHost() {
@@ -247,7 +248,7 @@ class GuideTest {
 
     @Test fun moduleSwitchShowsLoadedAndActiveSeparatelyFromSavedPreferences() {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
-        val host = HostStatus(Compatibility.READY, "3.6.0+240", 240)
+        val host = HostStatus(Compatibility.READY, "3.6.1+241", 241)
         val inactive = StandbyStatus(false, true, false, true, true, false, 0, 0, 0, loaded = false)
         val status = mutableStateOf(host)
         compose.setContent {

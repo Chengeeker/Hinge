@@ -26,12 +26,12 @@ internal fun phoneTileStatus(stage: PhoneStage?, remaining: Long, count: Int, ra
     return when (stage) {
         PhoneStage.Visible -> PhoneTileStatus(true, when {
             minutes == 0 -> "正在关闭"
-            count > 0 -> "附近 $count 台 · $minutes 分钟"
-            !radio -> "同一网络 · $minutes 分钟"
-            else -> "附近可见 · $minutes 分钟"
+            count > 0 -> "附近 $count 台"
+            !radio -> "同网 $minutes 分钟"
+            else -> "可见 $minutes 分钟"
         })
         PhoneStage.Connecting -> PhoneTileStatus(true, "正在连接")
-        PhoneStage.Confirm -> PhoneTileStatus(true, "待确认 · 点按查看")
+        PhoneStage.Confirm -> PhoneTileStatus(true, "待确认接收")
         PhoneStage.Receiving -> PhoneTileStatus(true, "正在接收")
         else -> PhoneTileStatus(false, "已关闭")
     }

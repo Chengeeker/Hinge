@@ -18,9 +18,9 @@ import org.robolectric.annotation.Config
 class PhoneTileSettingsTest {
     @Test fun tileReportsTheActualWindowAndDoesNotMislabelAnOutboundTransfer() {
         assertFalse(phoneTileStatus(null, 0, 0, false).on)
-        assertEquals("附近可见 · 10 分钟", phoneTileStatus(PhoneStage.Visible, PHONE_VISIBLE_MS, 0, true).detail)
-        assertEquals("附近 2 台 · 1 分钟", phoneTileStatus(PhoneStage.Visible, 1L, 2, true).detail)
-        assertEquals("同一网络 · 2 分钟", phoneTileStatus(PhoneStage.Visible, 60_001L, 0, false).detail)
+        assertEquals("可见 10 分钟", phoneTileStatus(PhoneStage.Visible, PHONE_VISIBLE_MS, 0, true).detail)
+        assertEquals("附近 2 台", phoneTileStatus(PhoneStage.Visible, 1L, 2, true).detail)
+        assertEquals("同网 2 分钟", phoneTileStatus(PhoneStage.Visible, 60_001L, 0, false).detail)
         assertTrue(phoneTileStatus(PhoneStage.Confirm, 0, 0, false).on)
         assertTrue(phoneTileStatus(PhoneStage.Receiving, 0, 0, false).on)
         for (stage in listOf(PhoneStage.Sending, PhoneStage.Done, PhoneStage.Failed, PhoneStage.Idle))

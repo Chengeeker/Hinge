@@ -10,7 +10,7 @@ final class StandbyPolicy {
     }
 
     static boolean hasModuleSwitch(long version) {
-        return version >= 236 && version <= 240;
+        return version >= 236 && version <= 241;
     }
 
     static boolean inScope(boolean system, String process, String pkg, boolean first) {

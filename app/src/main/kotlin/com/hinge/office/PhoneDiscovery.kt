@@ -24,7 +24,18 @@ internal data class PhoneTarget(
     val address: InetAddress,
     val port: Int,
     val network: Network? = null,
+    val hint: String = "",
 )
+
+/** Only a discovery hint. PhoneWire must independently verify the complete signed receiver key. */
+internal fun receiverHint(id: String, token: String): String {
+    if (id.isBlank() || token.length < 8) return ""
+    val input = "Hinge shortcut 1/" + id + "/" + token.take(8)
+    return PhoneRadioFrame.hex(java.security.MessageDigest.getInstance("SHA-256").digest(input.toByteArray()).copyOf(4))
+}
+
+internal fun PhoneShortcut.matches(token: String, hint: String) =
+    hint.isNotBlank() && receiverHint(id, token) == hint
 
 /** Only direct IPv4 neighbours on a private Wi-Fi, Ethernet or tethering subnet. */
 internal class PhoneLink(
@@ -76,19 +87,24 @@ internal object PhoneProbe {
         it.isISOControl() || it.category == CharCategory.FORMAT || it == '\u2028' || it == '\u2029'
     }.trim().take(64).trimEnd().ifBlank { "Android 设备" }
 
-    fun response(nonce: String, name: String, pin: String, port: Int): ByteArray {
+    fun response(nonce: String, name: String, pin: String, port: Int, hint: String = ""): ByteArray {
         require(fingerprint.matches(pin) && port in 1024..65535)
+        if (nonce.startsWith("d2-") && hint.matches(Regex("[0-9A-F]{8}")))
+            return "HPD2!$nonce\n$pin\n$port\n${label(name)}\n$hint".toByteArray()
         return "HPD1!$nonce\n$pin\n$port\n${label(name)}".toByteArray()
     }
 
     fun target(text: String, nonce: String, source: InetAddress, link: PhoneLink): PhoneTarget? {
         if (!link.accepts(source) || text.length > SIZE) return null
         val fields = text.split('\n', limit = 5)
-        if (fields.size != 4 || fields[0] != "HPD1!$nonce" || !fingerprint.matches(fields[1])) return null
+        val modern = fields.size == 5 && fields[0] == "HPD2!$nonce" && nonce.startsWith("d2-") &&
+            fields[4].matches(Regex("[0-9A-F]{8}"))
+        if (!modern && (fields.size != 4 || fields[0] != "HPD1!$nonce")) return null
+        if (!fingerprint.matches(fields[1])) return null
         val port = fields[2].toIntOrNull()?.takeIf { it in 1024..65535 } ?: return null
         if (fields[3] != label(fields[3])) return null
         // The peer cannot redirect a connection by putting another host in the payload.
-        return PhoneTarget(fields[3], fields[1], source, port, link.network)
+        return PhoneTarget(fields[3], fields[1], source, port, link.network, if (modern) fields[4] else "")
     }
 }
 
@@ -128,7 +144,7 @@ internal class PhoneDiscovery(context: Context) {
         val packet = DatagramPacket(ByteArray(PhoneProbe.SIZE + 1), PhoneProbe.SIZE + 1)
         while (true) {
             coroutineContext.ensureActive()
-            val nonce = UUID.randomUUID().toString()
+            val nonce = "d2-" + UUID.randomUUID().toString().drop(3)
             val request = PhoneProbe.request(nonce)
             val sockets = mutableMapOf<PhoneLink, DatagramSocket>()
             val routes = links()
@@ -186,7 +202,7 @@ internal class PhoneDiscovery(context: Context) {
         }
     }
 
-    suspend fun advertise(name: String, pin: String, port: Int) {
+    suspend fun advertise(name: String, pin: String, port: Int, hint: String = "") {
         coroutineContext.ensureActive()
         val limit = PhoneReplyLimit()
         val packet = DatagramPacket(ByteArray(PhoneProbe.SIZE + 1), PhoneProbe.SIZE + 1)
@@ -208,7 +224,7 @@ internal class PhoneDiscovery(context: Context) {
                 }
                 val link = routes.forPeer(source) ?: continue
                 if (!limit.allow(source, now())) continue
-                val response = PhoneProbe.response(token, name, pin, port)
+                val response = PhoneProbe.response(token, name, pin, port, hint)
                 coroutineContext.ensureActive()
                 try {
                     link.socket().use {

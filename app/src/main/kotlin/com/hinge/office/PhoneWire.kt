@@ -18,7 +18,7 @@ internal data class PhoneItem(val name: String, val size: Long, val mime: String
 internal data class PhoneOffer(val sender: String, val items: List<PhoneItem>, val verifiedId: String? = null)
 
 /**
- * One batch per TLS connection. Only HPF2 can prove the sender's identity.
+ * One batch per TLS connection. Only HPF2 can prove both phones' identities.
  * Both versions wait for consent, then transfer each file with a save receipt.
  * No peer-supplied paths, resume offsets, workspace commands or automatic retries.
  */
@@ -45,9 +45,18 @@ internal object PhoneWire {
         files: List<Map<String, Any?>>,
         openStream: ((Map<String, Any?>) -> InputStream)? = null,
         session: PhoneSession? = null,
+        expectedReceiverId: String? = null,
         signingKey: () -> KeyPair = PhoneProof::signingKey,
         progress: (index: Int, bytes: Long, saved: File?) -> Unit,
-    ) {
+    ): String? {
+        // A shortcut is an exact key selection. Never fall back to a similar-looking
+        // device or HPF1, even to send the sender name or the list of files.
+        val receiverId = session?.receiverOn(socket)
+        if ((session?.signedOffers == true && receiverId == null) ||
+            (expectedReceiverId != null && receiverId != expectedReceiverId)) {
+            runCatching { socket.close() }
+            throw IOException("无法确认接收手机的身份，请重新选择并核对设备")
+        }
         validateCount(files.size)
         val sources = if (openStream == null) files.map {
             File(it["path"] as? String ?: throw IOException("文件路径缺失"))
@@ -104,6 +113,7 @@ internal object PhoneWire {
             ) throw IOException("对方未能确认保存文件")
             progress(index, item.size, source ?: File(item.name))
         }
+        return receiverId
     }
 
     fun receive(
@@ -117,7 +127,8 @@ internal object PhoneWire {
         val input = DataInputStream(socket.getInputStream())
         val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
         val version = input.readInt()
-        if (version != MAGIC && (version != SIGNED || session?.signedOffers != true))
+        val expected = if (session?.signedOffers == true) SIGNED else MAGIC
+        if (version != expected)
             throw IOException("不支持的手机互传协议")
         val count = input.readUnsignedShort()
         validateCount(count)

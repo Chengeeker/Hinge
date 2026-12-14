@@ -1,7 +1,9 @@
 package com.hinge.office
 
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -124,15 +126,21 @@ class PhoneTlsTest {
 
     @Test(timeout = 30_000) fun onlyUpgradedPeersSendAndVerifyTheApplicationKey() {
         val sender = HeldCertificate.Builder().commonName("Sender").ecdsa256().build().keyPair
+        val device = HeldCertificate.Builder().commonName("Receiver key").ecdsa256().build().keyPair
+        val receiverId = DesktopClientIdentity.fingerprint(device.public.encoded)
         val files = listOf(mapOf("name" to "notes.txt", "sizeBytes" to 1L))
-        for ((oldSender, oldReceiver) in listOf(false to false, true to false, false to true)) {
+        for ((oldSender, oldReceiver, shortcut) in listOf(Triple(false, false, false), Triple(false, false, true),
+            Triple(true, false, false), Triple(false, true, false))) {
             val signed = !oldSender && !oldReceiver
             val code = CompletableFuture<String>()
             val received = folder.newFolder()
             identity("Receiver").use { receiver ->
                 loopback({ raw ->
                     receiver.accept(raw).use { tls ->
-                        val session = if (oldReceiver) null else PhoneTls.negotiate(tls, receiver.pin)
+                        val session = if (oldReceiver) null else PhoneTls.negotiate(tls, receiver.pin) {
+                            check(signed)
+                            device
+                        }
                         val current = session?.code ?: PhoneTls.checkCode(tls, receiver.pin)
                         PhoneWire.receive(tls, { request ->
                             assertEquals(code.get(5, TimeUnit.SECONDS), current)
@@ -146,12 +154,60 @@ class PhoneTlsTest {
                         val session = if (oldSender) null else PhoneTls.negotiate(tls, receiver.pin)
                         code.complete(session?.code ?: PhoneTls.checkCode(tls, receiver.pin))
                         assertEquals(signed, session?.signedOffers == true)
-                        PhoneWire.send(tls, "Sender", files, { ByteArrayInputStream(byteArrayOf(8)) }, session,
+                        val actual = PhoneWire.send(tls, "Sender", files, { ByteArrayInputStream(byteArrayOf(8)) }, session,
+                            expectedReceiverId = if (shortcut) receiverId else null,
                             signingKey = { check(signed); sender }) { _, _, _ -> }
+                        assertEquals(if (signed) receiverId else null, actual)
                     }
                 }
             }
             assertArrayEquals(byteArrayOf(8), File(received, "notes.txt").readBytes())
         }
+    }
+
+    @Test(timeout = 20_000) fun shortcutRejectsDifferentOrLegacyPhoneBeforeAnyMetadata() {
+        val selected = HeldCertificate.Builder().commonName("Same model").ecdsa256().build().keyPair
+        val other = HeldCertificate.Builder().commonName("Same model").ecdsa256().build().keyPair
+        val id = DesktopClientIdentity.fingerprint(selected.public.encoded)
+        for (legacy in listOf(false, true)) {
+            identity("Same model").use { receiver ->
+                loopback({ raw ->
+                    receiver.accept(raw).use { tls ->
+                        if (legacy) PhoneTls.checkCode(tls, receiver.pin)
+                        else PhoneTls.negotiate(tls, receiver.pin) { other }
+                        // No wire magic, device name, file name, public key or content.
+                        assertEquals(-1, tls.inputStream.read())
+                    }
+                }) { raw ->
+                    PhoneTls.connect(raw, receiver.pin).use { tls ->
+                        val session = PhoneTls.negotiate(tls, receiver.pin)
+                        val rows = listOf(mapOf("name" to "private.txt", "sizeBytes" to 1L))
+                        assertThrows(IOException::class.java) {
+                            PhoneWire.send(tls, "Sender", rows, { error("Opened before identity check") }, session,
+                                expectedReceiverId = id, signingKey = { error("Signed before identity check") }) {
+                                _, _, _ -> error("Unexpected transfer")
+                            }
+                        }
+                        assertTrue(tls.isClosed)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun receiverProofCannotBeReplayedOrReversedIntoASenderGrant() {
+        val key = HeldCertificate.Builder().commonName("Phone").ecdsa256().build().keyPair
+        val session = PhoneSession("012 345", ByteArray(32) { 1 }, true)
+        val other = PhoneSession(session.code, ByteArray(32) { 2 }, true)
+        val output = ByteArrayOutputStream()
+        fun input() = DataInputStream(ByteArrayInputStream(output.toByteArray()))
+        assertThrows(IOException::class.java) { PhoneProof.verifyReceiver(input(), session) }
+        PhoneProof.writeReceiver(DataOutputStream(output), key, session)
+        assertEquals(DesktopClientIdentity.fingerprint(key.public.encoded), PhoneProof.verifyReceiver(input(), session))
+        assertThrows(IOException::class.java) { PhoneProof.verifyReceiver(input(), other) }
+        assertThrows(IOException::class.java) { PhoneProof.verify(input(), session, byteArrayOf()) }
+        output.reset()
+        PhoneProof.write(DataOutputStream(output), key, session, byteArrayOf())
+        assertThrows(IOException::class.java) { PhoneProof.verifyReceiver(input(), session) }
     }
 }

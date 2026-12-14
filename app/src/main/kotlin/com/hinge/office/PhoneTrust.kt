@@ -26,11 +26,14 @@ internal object PhoneP256 {
     fun canonical(key: ByteArray) = key.size == 91 && p256.indices.all { key[it] == p256[it] }
 }
 
-/** Only a selected TLS peer sees the sender key. It is never in discovery packets. */
+/** The installation key is exchanged only inside TLS. The proof domains are directional. */
 internal object PhoneProof {
     private const val ALIAS = "hinge_phone_sender_v1"
     private const val ALGORITHM = "SHA256withECDSA"
-    private val domain = "Hinge HPF2 sender proof\u0000".toByteArray()
+    private val senderDomain = "Hinge HPF2 sender proof\u0000".toByteArray()
+    private val receiverDomain = "Hinge HPF2 receiver proof\u0000".toByteArray()
+
+    fun keyId(): String = DesktopClientIdentity.fingerprint(signingKey().public.encoded)
 
     @Synchronized fun signingKey(): KeyPair {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -43,15 +46,23 @@ internal object PhoneProof {
         return generator.generateKeyPair()
     }
 
-    private fun Signature.bind(session: PhoneSession, key: ByteArray, header: ByteArray) {
+    // A receiver proves the connection before an offer exists. Even an empty offer
+    // from a sender is signed in a different domain and cannot serve as a reply.
+    private fun Signature.bind(session: PhoneSession, key: ByteArray, header: ByteArray?) {
         require(session.signedOffers && session.binding.size == 32)
-        update(domain)
+        update(if (header == null) receiverDomain else senderDomain)
         update(session.binding) // Full digest of the receiver pin and both nonces.
         update(key)
-        update(header)
+        if (header != null) update(header)
     }
 
-    fun write(out: DataOutputStream, pair: KeyPair, session: PhoneSession, header: ByteArray) {
+    fun writeReceiver(out: DataOutputStream, pair: KeyPair, session: PhoneSession) =
+        sign(out, pair, session, null)
+
+    fun write(out: DataOutputStream, pair: KeyPair, session: PhoneSession, header: ByteArray) =
+        sign(out, pair, session, header)
+
+    private fun sign(out: DataOutputStream, pair: KeyPair, session: PhoneSession, header: ByteArray?) {
         val key = pair.public.encoded
         check(PhoneP256.canonical(key)) { "当前设备无法完成手机签名" }
         val proof = Signature.getInstance(ALGORITHM).run {
@@ -64,7 +75,13 @@ internal object PhoneProof {
         out.write(proof)
     }
 
-    fun verify(input: DataInputStream, session: PhoneSession, header: ByteArray): String {
+    fun verifyReceiver(input: DataInputStream, session: PhoneSession): String =
+        verifyProof(input, session, null)
+
+    fun verify(input: DataInputStream, session: PhoneSession, header: ByteArray): String =
+        verifyProof(input, session, header)
+
+    private fun verifyProof(input: DataInputStream, session: PhoneSession, header: ByteArray?): String {
         val key = ByteArray(91).also { input.readFully(it) }
         val length = input.readUnsignedByte()
         if (!PhoneP256.canonical(key) || length !in 8..72) throw IOException("手机签名格式无效")

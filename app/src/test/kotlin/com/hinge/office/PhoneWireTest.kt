@@ -281,7 +281,8 @@ class PhoneWireTest {
 
     @Test(timeout = 15_000) fun noPromptOrDestinationOnReplayedOrModifiedSignedOffers() {
         val key = okhttp3.tls.HeldCertificate.Builder().commonName("Phone").ecdsa256().build().keyPair
-        val manifest = manifest().drop(4).toByteArray()
+        val legacy = manifest()
+        val manifest = legacy.copyOfRange(4, legacy.size)
         val session = PhoneSession("123 456", ByteArray(32) { 42 }, true)
         val another = PhoneSession(session.code, ByteArray(32) { 35 }, true)
         val bytes = ByteArrayOutputStream()
@@ -293,6 +294,7 @@ class PhoneWireTest {
         val good = bytes.toByteArray()
         for ((binding, data) in listOf(
             null to good,
+            session to legacy,
             another to good,
             session to good.clone().apply { this[8] = 'B'.code.toByte() }, // Same files, different sender.
             session to good.clone().apply { this[11] = 'b'.code.toByte() }, // Different filename.

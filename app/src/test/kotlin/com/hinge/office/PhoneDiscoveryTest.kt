@@ -18,6 +18,27 @@ class PhoneDiscoveryTest {
     private val pin = "1234567890ABCDEF".repeat(4)
     private val target = PhoneTarget("手机", pin, hotspot, 56321)
 
+    @Test fun shortcutHintsRotateAndOnlyMatchTheSelectedKey() {
+        val key = "A".repeat(64)
+        val shortcut = PhoneShortcut(key, "同名手机")
+        val other = PhoneShortcut("B".repeat(64), "同名手机")
+        val challenge = "d2-" + nonce.drop(3)
+        assertEquals(challenge, PhoneProbe.token(PhoneProbe.request(challenge).decodeToString()))
+        val hint = receiverHint(key, pin)
+        val response = PhoneProbe.response(challenge, "汉".repeat(100), pin, 56321, hint)
+        assertTrue(response.size <= PhoneProbe.SIZE)
+        val found = checkNotNull(PhoneProbe.target(response.decodeToString(), challenge, hotspot, lan))
+        assertTrue(shortcut.matches(found.pin, found.hint))
+        assertTrue(shortcut.matches(found.pin.take(8), found.hint))
+        assertFalse(other.matches(found.pin, found.hint))
+        assertFalse(shortcut.matches("F".repeat(64), found.hint))
+        assertFalse(shortcut.matches(pin, ""))
+        assertFalse(response.decodeToString().contains(key))
+        assertNull(PhoneProbe.target(response.decodeToString() + "0", challenge, hotspot, lan))
+        assertEquals(PhoneProbe.response(nonce, "手机", pin, 56321).decodeToString(),
+            PhoneProbe.response(nonce, "手机", pin, 56321, hint).decodeToString())
+    }
+
     @Test fun probeDoesNotIdentifySenderAndResponseFitsQuery() {
         val request = PhoneProbe.request(nonce).decodeToString()
         assertEquals(nonce, PhoneProbe.token(request))

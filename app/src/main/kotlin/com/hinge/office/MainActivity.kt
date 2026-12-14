@@ -331,7 +331,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
         val uris = runCatching { extractSharedUris(intent) }.getOrDefault(emptyList())
         val text = if (uris.isEmpty()) intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() else null
-        model.phone.prepare(uris, text)
+        val target = runCatching { model.phone.shortcuts.target(intent) }.getOrNull()
+        model.phone.prepare(uris, text, target = target)
     }
 
     private fun extractSharedUris(intent: Intent): List<Uri> {

@@ -64,11 +64,11 @@ internal class PhoneRadioKey {
     private fun decode(data: String) = Base64.getDecoder().decode(data)
     private val publicKey = encode(pair.public.encoded)
 
-    fun status(pin: String, alliance: Boolean): ByteArray = JSONObject().apply {
+    fun status(pin: String, alliance: Boolean, name: String = ""): ByteArray = JSONObject().apply {
         put("state", 0)
         put("key", publicKey)
         if (alliance) put("mac", "02:00:00:00:00:00")
-        else put("pin", pin)
+        else put("pin", pin).put("name", PhoneRadioFrame.clean(name).take(48))
     }.toString().toByteArray()
 
     private fun shared(remote: String): ByteArray {

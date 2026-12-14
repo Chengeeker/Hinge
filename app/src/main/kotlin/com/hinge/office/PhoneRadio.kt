@@ -21,7 +21,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class RadioKind { Hinge, Alliance, Wlan }
-internal data class RadioPeer(val device: BluetoothDevice, val kind: RadioKind, val label: String, val token: String)
+internal data class RadioPeer(val device: BluetoothDevice, val kind: RadioKind, val label: String, val token: String,
+                              val hint: String = "")
 
 internal fun radioPermissions(api: Int, receiving: Boolean): Array<String> = buildList {
     if (api >= 31) {
@@ -67,7 +68,11 @@ internal class PhoneRadio(private val context: Context) {
         val data = field(frame.hinge)
         if (data != null && data.size in 4..13) {
             val label = frame.clean(String(data, 4, data.size - 4, Charsets.UTF_8)).ifBlank { "Hinge" }
-            return RadioPeer(result.device, RadioKind.Hinge, label, frame.hex(data.copyOf(4)))
+            val hint = record.serviceUuids?.map { it.uuid }?.firstOrNull {
+                it.mostSignificantBits == frame.hinge.mostSignificantBits &&
+                    it.leastSignificantBits.ushr(32) == frame.hinge.leastSignificantBits.ushr(32)
+            }?.toString()?.takeLast(8)?.uppercase().orEmpty()
+            return RadioPeer(result.device, RadioKind.Hinge, label, frame.hex(data.copyOf(4)), hint)
         }
         if (!allowAlliance) return null
         val id = field(frame.shortUuid("3333"))
@@ -97,7 +102,7 @@ internal class PhoneRadio(private val context: Context) {
             override fun onScanFailed(errorCode: Int) { failure.complete(Unit) }
         }
         val filters = buildList {
-            add(ScanFilter.Builder().setServiceUuid(ParcelUuid(frame.hinge)).build())
+            add(ScanFilter.Builder().setServiceUuid(ParcelUuid(frame.hinge), ParcelUuid(UUID(-1L, -1L shl 32))).build())
             if (alliance) {
                 add(ScanFilter.Builder().setServiceUuid(ParcelUuid(frame.alliance)).build())
                 add(ScanFilter.Builder().setServiceData(ParcelUuid(frame.shortUuid("3333")), byteArrayOf()).build())
@@ -118,7 +123,8 @@ internal class PhoneRadio(private val context: Context) {
     }
 
     /** Only the selected peer gets the credentials of this temporary group. */
-    suspend fun invite(peer: RadioPeer, group: DirectGroup, port: Int, mac: String?, senderId: String): String {
+    suspend fun invite(peer: RadioPeer, group: DirectGroup, port: Int, mac: String?, senderId: String,
+                       onName: (String) -> Unit = {}): String {
         require(context.radioGranted(false))
         val alliance = peer.kind == RadioKind.Alliance
         if (alliance && mac == null) throw IOException("系统隐藏了 Wi-Fi 直连地址。请改用同网络互传，或在手机互传设置中填写本机直连地址")
@@ -165,6 +171,7 @@ internal class PhoneRadio(private val context: Context) {
                 val write = service.getCharacteristic(if (alliance) frame.offer else frame.invite)
                 check(read != null && write != null && gatt.readCharacteristic(read)) { "对方不支持当前互传协议" }
                 val status = JSONObject(String(await("read"), Charsets.UTF_8))
+                if (!alliance) frame.clean(status.optString("name")).takeIf { it.isNotBlank() }?.let(onName)
                 val pin = if (alliance) "" else status.getString("pin").also {
                     check(it.startsWith(peer.token)) { "设备码已变化，请重新选择" }
                 }
@@ -183,13 +190,13 @@ internal class PhoneRadio(private val context: Context) {
     }
 
     /** Close both advertisements and GATT before switching to a file-transfer session. */
-    suspend fun listen(name: String, pin: String, alliance: Boolean, onError: (String) -> Unit,
+    suspend fun listen(name: String, pin: String, hint: String, alliance: Boolean, onError: (String) -> Unit,
                        offer: (PhoneInvitation) -> Boolean): Unit = coroutineScope {
         require(context.radioGranted(true))
         val advertiser = adapter.bluetoothLeAdvertiser ?: throw IOException("本机无法发送蓝牙广播")
         val keys = PhoneRadioKey()
         val legacyKeys = if (alliance) PhoneRadioKey() else null
-        val info = keys.status(pin, false)
+        val info = keys.status(pin, false, name)
         val legacyInfo = legacyKeys?.status("", true)
         val registered = Channel<Pair<UUID, Int>>(2)
         val fragments = mutableMapOf<BluetoothDevice, Pair<UUID, PhoneGattFragments>>()
@@ -255,8 +262,8 @@ internal class PhoneRadio(private val context: Context) {
             check(server.addService(svc) && withTimeoutOrNull(4000) { registered.receive() } == (uuid to 0)) {
                 "无法注册接收服务"
             }
-            val ad = AdvertiseData.Builder()
-                .addServiceUuid(ParcelUuid(if (legacy) frame.alliance else frame.hinge))
+            val service = if (legacy) frame.alliance else UUID.fromString(frame.hinge.toString().dropLast(8) + hint)
+            val ad = AdvertiseData.Builder().addServiceUuid(ParcelUuid(service))
             val reply = AdvertiseData.Builder()
             if (legacy) {
                 val id = ByteArray(2).also { SecureRandom().nextBytes(it) }

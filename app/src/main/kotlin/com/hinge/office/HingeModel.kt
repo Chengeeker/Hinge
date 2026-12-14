@@ -138,6 +138,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 saveStoragePaths(settings.text("imageStoragePath").ifEmpty{paths.text("imagePath")},settings.text("videoStoragePath").ifEmpty{paths.text("videoPath")},settings.text("fileStoragePath").ifEmpty{paths.text("filePath")})
             }
             val hardware=api.call("deviceInfo").asMap()
+            scope.launch(Dispatchers.IO) { runCatching { phone.shortcuts.refresh() } }
             identity = withContext(storage) {
                 // A copied/restored identity.json must never make two physical
                 // phones announce the same DeviceId or evict one another.

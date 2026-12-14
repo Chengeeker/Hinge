@@ -2,6 +2,11 @@
 package com.hinge.office
 
 import android.content.Intent
+import android.os.Build
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +24,37 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+@Composable internal fun PhoneIcon() {
+    Image(painterResource(R.drawable.icon9), null, Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)))
+}
+
+@Composable private fun PhoneTitle(title: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        PhoneIcon()
+        Text(title, maxLines = 2, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+@Composable private fun DirectShareContent(model: HingeModel, target: PhoneShortcut) {
+    val share = model.phone
+    val lan = share.targets.singleOrNull { target.matches(it.pin, it.hint) }
+    var radio by remember(target) { mutableStateOf<RadioPeer?>(null) }
+    PhoneTitle(target.name)
+    ShareFiles(share.files.map { PhoneItem(it.text("name"), it.number("sizeBytes"), it.text("mimeType")) })
+    PhoneRadioPanel(model, false) { radio = it }
+    if (lan == null && radio == null) {
+        HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+        Text("正在查找这台手机，请让对方打开「接收文件」。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else {
+        Text(if (lan != null) "已找到 · 同一网络" else "已找到 · Wi-Fi 直连", color = MaterialTheme.colorScheme.primary)
+    }
+    // ACTION_SEND is exported. A forged intent must not silently transmit user data.
+    HingeFilledButton(onClick = {
+        if (lan != null) share.send(lan)
+        else if (Build.VERSION.SDK_INT >= 29) radio?.let { share.sendRadio(it) }
+    }, enabled = lan != null || radio != null, modifier = Modifier.fillMaxWidth()) { Text("发送") }
+}
 
 @Composable internal fun PhoneActions(model: HingeModel, history: () -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
@@ -75,7 +111,7 @@ import androidx.compose.ui.unit.dp
         Text("核对对方屏幕上的设备码，点选手机发送。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         OriginalCard {
             phones.forEach { target ->
-                OriginalRow(target.name, "设备码 ${target.pin.take(8)}", leading = { OriginalDeviceIcon("android") },
+                OriginalRow(target.name, "设备码 ${target.pin.take(8)}", leading = { PhoneIcon() },
                     singleLineTitle = true, action = { onPhone(target) })
             }
         }
@@ -96,8 +132,7 @@ import androidx.compose.ui.unit.dp
 }
 
 @Composable internal fun PhoneConfirmation(offer: PhoneOffer, code: String) {
-    Text("${offer.sender} 想发给你", maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
-        style = MaterialTheme.typography.titleMedium)
+    PhoneTitle(offer.sender)
     Verification(code)
     ShareFiles(offer.items)
 }
@@ -149,14 +184,15 @@ import androidx.compose.ui.unit.dp
                     HingeLinearProgressIndicator(Modifier.fillMaxWidth())
                     Text(model.message.ifBlank { "正在准备设备…" })
                 } else when (stage) {
-                    PhoneStage.Choose -> PhoneTargetsContent(
+                    PhoneStage.Choose -> if (share.shortcut != null) DirectShareContent(model, checkNotNull(share.shortcut))
+                    else PhoneTargetsContent(
                         remember(share.files) { share.files.map { PhoneItem(it.text("name"), it.number("sizeBytes"), it.text("mimeType")) } },
                         share.targets, model.ready, model.recentDevices, share.notice,
                         model.settings["cloudRelay"].asMap()["enabled"] == true, share::send, share::desktop, { restart++ },
                         { runCatching { model.activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } },
                         radio = { PhoneRadioPanel(model, false) })
                     PhoneStage.Visible -> {
-                        Text(model.identity.text("name"), style = MaterialTheme.typography.titleLarge)
+                        PhoneTitle(model.identity.text("name"))
                         if (share.pin.isNotEmpty()) Text("设备码 ${share.pin.take(8)}", color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleMedium)
                         Text("请在另一部手机上分享给 Hinge，再选择这台手机。保持此页打开，最多可见 10 分钟。")
@@ -169,7 +205,8 @@ import androidx.compose.ui.unit.dp
                     }
                     PhoneStage.Confirm -> share.offer?.let { request ->
                         if (share.allianceCount > 0) {
-                            Text("互传联盟 · " + request.sender, style = MaterialTheme.typography.titleMedium)
+                            PhoneTitle(request.sender)
+                            Text("互传联盟", style = MaterialTheme.typography.labelLarge)
                             Text("请当面确认来源，陌生设备无法验证身份。")
                             Text(request.items.first().name, style = MaterialTheme.typography.titleMedium)
                             Text("共 ${share.allianceCount} 个文件 · ${formatBytes(request.items.first().size)}")
@@ -188,7 +225,7 @@ import androidx.compose.ui.unit.dp
                         }
                     }
                     PhoneStage.Waiting -> {
-                        Text(share.peer, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+                        PhoneTitle(share.peer)
                         if (share.code.isNotBlank()) Verification(share.code)
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
                     }
@@ -196,7 +233,7 @@ import androidx.compose.ui.unit.dp
                         val item = share.allianceItem ?: share.offer?.items?.getOrNull(share.index)
                         val row = share.files.getOrNull(share.index).orEmpty()
                         val total = item?.size ?: row.number("sizeBytes")
-                        Text(share.peer, style = MaterialTheme.typography.titleMedium)
+                        PhoneTitle(share.peer)
                         Text(item?.name ?: row.text("name"), maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
                         HingeLinearProgressIndicator(progress = { (share.bytes.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth())

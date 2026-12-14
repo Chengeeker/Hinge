@@ -259,7 +259,7 @@ internal object PhoneAllianceLan {
             notify.getDescriptor(clientConfig)?.let { ccc ->
                 val value = if (notify.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0)
                     BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
-                val started = if (Build.VERSION.SDK_INT >= 33) gatt.writeDescriptor(ccc, value) == 0 else {
+                val started = if (Build.VERSION.SDK_INT >= 33) gatt.writeDescriptor(ccc, value) == android.bluetooth.BluetoothStatusCodes.SUCCESS else {
                     ccc.value = value
                     gatt.writeDescriptor(ccc)
                 }
@@ -270,7 +270,7 @@ internal object PhoneAllianceLan {
 
         suspend fun send(gatt: BluetoothGatt, write: BluetoothGattCharacteristic, payload: ByteArray) {
             val mode = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            val started = if (Build.VERSION.SDK_INT >= 33) gatt.writeCharacteristic(write, payload, mode) == 0 else {
+            val started = if (Build.VERSION.SDK_INT >= 33) gatt.writeCharacteristic(write, payload, mode) == android.bluetooth.BluetoothStatusCodes.SUCCESS else {
                 write.writeType = mode
                 write.value = payload
                 gatt.writeCharacteristic(write)

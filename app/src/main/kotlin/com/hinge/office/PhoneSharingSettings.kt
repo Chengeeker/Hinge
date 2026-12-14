@@ -47,10 +47,14 @@ internal class PhonePreferences(context: Context) {
     val scope = rememberCoroutineScope()
     val capable = remember { model.activity.canDirect() }
     var trusted by remember { mutableStateOf(emptyList<TrustedPhone>()) }
+    var shortcuts by remember { mutableStateOf(emptyList<PhoneShortcut>()) }
     var prompt by remember { mutableStateOf(false) }
     var showAddress by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(model.phone.stage) { trusted = withContext(Dispatchers.IO) { trust.list() } }
+    LaunchedEffect(model.phone.stage) {
+        trusted = withContext(Dispatchers.IO) { trust.list() }
+        shortcuts = withContext(Dispatchers.IO) { model.phone.shortcuts.list() }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)) {
         AppearanceSection("附近的手机") {
@@ -77,6 +81,25 @@ internal class PhonePreferences(context: Context) {
                         label = { Text("本机 P2P MAC 地址") }, singleLine = true,
                         isError = preferences.mac.isNotEmpty() && !PhoneRadioFrame.realAddress(preferences.mac),
                         modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+        if (shortcuts.isNotEmpty()) AppearanceSection("系统分享面板") {
+            Text("最近互传过的手机可直接出现在分享面板。系统决定展示顺序，移除快捷目标不会影响信任设置。",
+                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+            shortcuts.forEach { device ->
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    PhoneIcon()
+                    Text(device.name, Modifier.weight(1f).padding(horizontal = 12.dp))
+                    TextButton(onClick = {
+                        scope.launch {
+                            shortcuts = withContext(Dispatchers.IO) {
+                                model.phone.shortcuts.forget(device.id)
+                                model.phone.shortcuts.list()
+                            }
+                        }
+                    }) { Text("移除目标") }
                 }
             }
         }
@@ -110,7 +133,7 @@ internal class PhonePreferences(context: Context) {
         dismissButton = { TextButton(onClick = { prompt = false }) { Text("取消") } })
 }
 
-@Composable internal fun PhoneRadioPanel(model: HingeModel, receiving: Boolean) {
+@Composable internal fun PhoneRadioPanel(model: HingeModel, receiving: Boolean, picked: ((RadioPeer?) -> Unit)? = null) {
     val context = model.activity
     val share = model.phone
     val options = share.preferences
@@ -135,7 +158,7 @@ internal class PhonePreferences(context: Context) {
         try {
             if (receiving) {
                 if (pin.isNotEmpty()) share.advertiseRadio(pin) { reason -> owner.launch { error = reason } }
-            } else PhoneRadio(context).scan(options.alliance) { list -> owner.launch { rows = list } }
+            } else PhoneRadio(context).scan(options.alliance && share.shortcut == null) { list -> owner.launch { rows = list } }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             error = (e as? java.io.IOException)?.message ?: "蓝牙或 Wi-Fi 直连不可用，可使用同一 Wi-Fi"
@@ -165,14 +188,20 @@ internal class PhonePreferences(context: Context) {
         Text(if (options.alliance) "蓝牙直连已开启 · 互传联盟可见" else "蓝牙直连已开启，无需连接同一 Wi-Fi。",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    if (allowed && nearby.isNotEmpty()) OriginalCard {
+    val direct = share.shortcut
+    if (direct != null) {
+        val match = if (allowed && foreground) rows.singleOrNull {
+            it.kind == RadioKind.Hinge && direct.matches(it.token, it.hint)
+        } else null
+        LaunchedEffect(match) { picked?.invoke(match) }
+    } else if (allowed && nearby.isNotEmpty()) OriginalCard {
         nearby.forEach { row ->
             val hint = when (row.kind) {
                 RadioKind.Hinge -> "Wi-Fi 直连 · 设备码 " + row.token
                 RadioKind.Alliance -> "互传联盟 · 直连"
                 RadioKind.Wlan -> "互传联盟 · 同一 Wi-Fi"
             }
-            OriginalRow(row.label, hint, leading = { OriginalDeviceIcon("android") },
+            OriginalRow(row.label, hint, leading = { PhoneIcon() },
                 singleLineTitle = true, action = { if (row in rows) share.sendRadio(row) })
         }
     }

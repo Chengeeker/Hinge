@@ -50,7 +50,7 @@ import java.util.Locale
     var ascending by remember{mutableStateOf(false)};var packageName by remember{mutableStateOf("")};var revision by remember{mutableIntStateOf(0)}
     var loading by remember{mutableStateOf(true)};var failure by remember{mutableStateOf("")};var clear by remember{mutableStateOf(false)};var sortMenu by remember{mutableStateOf(false)};var appsMenu by remember{mutableStateOf(false)}
     val locale=androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
-    val list=rememberLazyListState()
+    val list=rememberLucentListState()
     var generation by remember{mutableIntStateOf(0)}
     suspend fun load(reset:Boolean){
         if(loading&&!reset)return
@@ -133,7 +133,7 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
     var clear by remember{mutableStateOf(false)}
     Scaffold(topBar={TopAppBar(expandedHeight = 56.dp, title={Text("文件传输记录",style=MaterialTheme.typography.titleLarge)},navigationIcon={HingeBackButton(back)},actions={IconButton(onClick={clear=true},enabled=model.history.isNotEmpty()){HIcon("Icons.delete_sweep_outlined","清空本机记录")}})}){padding->
         if(model.history.isEmpty())Box(Modifier.fillMaxSize().padding(padding).padding(32.dp),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){HIcon("Icons.history_rounded",size=56.dp,color=MaterialTheme.colorScheme.onSurfaceVariant);Spacer(Modifier.height(12.dp));Text("暂无文件传输记录",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(6.dp));Text("通过局域网或 Cloud Relay 收发文件后，记录会显示在这里。",textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant)}}
-        else LazyColumn(Modifier.padding(padding),contentPadding=PaddingValues(start=16.dp,top=12.dp,end=16.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        else LazyColumn(Modifier.padding(padding),state=rememberLucentListState(),contentPadding=PaddingValues(start=16.dp,top=12.dp,end=16.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             items(model.history,key={it.text("id")}){row->
                 val status=row.text("status");val active=status in setOf("queued","transferring");val canOpen=row.text("localFilePath").isNotEmpty()||(row.text("direction")=="receive"&&status=="completed")
                 OriginalCard(Modifier.then(if(canOpen)Modifier.clickable{model.run{val path=row.text("localFilePath");if(path.isEmpty())model.message="这是旧记录，未保存本机文件位置，无法直接打开。" else when(model.api.call("openTransferHistoryFile",mapOf("path" to path))){"opened"->Unit;"missing"->model.message="文件已不存在或已被删除。";else->model.message="无法打开文件，请检查“默认应用”设置或文件访问权限。"}}}else Modifier)){

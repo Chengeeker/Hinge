@@ -78,6 +78,7 @@ class GuideTest {
                 StandbyGuide(HostStatus(Compatibility.MISSING), glass, {}, {})
             }
         }
+        compose.onNodeWithText("设置").performClick()
         val toggle = compose.onNodeWithText("在桌面显示图标")
         try {
             toggle.performScrollTo().assertIsOn().performClick()
@@ -109,6 +110,7 @@ class GuideTest {
                 StandbyGuide(HostStatus(Compatibility.READY, "3.1.6+234", 234), glass, { settings++ }, { launch++ })
             }
         }
+        compose.onNodeWithText("指南").performClick()
         compose.onNodeWithText("只需重启 Hinge 进程").assertIsDisplayed()
         compose.onNodeWithText("无需软重启", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("com.hinge.office", substring = true).performScrollTo().assertIsDisplayed()
@@ -117,6 +119,7 @@ class GuideTest {
         compose.onNodeWithText("刷新状态").assertDoesNotExist()
         compose.onNodeWithText("两个保活开关都可以关").assertDoesNotExist()
         compose.onNodeWithText("打开 Hinge").performScrollTo().performClick()
+        compose.onNodeWithText("设置").performClick()
         compose.onNodeWithText("如何恢复原状").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(1, settings)
@@ -134,8 +137,38 @@ class GuideTest {
         }
         compose.onNodeWithText("暂不支持 Hinge 3.5.1+240").assertIsDisplayed()
         compose.onNodeWithText("打开 Hinge").assertDoesNotExist()
+        compose.onNodeWithText("指南").performClick()
         compose.onNodeWithText("打开 Hinge 应用信息", substring = true).assertHasNoClickAction()
-        compose.onNodeWithText("诊断首行没有标记").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("打开 Hinge").assertDoesNotExist()
+    }
+
+    @Test fun pagesKeepHelpAndSettingsSeparateFromLiveStatus() {
+        val glass = GlassStore(RuntimeEnvironment.getApplication())
+        val active = StandbyStatus(true, true, true, false, false, true, 0, 0, 0, loaded = true)
+        val host = HostStatus(Compatibility.READY, "3.2.1+236", 236, snapshot = active)
+        compose.setContent {
+            LucentTheme(LucentStyle(glass = false, font = 1.5f)) {
+                StandbyGuide(host, glass, {}, {})
+            }
+        }
+        compose.onNodeWithText("模块已生效").assertIsDisplayed()
+        compose.onNodeWithText("查看启用步骤").assertDoesNotExist()
+        compose.onNodeWithText("启用步骤").assertDoesNotExist()
+        compose.onNodeWithText("在桌面显示图标").assertDoesNotExist()
+        compose.onNodeWithText("指南").performClick()
+        compose.onNodeWithText("刷新状态").assertDoesNotExist()
+        compose.onNodeWithText("模块开关不可用").assertDoesNotExist()
+        compose.onNodeWithText("临时 root 可以用吗？").performScrollTo().performClick()
+        compose.onNodeWithText("临时 root 下也能", substring = true).assertExists()
+        compose.onNodeWithText("为什么作用域只选 Hinge？").performScrollTo().performClick()
+        compose.onNodeWithText("只在 Hinge 主进程工作", substring = true).assertExists()
+        compose.onNodeWithText("设置").performClick()
+        compose.onNodeWithText("在桌面显示图标").assertIsDisplayed()
+        compose.onNodeWithText("常见问题").assertDoesNotExist()
+        compose.onNodeWithText("指南").performClick()
+        compose.onNodeWithText("只在 Hinge 主进程工作", substring = true).assertExists()
+        compose.onNodeWithText("状态").performClick()
+        compose.onNodeWithText("模块已生效").assertIsDisplayed()
     }
 
     @Test fun statusRequestCanOnlyReachLiveHostAndRequiresCompleteReply() {
@@ -196,9 +229,11 @@ class GuideTest {
         compose.onNodeWithText("低功耗待命中").assertExists()
         compose.onNodeWithText("常驻通知 关 · 透明悬浮窗 关", substring = true).assertExists()
         compose.onNodeWithText("最近记录").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("指南").performClick()
         compose.onNodeWithText("hinge_standby v2", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("两个保活开关都可以关").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Xposed 模块", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("状态").performClick()
         compose.runOnIdle { status.value = host.copy(snapshot = snapshot.copy(active = false, loaded = false)) }
         compose.onNodeWithText("模块未生效").performScrollTo().assertIsDisplayed()
         compose.runOnIdle { status.value = host.copy(reading = true) }
@@ -233,8 +268,12 @@ class GuideTest {
         compose.onNodeWithText("常驻通知和透明悬浮窗已关闭", substring = true).assertExists()
         compose.onNodeWithText("常驻通知 开 · 透明悬浮窗 开", substring = true).assertDoesNotExist()
         compose.onNodeWithText("两个保活开关都可以关").assertDoesNotExist()
+        compose.onNodeWithText("当前进程未加载模块", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("查看启用步骤").performScrollTo().performClick()
+        compose.onNodeWithText("模块开关不可用").assertDoesNotExist()
         compose.onNodeWithText("3　在 Hinge 开启「Xposed 模块」").performScrollTo().assertHasNoClickAction()
         compose.runOnIdle { status.value = host.copy(snapshot = loaded) }
+        compose.onNodeWithText("状态").performClick()
         compose.onNodeWithText("常驻通知 开 · 透明悬浮窗 开", substring = true).performScrollTo().assertIsDisplayed()
     }
 
@@ -248,6 +287,7 @@ class GuideTest {
                 StandbyGuide(HostStatus(Compatibility.MISSING), glass, {}, {})
             }
         }
+        compose.onNodeWithText("设置").performClick()
         fun entry() = compose.onNodeWithTag("glass-choice-entry")
         val toggle = compose.onNodeWithText("液态玻璃效果")
         toggle.performScrollTo().assertIsOn().performClick()
@@ -258,12 +298,14 @@ class GuideTest {
         compose.onNodeWithTag("glass-choice-row-custom").performScrollTo().performClick()
         compose.onNodeWithText("自定义液态玻璃效果").assertIsDisplayed()
         compose.onNodeWithTag("glass-value-模糊").performScrollTo().performClick()
+        compose.onNodeWithText("指南").assertDoesNotExist()
         val input = compose.onNodeWithTag("glass-input")
         input.performTextReplacement("2.25")
         compose.onNodeWithText("确定").assertIsNotEnabled()
         input.performTextReplacement("2.5")
         compose.onNodeWithText("确定").performClick()
         compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("助手设置").assertIsDisplayed()
         entry().assertTextContains("自定义")
         assertEquals(LucentGlass(blur = 2.5f), GlassStore(app).style().activeGlass)
     }

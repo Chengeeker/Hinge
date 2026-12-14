@@ -14,10 +14,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
@@ -121,6 +124,12 @@ class GuideActivity : ComponentActivity() {
     }
 }
 
+private enum class AssistantPage(val title: String, val destination: LucentDestination) {
+    STATUS("Hinge 待命助手", LucentDestination("状态", Icons.Outlined.Home, Icons.Rounded.Home)),
+    GUIDE("使用指南", LucentDestination("指南", Icons.Outlined.MenuBook, Icons.Rounded.MenuBook)),
+    SETTINGS("助手设置", LucentDestination("设置", Icons.Outlined.Settings, Icons.Rounded.Settings)),
+}
+
 @Composable
 internal fun StandbyGuide(
     host: HostStatus,
@@ -129,16 +138,31 @@ internal fun StandbyGuide(
     onLaunch: () -> Unit,
     onRefresh: () -> Unit = {},
 ) {
-    val scroll = rememberScrollState()
+    var page by rememberSaveable { mutableStateOf(AssistantPage.STATUS) }
     var editing by rememberSaveable { mutableStateOf(false) }
+    val statusScroll = rememberScrollState()
+    val guideScroll = rememberScrollState()
+    val guideState = rememberSaveableStateHolder()
+    val settingsScroll = rememberScrollState()
     if (editing && glass.masterEnabled && glass.customEnabled) {
         BackHandler { editing = false }
         CustomGlassPage(glass) { editing = false }
         return
     }
-    val compatible = host.state == Compatibility.READY
-    val colors = MaterialTheme.colorScheme
-    BackdropHost(overlay = { LucentHeader("Hinge 待命助手") }) {
+    BackHandler(enabled = page != AssistantPage.STATUS) { page = AssistantPage.STATUS }
+    val scroll = when (page) {
+        AssistantPage.STATUS -> statusScroll
+        AssistantPage.GUIDE -> guideScroll
+        AssistantPage.SETTINGS -> settingsScroll
+    }
+
+    val destinations = remember { AssistantPage.entries.map { it.destination } }
+    BackdropHost(overlay = {
+        LucentHeader(page.title)
+        LucentNavigation(destinations, page.ordinal, { index -> page = AssistantPage.entries[index] },
+            Modifier.align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)))
+    }) {
         val safe = WindowInsets.safeDrawing.asPaddingValues()
         val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
         Column(
@@ -148,104 +172,147 @@ internal fun StandbyGuide(
                 .verticalScroll(scroll)
                 .padding(horizontal = LucentTokens.pageInset)
                 .padding(top = safe.calculateTopPadding() + LucentTokens.headerHeight + 12.dp,
-                    bottom = safe.calculateBottomPadding() + 24.dp)
+                    bottom = safe.calculateBottomPadding() + 96.dp)
         ) {
-            if (host.hasStatusPanel) {
-                StandbyPanel(host, onRefresh)
-            } else LucentCard {
-                when (host.state) {
-                    Compatibility.READY -> LucentRow("Hinge ${host.version} · 版本兼容",
-                        "此版本只支持恢复蓝牙监听和释放空闲多播锁。请按第 3 步确认是否加载。", Icons.Outlined.Info)
-                    Compatibility.MISSING -> LucentRow("未找到 Hinge",
-                        "请先在同一用户空间安装原签名 Hinge。建议使用 3.5.0+239。", Icons.Outlined.Info)
-                    Compatibility.UNTRUSTED -> LucentRow("无法确认 Hinge 签名",
-                        "助手不会查询状态或打开该应用。请核对安装来源。", Icons.Outlined.Warning)
-                    Compatibility.UNSUPPORTED -> LucentRow("暂不支持 Hinge ${host.version}",
-                        "仅支持内部版本号 225 至 239。请保持模块关闭，等待适配。", Icons.Outlined.Info)
+            when (page) {
+                AssistantPage.STATUS -> StatusPage(host, onRefresh, onLaunch) { page = AssistantPage.GUIDE }
+                AssistantPage.GUIDE -> guideState.SaveableStateProvider("guide") {
+                    SetupGuide(host, onSettings, onLaunch)
                 }
+                AssistantPage.SETTINGS -> AssistantSettings(host, glass) { editing = true }
             }
-            Spacer(Modifier.height(if (host.snapshot != null) 4.dp else 20.dp))
-            Text("只需重启 Hinge 进程", Modifier.padding(horizontal = 16.dp).semantics { heading() },
-                style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            Text("在 LSPosed 启用、更新或停用模块后，通常无需软重启或重启手机。重启手机可能使临时 root 失效。",
-                Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 20.dp),
-                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-
-            LucentSection("启用步骤") {
-                LucentRow("1　只勾选 Hinge",
-                    "在 LSPosed 中启用「Hinge 待命助手」，作用域只选 com.hinge.office。不要勾选系统框架、系统界面或蓝牙。")
-                LucentRow("2　打开 Hinge 应用信息",
-                    "等传输结束后，点「强行停止」，再打开 Hinge。只划掉最近任务可能仍留有后台服务。",
-                    onClick = if (compatible) onSettings else null)
-                if (host.hasModuleSwitch) {
-                    LucentRow("3　在 Hinge 开启「Xposed 模块」",
-                        "进入「保活设置」，等模块加载成功后打开「Xposed 模块」。如果开关不可用，请先检查 LSPosed 作用域并重启 Hinge 进程。")
-                } else {
-                    LucentRow("3　确认模块已加载",
-                        if (host.hasStatusPanel)
-                            "回到这里查看「模块已生效」。也可在 Hinge 的「保活设置」复制连接诊断，查看首行是否有 hinge_standby v2。请勿公开完整诊断。"
-                        else if (compatible)
-                            "在 Hinge 的「保活设置」点「复制连接诊断」，粘贴到本机便签。首行出现 hinge_standby v1 就表示已加载。请勿公开完整诊断。"
-                        else "安装兼容的原签名 Hinge 后，重新打开助手查看启用状态。")
-                }
-                if (compatible) {
-                    LucentAction("打开 Hinge", onLaunch, Modifier.padding(horizontal = 16.dp)
-                        .padding(top = 4.dp, bottom = 12.dp).fillMaxWidth().heightIn(min = LucentTokens.controlTarget))
-                }
-            }
-            LucentSection("低功耗唤醒") {
-                LucentRow("绑定 Windows 电脑",
-                    "在电脑端 Hinge 开启「60 秒 BLE 配对广播」。手机进入「保活设置 → Windows 自动唤醒」，绑定电脑并允许附近设备。已绑定可跳过。",
-                    Icons.Outlined.Bluetooth)
-                if (host.hasModuleSwitch) {
-                    LucentRow("常驻通知和透明悬浮窗",
-                        "开启「Xposed 模块」后，Hinge 会关闭并锁定这两项。关闭模块开关或模块未加载时，原偏好恢复，两项都能手动调整。无需额外添加电池白名单，工作时系统仍可能显示前台服务通知。",
-                        Icons.Outlined.BatterySaver)
-                } else if (host.hasStatusPanel) {
-                    LucentRow("两个保活开关都可以关",
-                        "模块生效后，可在 Hinge 的「保活设置」关闭「常驻通知」和「透明悬浮窗（实验性）」。助手不会改动你的设置，无需额外添加电池白名单。工作时系统仍可能显示前台服务通知。",
-                        Icons.Outlined.BatterySaver)
-                } else if (compatible) {
-                    LucentRow("旧版的待命范围",
-                        "重新打开蓝牙时尝试恢复监听，空闲时释放多播锁。重连间隔沿用 Hinge 原设置。升级到 3.5.0+239 后可在此查看状态。",
-                        Icons.Outlined.BatterySaver)
-                }
-                LucentRow("没有收到文件",
-                    "ColorOS 锁屏唤醒尚未实测，系统冻结进程时可能收不到请求。可在快捷设置中添加「打开 Hinge」磁贴，解锁后点按恢复前台。文件仍通过 Hinge 传输。",
-                    Icons.Outlined.FileDownload)
-            }
-            LucentSection("排查与停用") {
-                LucentRow(if (host.hasModuleSwitch) "模块开关不可用" else "诊断首行没有标记",
-                    "确认框架支持现代 libxposed API 101 或 102。只有临时 root 无法加载模块。检查作用域后重启 Hinge 进程。框架自身若提示未生效，请先核对框架说明。")
-                LucentRow("如何恢复原状",
-                    if (host.hasModuleSwitch)
-                        "在 Hinge 的「保活设置」关闭「Xposed 模块」即可恢复原偏好。要完全停用，等传输结束，在 LSPosed 停用助手，再强行停止并重新打开 Hinge。无需清除数据。"
-                    else "等传输结束，在管理器停用模块，再强行停止并重新打开 Hinge。确认诊断标记消失后可卸载助手，不用清除 Hinge 数据。")
-            }
-            LucentSection("助手外观") {
-                LauncherIconToggle()
-                LucentToggle("液态玻璃效果", glass.masterEnabled, glass::changeMaster,
-                    subtitle = "仅影响待命助手的界面", icon = Icons.Outlined.WaterDrop)
-                if (glass.masterEnabled) {
-                    NavigationGlassChoice(
-                        translucent = glass.translucent,
-                        customSelected = glass.customEnabled,
-                        onCustomize = { close ->
-                            glass.saveCustomGlass(glass.glassSettings())
-                            close()
-                            editing = true
-                        },
-                        presets = glass.glassPresets().associate { it.name to it.summary },
-                        selectedPreset = glass.activeGlassPreset()?.name,
-                        onSelectPreset = glass::applyGlassPreset,
-                        onSelect = glass::selectBuiltIn,
-                    )
-                }
-            }
-            Text("待命助手 ${BuildConfig.VERSION_NAME}  ·  Lucent UI", Modifier.align(Alignment.CenterHorizontally),
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
     }
+}
+
+@Composable
+private fun StatusPage(host: HostStatus, onRefresh: () -> Unit, onLaunch: () -> Unit, onGuide: () -> Unit) {
+    if (host.hasStatusPanel) {
+        StandbyPanel(host, onRefresh)
+    } else LucentCard {
+        when (host.state) {
+            Compatibility.READY -> LucentRow("Hinge ${host.version} · 版本兼容",
+                "此版本只支持恢复蓝牙监听和释放空闲多播锁。请按指南第 3 步确认是否加载。", Icons.Outlined.Info)
+            Compatibility.MISSING -> LucentRow("未找到 Hinge",
+                "请先在同一用户空间安装原签名 Hinge。建议使用 3.5.0+239。", Icons.Outlined.Info)
+            Compatibility.UNTRUSTED -> LucentRow("无法确认 Hinge 签名",
+                "助手不会查询状态或打开该应用。请核对安装来源。", Icons.Outlined.Warning)
+            Compatibility.UNSUPPORTED -> LucentRow("暂不支持 Hinge ${host.version}",
+                "仅支持内部版本号 225 至 239。请保持模块关闭，等待适配。", Icons.Outlined.Info)
+        }
+    }
+    if (host.snapshot == null) Spacer(Modifier.height(16.dp))
+    LucentCard {
+        if (host.state == Compatibility.READY) {
+            LucentRow("打开 Hinge", icon = Icons.Outlined.OpenInNew, onClick = onLaunch)
+        }
+        if (host.snapshot?.let { it.active && it.bound && it.scan } != true) {
+            LucentRow("查看启用步骤", "设置作用域、确认加载状态和绑定电脑", Icons.Outlined.MenuBook, onClick = onGuide)
+        }
+    }
+}
+
+@Composable
+private fun SetupGuide(host: HostStatus, onSettings: () -> Unit, onLaunch: () -> Unit) {
+    val compatible = host.state == Compatibility.READY
+    val colors = MaterialTheme.colorScheme
+    Text("只需重启 Hinge 进程", Modifier.padding(horizontal = 16.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+    Text("首次启用或更改作用域后，通常无需软重启或重启手机。已显示「模块已生效」时可跳过启用步骤。",
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 20.dp),
+        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+    LucentSection("启用步骤") {
+        LucentRow("1　只勾选 Hinge",
+            "在 LSPosed 中启用「Hinge 待命助手」，作用域只选 Hinge（com.hinge.office）。")
+        LucentRow("2　打开 Hinge 应用信息",
+            "等传输结束后，点「强行停止」，再打开 Hinge。只划掉最近任务可能仍留有后台服务。",
+            onClick = if (compatible) onSettings else null)
+        if (host.hasModuleSwitch) {
+            LucentRow("3　在 Hinge 开启「Xposed 模块」",
+                "进入「保活设置」，等模块加载后打开开关。回到助手，在「状态」页确认模块已生效。")
+        } else {
+            LucentRow("3　确认模块已加载",
+                if (host.hasStatusPanel)
+                    "在「状态」页查看是否已生效，或在 Hinge 的「保活设置」复制连接诊断，查看首行是否有 hinge_standby v2。请勿公开完整诊断。"
+                else if (compatible)
+                    "在 Hinge 的「保活设置」复制连接诊断。首行出现 hinge_standby v1 表示已加载。请勿公开完整诊断。"
+                else "安装兼容的原签名 Hinge 后，重新打开助手查看启用状态。")
+        }
+        if (compatible) {
+            LucentAction("打开 Hinge", onLaunch, Modifier.padding(horizontal = 16.dp)
+                .padding(top = 4.dp, bottom = 12.dp).fillMaxWidth().heightIn(min = LucentTokens.controlTarget))
+        }
+    }
+    LucentSection("低功耗唤醒") {
+        LucentRow("绑定 Windows 电脑",
+            "在电脑端 Hinge 开启「60 秒 BLE 配对广播」。手机进入「保活设置 → Windows 自动唤醒」，绑定电脑并允许附近设备。已绑定可跳过。",
+            Icons.Outlined.Bluetooth)
+        if (host.hasModuleSwitch) {
+            LucentRow("常驻通知和透明悬浮窗",
+                "开启「Xposed 模块」后，Hinge 会关闭并锁定这两项。关闭开关或模块未加载时恢复原偏好。传输时系统仍可能显示前台服务通知。",
+                Icons.Outlined.BatterySaver)
+        } else if (host.hasStatusPanel) {
+            LucentRow("两个保活开关都可以关",
+                "模块生效后，可在 Hinge 的「保活设置」关闭常驻通知和透明悬浮窗。助手不会改动你的设置。",
+                Icons.Outlined.BatterySaver)
+        } else if (compatible) {
+            LucentRow("旧版的待命范围",
+                "重新打开蓝牙时尝试恢复监听，空闲时释放多播锁。重连间隔沿用 Hinge 原设置。升级到 3.5.0+239 后可在助手查看状态。",
+                Icons.Outlined.BatterySaver)
+        }
+    }
+    LucentSection("常见问题") {
+        GuideQuestion("临时 root 可以用吗？",
+            "可以。临时 root 下也能用已运行的 LSPosed 加载模块。框架需支持 libxposed API 101 或 102。重启手机后，临时 root 和框架可能需要重新启用。")
+        GuideQuestion("为什么作用域只选 Hinge？",
+            "模块只在 Hinge 主进程工作。Android 负责投递蓝牙事件，Hinge 收到后尝试重连电脑并验证身份。勾选系统框架不会赋予 Hinge 系统应用的后台权限。")
+        GuideQuestion("锁屏后没收到文件怎么办？",
+            "确认电脑已绑定、蓝牙监听已登记，且两端局域网互通。系统冻结、强行停止或蓝牙事件未送达都可能中断唤醒。解锁后打开 Hinge，或点快捷设置中的「打开 Hinge」磁贴，再查看电脑发送队列。")
+    }
+}
+
+@Composable
+private fun GuideQuestion(question: String, answer: String) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    LucentRow(question, if (expanded) answer else null, onClick = { expanded = !expanded },
+        trailing = {
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                if (expanded) "收起" else "展开")
+        })
+}
+
+@Composable
+private fun ColumnScope.AssistantSettings(host: HostStatus, glass: GlassStore, onEdit: () -> Unit) {
+    LucentSection("助手外观") {
+        LauncherIconToggle()
+        LucentToggle("液态玻璃效果", glass.masterEnabled, glass::changeMaster,
+            subtitle = "仅影响待命助手的界面", icon = Icons.Outlined.WaterDrop)
+        if (glass.masterEnabled) {
+            NavigationGlassChoice(
+                translucent = glass.translucent,
+                customSelected = glass.customEnabled,
+                onCustomize = { close ->
+                    glass.saveCustomGlass(glass.glassSettings())
+                    close()
+                    onEdit()
+                },
+                presets = glass.glassPresets().associate { it.name to it.summary },
+                selectedPreset = glass.activeGlassPreset()?.name,
+                onSelectPreset = glass::applyGlassPreset,
+                onSelect = glass::selectBuiltIn,
+            )
+        }
+    }
+    LucentSection("停用助手") {
+        if (host.hasModuleSwitch) {
+            LucentRow("恢复保活偏好",
+                "在 Hinge 的「保活设置」关闭「Xposed 模块」，即可恢复常驻通知和透明悬浮窗的原有设置。")
+        }
+        LucentRow("如何恢复原状",
+            "等传输结束，在 LSPosed 停用助手，再强行停止并重新打开 Hinge。无需清除数据或解除电脑绑定。")
+    }
+    Text("待命助手 ${BuildConfig.VERSION_NAME}  ·  Lucent UI", Modifier.align(Alignment.CenterHorizontally),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -259,10 +326,11 @@ private fun StandbyPanel(host: HostStatus, onRefresh: () -> Unit) {
         else -> "模块未生效"
     }
     val guidance = when {
-        !host.hasModuleSwitch || host.reading || state == null -> ""
+        host.reading || state == null -> ""
+        !state.loaded -> "当前进程未加载模块。请检查 LSPosed 是否运行，确认已勾选 Hinge，再重启 Hinge 进程。"
+        !host.hasModuleSwitch -> ""
         state.active -> "「Xposed 模块」已开启，常驻通知和透明悬浮窗已关闭。"
-        state.loaded -> "请在 Hinge 的「保活设置」开启「Xposed 模块」。"
-        else -> "当前进程未加载模块。请检查 LSPosed 作用域并重启 Hinge 进程。"
+        else -> "请在 Hinge 的「保活设置」开启「Xposed 模块」。"
     }
     LucentCard {
         Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {

@@ -38,3 +38,27 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
+      - name: Prepare a small client update for verified existing installations
+        shell: pwsh
+        run: |
+          $bundle = (Resolve-Path 'tmp/Hinge-win-bundle').Path
+          $client = New-Item -ItemType Directory -Path 'publish/client'
+          foreach ($name in @('Hinge.exe','Hinge.dll','Hinge.pdb','Hinge.pri','Hinge.Core.dll',
+            'Hinge.Core.pdb','Hinge.Platform.dll','Hinge.Platform.pdb','Hinge.Platform.pri',
+            'Hinge.deps.json','Hinge.runtimeconfig.json','Hinge.DesktopVideo.exe')) {
+            Copy-Item -LiteralPath (Join-Path $bundle $name) -Destination $client.FullName
+          }
+          $files = Get-ChildItem -LiteralPath $bundle -File -Recurse | ForEach-Object {
+            [ordered]@{
+              name = [IO.Path]::GetRelativePath($bundle, $_.FullName).Replace('\','/')
+              sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+            }
+          }
+          @{ commit = $env:GITHUB_SHA; files = @($files) } | ConvertTo-Json -Depth 4 |
+            Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $client.FullName 'manifest.json')
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hinge-windows-client-x64
+          path: publish/client/
+          if-no-files-found: error
+          retention-days: 14

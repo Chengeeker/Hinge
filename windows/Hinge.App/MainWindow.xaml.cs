@@ -90,6 +90,7 @@ public sealed partial class MainWindow : Window
     private readonly BluetoothWakeAdvertiser _wakeAdvertiser;
     private (string DeviceId, CancellationTokenSource Cancellation)? _bleRecovery;
     private long? _lastBleRecoveryAt;
+    private bool _fileWakeActive;
     private readonly WorkspaceRemoteClient _workspaceRemoteClient;
     private readonly PreviewCache _previewCache;
     private readonly CloudRelayClient _cloudRelayClient;
@@ -5850,6 +5851,8 @@ public sealed partial class MainWindow : Window
         if (_observedConnections.Add(connection))
         {
             connection.StateChanged += OnConnectionStateChanged;
+            connection.Resumed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+                ProcessPendingForConnection(connection));
             connection.PeerIdentified += OnPeerIdentified;
         }
         if (_activeConnection?.IsSessionReady != true) _activeConnection = connection;
@@ -5959,7 +5962,7 @@ public sealed partial class MainWindow : Window
                 RefreshCurrentWorkspacePage(connection);
             else if (ContentFrame.Content is NotificationHistoryPage notificationHistory)
                 _ = notificationHistory.LoadAsync(SelectedWorkspaceConnection());
-            _ = ProcessPendingShellSendsAsync();
+            ProcessPendingForConnection(connection);
         });
 
         // 握手名称可能来自 Android 上一次启动时保存的身份文件。连接真正建立后，
@@ -6164,7 +6167,7 @@ public sealed partial class MainWindow : Window
     private async Task TryAdvertiseBleReconnectAsync(SessionConnection connection)
     {
         var peer = connection.EstablishedPeer;
-        if (_allowClose || AdbProcessGate.Shared.SessionEnding || _bleRecovery != null ||
+        if (_allowClose || AdbProcessGate.Shared.SessionEnding || _fileWakeActive || _bleRecovery != null ||
             peer == null || !string.Equals(peer.Platform, "android", StringComparison.OrdinalIgnoreCase) ||
             !_trustStore.IsTrusted(peer.DeviceId) || IsHistoricalReconnectSuppressed(peer.DeviceId) ||
             _sessionManager.ConnectionForDevice(peer.DeviceId) != null)
@@ -6175,7 +6178,6 @@ public sealed partial class MainWindow : Window
         var now = Environment.TickCount64;
         // One host beacon can reach multiple associated phones.
         if (_lastBleRecoveryAt is { } last && now - last < 60_000) return;
-        _lastBleRecoveryAt = now;
         using var cancellation = new CancellationTokenSource();
         _bleRecovery = (peer.DeviceId, cancellation);
         try
@@ -6183,7 +6185,7 @@ public sealed partial class MainWindow : Window
             // Cover the low-power scan interval while the phone screen is off.
             await _wakeAdvertiser.PublishAsync(_localIdentity.DeviceId,
                 WakeAdvertisementKind.Reconnect, TimeSpan.FromSeconds(15), cancellation.Token,
-                skipIfBusy: true);
+                onStarted: () => _lastBleRecoveryAt = Environment.TickCount64, skipIfBusy: true);
         }
         catch (OperationCanceledException)
         {
@@ -6279,8 +6281,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateHomeSendFileAvailability()
     {
-        Home.SendFile.IsEnabled = _sessionManager.ActiveConnections.Any(connection =>
-            connection.IsSessionReady && connection.State == SessionState.Connected);
+        Home.SendFile.IsEnabled = GetPhoneTargets().Any(phone => _trustStore.IsTrusted(phone.DeviceId));
     }
 
     internal static FrameworkElement BuildOfficialBrandLogo(string manufacturer, string model, double width = 40, double height = 30)
@@ -8046,43 +8047,20 @@ public sealed partial class MainWindow : Window
 
     private async Task PickAndSendFileAsync()
     {
-        if (!_sessionManager.ActiveConnections.Any(c => c.State == SessionState.Connected &&
-                !string.IsNullOrWhiteSpace(c.RemoteDeviceId)))
-        {
-            await ShowDialogAsync("无法发送文件", "请先连接至少一台手机。", false);
-            return;
-        }
-
         var picker = new FileOpenPicker();
         picker.FileTypeFilter.Add("*");
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         var file = await picker.PickSingleFileAsync();
         if (file == null) return;
-        var targets = await SelectTargetSessionsAsync("发送文件");
+        var choices = GetPhoneTargets()
+            .Where(phone => _trustStore.IsTrusted(phone.DeviceId))
+            .Select(phone => phone with { IsConnected = FileConnection(phone.DeviceId) != null })
+            .ToArray();
+        var targets = await SelectRecipientsAsync("发送文件", choices);
         if (targets.Count == 0) return;
-
-        try
-        {
-            var successes = 0;
-            foreach (var target in targets)
-            {
-                if (target.State != SessionState.Connected) continue;
-                var result = await SendFilesToConnectionAsync(
-                    target,
-                    new[] { file.Path },
-                    string.Empty,
-                    CancellationToken.None,
-                    showFailureDialog: true);
-                if (result is { Completed: > 0 }) successes++;
-            }
-            StatusText.Text = $"文件 {file.Name} 已发送至 {successes}/{targets.Count} 台手机";
-            if (successes == 0)
-                await ShowDialogAsync("发送失败", "目标手机已断开或传输失败，请重试。", false);
-        }
-        catch (Exception exception)
-        {
-            await ShowDialogAsync("文件发送失败", exception.Message, false);
-        }
+        // Persist every selected recipient before waiting for any offline phone.
+        await Task.WhenAll(targets.Select(target => QueueFilesAsync(
+            target.DeviceId, new[] { file.Path }, string.Empty, allowCloud: false)));
     }
 
     private async void ComputerFilesDropped(
@@ -8121,25 +8099,20 @@ public sealed partial class MainWindow : Window
         CancellationToken cancellationToken)
     {
         var connection = args.DeviceId != null ? _sessionManager.ConnectionForDevice(args.DeviceId) : GetConnectedConnection();
-        var cloudDeviceId = args.DeviceId ?? connection?.RemoteDeviceId ?? GetPreferredTrustedDeviceId();
-        if (connection == null && cloudDeviceId == null)
+        var cloudDeviceId = args.DeviceId ??
+            (ContentFrame.Content is FileManagementPage { IsPhoneSelected: true } selected
+                ? selected.SelectedPhoneDeviceId
+                : connection?.RemoteDeviceId ?? _deviceWorkspace.SelectedDeviceId ?? GetPreferredTrustedDeviceId());
+        if (string.IsNullOrWhiteSpace(cloudDeviceId))
         {
-            await ShowDialogAsync("无法发送文件", "请先连接或信任一台 Android 设备，并在设置中配置 Cloud Relay。", false);
+            await ShowDialogAsync("无法发送文件", "请先选择已信任的 Android 手机。", false);
             return;
         }
 
-        var destination = args.DestinationPath.Trim('/');
-        var result = connection != null
-            ? await SendFilesToConnectionAsync(
-                connection,
-                args.FilePaths,
-                destination,
-                cancellationToken,
-                showFailureDialog: true)
-            : await SendFilesViaCloudAsync(
-                cloudDeviceId!,
-                args.FilePaths,
-                cancellationToken);
+        var result = await QueueFilesAsync(cloudDeviceId, args.FilePaths, args.DestinationPath,
+            allowCloud: connection == null && _cloudRelaySettings.IsConfigured,
+            cancellationToken: cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (result != null && result.Completed > 0)
         {
@@ -8155,300 +8128,183 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task SendShellFilesAsync(ShellSendRequest request)
+    private Task SendShellFilesAsync(ShellSendRequest request) =>
+        QueueFilesAsync(request.DeviceId, request.FilePaths, "Download/Hinge",
+            allowCloud: _cloudRelaySettings.IsConfigured);
+
+    private bool FileRouteAllowed(string deviceId) =>
+        !_allowClose && !AdbProcessGate.Shared.SessionEnding &&
+        !IsHistoricalReconnectSuppressed(deviceId) && _trustStore.IsTrusted(deviceId);
+
+    private SessionConnection? FileConnection(string deviceId)
     {
-        await _shellSendGate.WaitAsync();
-        PendingFileSend? pending = null;
-        CancellationTokenSource? cancellation = null;
+        var current = _sessionManager.ConnectionForDevice(deviceId);
+        return FileRouteAllowed(deviceId) &&
+            current is { State: SessionState.Connected, IsPairingAuthenticated: true, EstablishedPeer: { } peer } &&
+            string.Equals(peer.DeviceId, deviceId, StringComparison.Ordinal) &&
+            string.Equals(peer.Platform, "android", StringComparison.OrdinalIgnoreCase)
+            ? current : null;
+    }
+
+    private async Task<TransferBatchResult?> QueueFilesAsync(
+        string deviceId, IReadOnlyList<string> paths, string destination, bool allowCloud,
+        CancellationToken cancellationToken = default)
+    {
         try
         {
-            try
+            if (!_trustStore.IsTrusted(deviceId))
             {
-                // Record the click before inspecting the socket. The session
-                // may disappear between these two operations.
-                pending = _pendingFileSendStore.Enqueue(request.DeviceId, request.FilePaths);
+                _trayManager.ShowNotification("Hinge", "目标设备未受信任，请先连接手机。");
+                return null;
             }
-            catch (ArgumentException exception)
-            {
-                _trayManager.ShowNotification("Hinge", exception.Message);
-                return;
-            }
+            var pending = _pendingFileSendStore.Enqueue(deviceId, paths, destination);
             EnsurePendingTransferHistory(pending);
-            cancellation = new CancellationTokenSource();
-            _pendingSendCancellations[pending.Id] = cancellation;
-
-            var connection = _sessionManager.ConnectionForDevice(request.DeviceId);
-            if (connection?.State == SessionState.Suspended)
-            {
-                connection = null;
-            }
-            if (connection == null)
-            {
-                connection = await TryWakeDeviceAsync(request.DeviceId, cancellation.Token);
-            }
-
-#if HINGE_TRANSFER_DIAGNOSTICS
-            var selectedRoute = connection != null
-                ? "lan"
-                : _cloudRelaySettings.IsConfigured ? "cloud" : "queued";
-            App.LogLifecycle(
-                $"shell_send_route pendingId={pending.Id} route={selectedRoute} " +
-                $"connectionState={connection?.State.ToString() ?? "none"}");
-#endif
-
-            var result = connection != null
-                ? await SendFilesToConnectionAsync(
-                    connection,
-                    pending.FilePaths,
-                    "Download/Hinge",
-                    cancellation.Token,
-                    showFailureDialog: false,
-                    pendingId: pending.Id)
-                : await SendFilesViaCloudAsync(
-                    request.DeviceId,
-                    pending.FilePaths,
-                    cancellation.Token,
-                    pending.Id);
-            if (result == null)
-            {
-                MarkPendingTransferHistoryWaiting(
-                    pending.Id,
-                    pending.FilePaths,
-                    "目标设备未连接，Cloud Relay 尚未配置或设备尚未注册。");
-                _trayManager.ShowNotification(
-                    "Hinge",
-                    "目标设备未恢复连接，文件已保留在待发送队列；可配置 Cloud Relay 进行离线中转。" );
-                return;
-            }
-
-            var completed = result.CompletedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var remaining = pending.FilePaths
-                .Where(path => !completed.Contains(path))
-                .ToArray();
-            if (result.Failures.Count == 0 || remaining.Length == 0)
-            {
-                _pendingFileSendStore.Remove(pending.Id);
-            }
-            else
-            {
-                // Keep only files that were not acknowledged by the phone.
-                // A transient disconnect is retried after the next handshake.
-                _pendingFileSendStore.ReplacePaths(pending.Id, remaining);
-                MarkPendingTransferHistoryWaiting(pending.Id, remaining);
-            }
-
-            var message = result.Failures.Count == 0
-                ? $"已发送 {result.Completed} 个文件到 {result.DestinationLabel}。"
-                : $"已发送 {result.Completed} 个文件，失败 {result.Failures.Count} 个；未完成文件已加入重试队列。";
-            _trayManager.ShowNotification("Hinge", message);
-        }
-        catch (OperationCanceledException)
-        {
-            if (cancellation?.IsCancellationRequested == true)
-            {
-                if (pending != null)
-                {
-                    _pendingFileSendStore.Remove(pending.Id);
-                    MarkPendingTransferHistoryCancelled(pending.Id);
-                }
-                return;
-            }
-
-            if (pending != null)
-            {
-                MarkPendingTransferHistoryWaiting(pending.Id, pending.FilePaths);
-            }
-            _trayManager.ShowNotification("Hinge", "发送已超时，任务仍保留在待发送队列。");
+            return await DispatchPendingAsync(pending, wake: true, allowCloud, cancellationToken);
         }
         catch (Exception exception)
         {
-            if (pending != null)
+            _trayManager.ShowNotification("Hinge", $"无法发送文件：{exception.Message}");
+            return null;
+        }
+    }
+
+    private void ProcessPendingForConnection(SessionConnection connection)
+    {
+        if (_allowClose || connection.EstablishedPeer is not { } peer ||
+            !ReferenceEquals(FileConnection(peer.DeviceId), connection)) return;
+        // Only drain this phone's queue. A different device reconnecting must never
+        // authorize uploading pending LAN files to the relay.
+        foreach (var pending in _pendingFileSendStore.GetAll().Where(p => p.DeviceId == peer.DeviceId))
+            _ = DispatchPendingAsync(pending, wake: false, allowCloud: false);
+    }
+
+    private async Task<TransferBatchResult?> DispatchPendingAsync(
+        PendingFileSend pending, bool wake, bool allowCloud, CancellationToken cancellationToken = default)
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // Reserve each item before awaiting the gate. A resume callback during the
+        // active wait observes this owner instead of starting a second delivery.
+        if (!_pendingSendCancellations.TryAdd(pending.Id, cancellation)) return null;
+        bool entered = false;
+        var token = cancellation.Token;
+        try
+        {
+            await _shellSendGate.WaitAsync(token);
+            entered = true;
+            token.ThrowIfCancellationRequested();
+            if (_allowClose || !_pendingFileSendStore.GetAll().Any(item => item.Id == pending.Id))
+                return null;
+            if (!wake) EnsurePendingTransferHistory(pending);
+            if (!FileRouteAllowed(pending.DeviceId))
             {
-                MarkPendingTransferHistoryWaiting(pending.Id, pending.FilePaths, exception.Message);
+                MarkPendingTransferHistoryWaiting(pending.Id, pending.FilePaths, "等待手动连接目标手机");
+                return null;
             }
-            _trayManager.ShowNotification("Hinge", $"文件发送失败：{exception.Message}");
+            var outstanding = pending.OutstandingPaths(_transferHistoryStore.GetAll());
+            if (outstanding.Length == 0)
+            {
+                _pendingFileSendStore.Remove(pending.Id);
+                return null;
+            }
+            var paths = outstanding.Where(File.Exists).ToArray();
+            if (paths.Length != outstanding.Length)
+            {
+                var missing = outstanding.Except(paths, StringComparer.OrdinalIgnoreCase)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var record in _transferHistoryStore.GetAll().Where(record =>
+                    record.PendingId == pending.Id && missing.Contains(record.FilePath)))
+                {
+                    _transferHistoryStore.Upsert(record with {
+                        State = TransferState.Failed, Error = "本地文件已不存在", UpdatedAtUtc = DateTimeOffset.UtcNow
+                    });
+                }
+                RefreshTransferHistory();
+                _pendingFileSendStore.ReplacePaths(pending.Id, paths);
+                _trayManager.ShowNotification("Hinge", $"已跳过 {missing.Count} 个不存在的本地文件。");
+                if (paths.Length == 0) return null;
+            }
+            if (wake && FileConnection(pending.DeviceId) == null)
+                await TryWakeDeviceAsync(pending.DeviceId, token);
+            token.ThrowIfCancellationRequested();
+            var connection = FileConnection(pending.DeviceId);
+            // The home picker is LAN-only. Only a user action that already supported
+            // offline relay may use that fallback on its initial attempt.
+            var result = connection != null
+                ? await SendFilesToConnectionAsync(connection, paths, pending.DestinationPath,
+                    token, showFailureDialog: false, pendingId: pending.Id)
+                : allowCloud && FileRouteAllowed(pending.DeviceId)
+                    ? await SendFilesViaCloudAsync(pending.DeviceId, paths, token, pending.Id)
+                    : null;
+            token.ThrowIfCancellationRequested();
+            if (result == null)
+            {
+                MarkPendingTransferHistoryWaiting(pending.Id, paths);
+                if (wake) _trayManager.ShowNotification("Hinge", "文件已排队，目标手机恢复连接后将自动发送。");
+                return null;
+            }
+            var remaining = paths.Except(result.CompletedPaths, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (!_pendingFileSendStore.ReplacePaths(pending.Id, remaining))
+                _trayManager.ShowNotification("Hinge", "无法更新本地待发送队列，请检查存储状态。");
+            if (remaining.Length > 0)
+                MarkPendingTransferHistoryWaiting(pending.Id, remaining, result.Failures.FirstOrDefault());
+            var message = connection == null
+                ? $"已上传 {result.Completed} 个文件到中继，等待手机接收。"
+                : $"已发送 {result.Completed} 个文件到 {result.DestinationLabel}。";
+            if (remaining.Length > 0) message += $"另有 {remaining.Length} 个文件等待重试。";
+            _trayManager.ShowNotification("Hinge", message);
+            return result;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            _pendingFileSendStore.Remove(pending.Id);
+            MarkPendingTransferHistoryCancelled(pending.Id);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            MarkPendingTransferHistoryWaiting(pending.Id, pending.FilePaths, exception.Message);
+            _trayManager.ShowNotification("Hinge", $"排队文件暂时未发送：{exception.Message}");
+            return null;
         }
         finally
         {
-            if (pending != null &&
-                _pendingSendCancellations.TryRemove(pending.Id, out var registeredCancellation))
-            {
-                registeredCancellation.Dispose();
-            }
-            _shellSendGate.Release();
+            _pendingSendCancellations.TryRemove(pending.Id, out _);
+            if (entered) _shellSendGate.Release();
         }
     }
 
     private async Task<SessionConnection?> TryWakeDeviceAsync(
-        string deviceId,
-        CancellationToken cancellationToken = default)
+        string deviceId, CancellationToken cancellationToken = default)
     {
+        if (!FileRouteAllowed(deviceId)) return null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        _fileWakeActive = true;
+        _bleRecovery?.Cancellation.Cancel();
+        // PublishAsync starts its duration only after the publisher reaches Started.
         var advertisement = _wakeAdvertiser.PublishAsync(
-            _localIdentity.DeviceId,
-            WakeAdvertisementKind.FileTransfer,
-            TimeSpan.FromSeconds(5),
-            timeout.Token);
-
+            _localIdentity.DeviceId, WakeAdvertisementKind.FileTransfer,
+            TimeSpan.FromSeconds(15), timeout.Token,
+            () => App.LogLifecycle("ble-file-wake-advertisement started"));
         try
         {
-            while (!timeout.IsCancellationRequested)
+            while (!timeout.IsCancellationRequested && FileRouteAllowed(deviceId))
             {
-                var connection = _sessionManager.ConnectionForDevice(deviceId);
-                if (connection is { State: not SessionState.Suspended }) return connection;
+                if (FileConnection(deviceId) is { } connection) return connection;
                 await Task.Delay(250, timeout.Token);
             }
         }
-        catch (OperationCanceledException)
-        {
-            // The queue remains durable when Bluetooth is unavailable or the
-            // companion/Android service cannot wake within this short window.
-        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
         finally
         {
             timeout.Cancel();
-            try
-            {
-                await advertisement;
-            }
-            catch
-            {
-                // Publishing is best effort; the notification fallback is
-                // deliberately independent of its result.
-            }
+            try { await advertisement; }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            finally { _fileWakeActive = false; }
         }
-
-        var recovered = _sessionManager.ConnectionForDevice(deviceId);
-        return recovered is { State: not SessionState.Suspended } ? recovered : null;
-    }
-
-    private async Task ProcessPendingShellSendsAsync()
-    {
-        var gateAcquired = false;
-        try
-        {
-            await _shellSendGate.WaitAsync();
-            gateAcquired = true;
-            foreach (var pending in _pendingFileSendStore.GetAll())
-            {
-                if (!_pendingFileSendStore.GetAll().Any(item =>
-                    string.Equals(item.Id, pending.Id, StringComparison.OrdinalIgnoreCase)))
-                {
-                    continue;
-                }
-                EnsurePendingTransferHistory(pending);
-                var connection = _sessionManager.ConnectionForDevice(pending.DeviceId);
-                if (connection?.State == SessionState.Suspended)
-                {
-                    connection = null;
-                }
-                if (connection == null && !_cloudRelaySettings.IsConfigured) continue;
-
-#if HINGE_TRANSFER_DIAGNOSTICS
-                App.LogLifecycle(
-                    $"pending_shell_send_route pendingId={pending.Id} " +
-                    $"route={(connection != null ? "lan" : "cloud")} " +
-                    $"connectionState={connection?.State.ToString() ?? "none"}");
-#endif
-
-                var existingPaths = pending.FilePaths
-                    .Where(File.Exists)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-                if (existingPaths.Length == 0)
-                {
-                    _pendingFileSendStore.Remove(pending.Id);
-                    _trayManager.ShowNotification("Hinge", "待发送任务中的本地文件已不存在，任务已移除。");
-                    continue;
-                }
-
-                try
-                {
-                    using var cancellation = new CancellationTokenSource();
-                    _pendingSendCancellations[pending.Id] = cancellation;
-                    var result = connection != null
-                        ? await SendFilesToConnectionAsync(
-                            connection,
-                            existingPaths,
-                            "Download/Hinge",
-                            cancellation.Token,
-                            showFailureDialog: false,
-                            pendingId: pending.Id)
-                        : await SendFilesViaCloudAsync(
-                            pending.DeviceId,
-                            existingPaths,
-                            cancellation.Token,
-                            pending.Id);
-                    if (result == null)
-                    {
-                        continue;
-                    }
-
-                    var completed = result.CompletedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    var remaining = existingPaths
-                        .Where(path => !completed.Contains(path))
-                        .ToArray();
-                    if (result.Failures.Count == 0 || remaining.Length == 0)
-                    {
-                        _pendingFileSendStore.Remove(pending.Id);
-                    }
-                    else
-                    {
-                        _pendingFileSendStore.ReplacePaths(pending.Id, remaining);
-                        MarkPendingTransferHistoryWaiting(pending.Id, remaining);
-                    }
-
-                    var message = result.Failures.Count == 0
-                        ? $"已自动发送 {result.Completed} 个排队文件到 {result.DestinationLabel}。"
-                        : $"已自动发送 {result.Completed} 个排队文件，仍有 {remaining.Length} 个将在下次连接后重试。";
-                    _trayManager.ShowNotification("Hinge", message);
-                }
-                catch (OperationCanceledException)
-                {
-                    if (_pendingFileSendStore.GetAll().Any(item =>
-                        string.Equals(item.Id, pending.Id, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        MarkPendingTransferHistoryWaiting(pending.Id, existingPaths);
-                    }
-                    // Keep the item unless the user cancelled it from the home
-                    // page. A subsequent connection event will retry it without
-                    // losing the original Explorer action.
-                    break;
-                }
-                catch (Exception exception)
-                {
-                    // A transient session failure must not discard the task.
-                    MarkPendingTransferHistoryWaiting(pending.Id, existingPaths, exception.Message);
-                    _trayManager.ShowNotification("Hinge", $"排队文件暂时未发送：{exception.Message}");
-                    break;
-                }
-                finally
-                {
-                    if (_pendingSendCancellations.TryRemove(pending.Id, out var cancellation))
-                    {
-                        cancellation.Dispose();
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Keep queued files for the next connection event.
-        }
-        catch (Exception exception)
-        {
-            // The connection callback invokes this method without awaiting it;
-            // contain every unexpected queue failure here.
-            _trayManager.ShowNotification("Hinge", $"排队文件暂时未发送：{exception.Message}");
-        }
-        finally
-        {
-            if (gateAcquired)
-            {
-                _shellSendGate.Release();
-            }
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return FileConnection(deviceId);
     }
 
     private sealed record TransferBatchResult(
@@ -8598,7 +8454,7 @@ public sealed partial class MainWindow : Window
         {
             return null;
         }
-        if (!registered) return null;
+        if (!registered || !FileRouteAllowed(deviceId)) return null;
 
         var paths = filePaths
             .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
@@ -8612,6 +8468,7 @@ public sealed partial class MainWindow : Window
         foreach (var path in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!FileRouteAllowed(deviceId)) break;
             var fileInfo = new FileInfo(path);
             var trusted = _trustStore.GetDevice(deviceId);
             var history = FindTransferHistory(pendingId, path) ?? new TransferHistoryRecord
@@ -8748,6 +8605,8 @@ public sealed partial class MainWindow : Window
         foreach (var path in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (connection.EstablishedPeer is not { } remote || !FileRouteAllowed(remote.DeviceId))
+                break;
             var fileInfo = new FileInfo(path);
             var history = FindTransferHistory(pendingId, path) ?? new TransferHistoryRecord
             {
@@ -8992,7 +8851,8 @@ public sealed partial class MainWindow : Window
         var pathSet = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var record in _transferHistoryStore.GetAll().Where(record =>
             string.Equals(record.PendingId, pendingId, StringComparison.OrdinalIgnoreCase) &&
-            pathSet.Contains(record.FilePath)))
+            pathSet.Contains(record.FilePath) &&
+            record.State is not TransferState.Completed and not TransferState.AwaitingPickup and not TransferState.Cancelled))
         {
             _transferHistoryStore.Upsert(record with
             {
@@ -9237,7 +9097,6 @@ public sealed partial class MainWindow : Window
         _wakeAdvertiser.Dispose();
         _trayManager.Dispose();
         _shellSendPipeServer.Dispose();
-        _shellSendGate.Dispose();
     }
 
     public void RestoreFromTray()

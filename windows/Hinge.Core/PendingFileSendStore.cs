@@ -2,22 +2,27 @@ using System.Text.Json;
 
 namespace Hinge.Core;
 
-/// <summary>
-/// A file-send request accepted by the Explorer integration while the target
-/// device is temporarily offline. It contains only local file paths and the
-/// already trusted device id; no account or network credential is persisted.
-/// </summary>
+/// <summary>Durable file selection. Entries predating destination support came from Explorer.</summary>
 public sealed record PendingFileSend(
     string Id,
     string DeviceId,
     IReadOnlyList<string> FilePaths,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc)
+{
+    public string DestinationPath { get; init; } = "Download/Hinge";
 
-/// <summary>
-/// Small, recoverable local queue for Explorer-to-device sends. The queue is
-/// intentionally outside the registry so a shell click can survive a Hinge
-/// restart and be consumed after the session is re-established.
-/// </summary>
+    // A previous process can exit between recording a successful file and pruning
+    // its batch. Never resend a completed file or an upload waiting for pickup.
+    public string[] OutstandingPaths(IEnumerable<TransferHistoryRecord> history)
+    {
+        var settled = history.Where(record =>
+                record.PendingId == Id && record.DeviceId == DeviceId &&
+                record.State is TransferState.Completed or TransferState.AwaitingPickup or TransferState.Cancelled)
+            .Select(record => record.FilePath);
+        return FilePaths.Except(settled, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+}
+
 public sealed class PendingFileSendStore
 {
     private const int MaxItems = 128;
@@ -46,7 +51,8 @@ public sealed class PendingFileSendStore
         }
     }
 
-    public PendingFileSend Enqueue(string deviceId, IEnumerable<string> filePaths)
+    public PendingFileSend Enqueue(string deviceId, IEnumerable<string> filePaths,
+        string destinationPath = "Download/Hinge")
     {
         if (string.IsNullOrWhiteSpace(deviceId))
         {
@@ -63,16 +69,18 @@ public sealed class PendingFileSendStore
             Guid.NewGuid().ToString("N"),
             deviceId.Trim(),
             paths,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow)
+        {
+            DestinationPath = destinationPath.Trim('/')
+        };
         lock (_sync)
         {
             var items = LoadLocked();
+            if (items.Count >= MaxItems)
+                throw new InvalidOperationException("待发送队列已满，请先处理已有任务。");
             items.Add(item);
-            if (items.Count > MaxItems)
-            {
-                items.RemoveRange(0, items.Count - MaxItems);
-            }
-            SaveLocked(items);
+            if (!SaveLocked(items))
+                throw new IOException("无法保存待发送任务，请检查本地存储。");
         }
         return item;
     }
@@ -85,8 +93,7 @@ public sealed class PendingFileSendStore
             var items = LoadLocked();
             var removed = items.RemoveAll(item =>
                 string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase)) > 0;
-            if (removed) SaveLocked(items);
-            return removed;
+            return removed && SaveLocked(items);
         }
     }
 
@@ -109,8 +116,7 @@ public sealed class PendingFileSendStore
                 var current = items[index];
                 items[index] = current with { FilePaths = paths };
             }
-            SaveLocked(items);
-            return true;
+            return SaveLocked(items);
         }
     }
 
@@ -135,7 +141,7 @@ public sealed class PendingFileSendStore
         }
     }
 
-    private void SaveLocked(IReadOnlyList<PendingFileSend> items)
+    private bool SaveLocked(IReadOnlyList<PendingFileSend> items)
     {
         try
         {
@@ -144,11 +150,11 @@ public sealed class PendingFileSendStore
             var temporaryPath = _storagePath + ".tmp";
             File.WriteAllText(temporaryPath, JsonSerializer.Serialize(items, JsonOptions));
             File.Move(temporaryPath, _storagePath, overwrite: true);
+            return true;
         }
         catch
         {
-            // Explorer integration is optional. A locked profile should not
-            // affect the main session or file-management workspace.
+            return false;
         }
     }
 

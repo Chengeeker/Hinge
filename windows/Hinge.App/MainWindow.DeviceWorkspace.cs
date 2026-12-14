@@ -348,13 +348,6 @@ public sealed partial class MainWindow
 
     private async Task SendFileToPhoneAsync(string deviceId)
     {
-        if (_sessionManager.ConnectionForDevice(deviceId) is not
-            { IsSessionReady: true, State: SessionState.Connected })
-        {
-            await ShowDialogAsync("无法发送文件", "所选手机已经断开连接，请先重新连接。", false);
-            return;
-        }
-
         try
         {
             var picker = new FileOpenPicker();
@@ -363,20 +356,8 @@ public sealed partial class MainWindow
             var file = await picker.PickSingleFileAsync();
             if (file == null) return;
 
-            // Re-resolve by the captured immutable DeviceId after the picker.
-            // Never fall back to the global selected device on disconnect.
-            var target = _sessionManager.ConnectionForDevice(deviceId);
-            if (target is not { IsSessionReady: true, State: SessionState.Connected })
-            {
-                await ShowDialogAsync("设备已断开", "选择文件期间目标手机已离线；文件未发送到其他手机。", false);
-                return;
-            }
-
-            var result = await SendFilesToConnectionAsync(target,
-                new[] { file.Path }, string.Empty, CancellationToken.None,
-                showFailureDialog: true);
-            if (result is { Completed: > 0 })
-                StatusText.Text = $"已向 {target.PeerInfo?.Name ?? "目标手机"} 发送 {file.Name}";
+            // The selected phone may go to sleep while the picker is open.
+            await QueueFilesAsync(deviceId, new[] { file.Path }, string.Empty, allowCloud: false);
         }
         catch (Exception error)
         {

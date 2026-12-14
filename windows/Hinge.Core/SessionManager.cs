@@ -84,6 +84,7 @@ public class SessionConnection : IDisposable
 
     public event EventHandler<ProtocolFrame>? FrameReceived;
     public event EventHandler<SessionState>? StateChanged;
+    public event EventHandler? Resumed;
     public event EventHandler<SessionPeerInfo>? PeerIdentified;
 
     public SessionConnection(
@@ -348,6 +349,10 @@ public class SessionConnection : IDisposable
         if (State == SessionState.Suspended)
         {
             UpdateState(SessionState.Connected);
+            // PeerIdentified fires only for the initial handshake. An existing socket
+            // can become usable again long after the file-wake wait has timed out.
+            if (EstablishedPeer != null && State == SessionState.Connected)
+                Resumed?.Invoke(this, EventArgs.Empty);
         }
 
         if (frame.Type is MessageType.SessionInit or MessageType.SessionAck)

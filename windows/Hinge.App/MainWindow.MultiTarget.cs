@@ -14,25 +14,34 @@ public sealed partial class MainWindow
     private async Task<IReadOnlyList<SessionConnection>> SelectTargetSessionsAsync(
         string actionTitle)
     {
-        var candidates = GetPhoneTargets(connectedOnly: true)
-            .Select(phone => (Phone: phone,
-                Connection: _sessionManager.ConnectionForDevice(phone.DeviceId)))
-            .Where(pair => pair.Connection?.IsSessionReady == true)
+        var phones = GetPhoneTargets(connectedOnly: true)
+            .Where(phone => _sessionManager.ConnectionForDevice(phone.DeviceId)?.IsSessionReady == true)
             .ToArray();
+        return (await SelectRecipientsAsync(actionTitle, phones))
+            .Select(phone => _sessionManager.ConnectionForDevice(phone.DeviceId))
+            .OfType<SessionConnection>()
+            .Where(connection => connection.IsSessionReady)
+            .Distinct()
+            .ToArray();
+    }
+
+    private async Task<IReadOnlyList<PhoneDeviceTarget>> SelectRecipientsAsync(
+        string actionTitle, PhoneDeviceTarget[] candidates)
+    {
         if (candidates.Length == 0)
         {
             await ShowDialogAsync("没有可用的手机",
                 "请先在首页连接目标 Android 手机，然后重试。", false);
-            return Array.Empty<SessionConnection>();
+            return Array.Empty<PhoneDeviceTarget>();
         }
 
         // A single connected phone is unambiguous only when it matches the
         // explicitly pinned workspace. If another phone is pinned but offline,
         // still ask the user before operating on the sole online alternative.
-        if (candidates.Length == 1 &&
+        if (candidates.Length == 1 && candidates[0].IsConnected &&
             (!_deviceWorkspace.HasExplicitSelection ||
-             _deviceWorkspace.IsSelected(candidates[0].Phone.DeviceId)))
-            return new[] { candidates[0].Connection! };
+             _deviceWorkspace.IsSelected(candidates[0].DeviceId)))
+            return new[] { candidates[0] };
 
         var stack = new StackPanel { Spacing = 12, MinWidth = 240 };
         stack.Children.Add(new TextBlock
@@ -40,17 +49,17 @@ public sealed partial class MainWindow
             Text = "请选择接收设备。可以勾选多台手机；没有勾选的手机不会收到内容。",
             TextWrapping = TextWrapping.Wrap
         });
-        var options = new List<(HandCursorCheckBox Check, SessionConnection Connection)>();
+        var options = new List<(HandCursorCheckBox Check, PhoneDeviceTarget Phone)>();
         foreach (var item in candidates)
         {
             var check = new HandCursorCheckBox
             {
-                Content = item.Phone.Name + " · 已连接",
-                IsChecked = _deviceWorkspace.IsSelected(item.Phone.DeviceId),
+                Content = item.Name + (item.IsConnected ? " · 已连接" : " · 离线，恢复后发送"),
+                IsChecked = _deviceWorkspace.IsSelected(item.DeviceId),
                 MinHeight = 34
             };
             stack.Children.Add(check);
-            options.Add((check, item.Connection!));
+            options.Add((check, item));
         }
 
         var dialog = new ContentDialog
@@ -71,12 +80,10 @@ public sealed partial class MainWindow
         }
         UpdatePrimary();
         if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary)
-            return Array.Empty<SessionConnection>();
+            return Array.Empty<PhoneDeviceTarget>();
 
         return options.Where(option => option.Check.IsChecked == true)
-            .Select(option => option.Connection)
-            .Where(connection => connection.IsSessionReady)
-            .Distinct()
+            .Select(option => option.Phone)
             .ToArray();
     }
 }

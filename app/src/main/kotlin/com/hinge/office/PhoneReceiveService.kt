@@ -30,6 +30,7 @@ class PhoneReceiveService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val window = UUID.randomUUID().toString()
     private var session: PhoneShare? = null
+    private var opening = false
     private var discovery: Job? = null
     private var ended = false
     private var lan by mutableStateOf<List<PhoneTarget>>(emptyList())
@@ -45,7 +46,8 @@ class PhoneReceiveService : Service() {
             else if (session == null && !PhoneTileSession.starting) stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        if (session != null) return START_NOT_STICKY
+        if (session != null || opening) return START_NOT_STICKY
+        opening = true
         try {
             if (Build.VERSION.SDK_INT >= 26) notifications.createNotificationChannel(
                 NotificationChannel(PHONE_TILE_CHANNEL, TILE_TITLE, NotificationManager.IMPORTANCE_DEFAULT))
@@ -151,26 +153,46 @@ class PhoneReceiveService : Service() {
                 }
             } catch (e: Exception) { ensureActive(); lan = emptyList() }
         }
-        if (Build.VERSION.SDK_INT >= 29 && share.preferences.direct && tileRadioGranted()) {
+        if (Build.VERSION.SDK_INT < 29 || !share.preferences.direct || !canDirect()) return@launch
+        // A radio can be toggled from the adjacent system tiles while this window stays open.
+        flow {
+            while (currentCoroutineContext().isActive) {
+                val enabled = tileRadioGranted() && runCatching {
+                    getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.isEnabled == true &&
+                        applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)?.isWifiEnabled == true
+                }.getOrDefault(false)
+                emit(enabled)
+                delay(2_000)
+            }
+        }.distinctUntilChanged().collectLatest { enabled ->
+            if (!enabled) {
+                ble = emptyList()
+                PhoneTileSession.radio = false
+                issue = "直连需要蓝牙和 Wi-Fi，可通过同一网络接收"
+                return@collectLatest
+            }
+            issue = ""
             PhoneTileSession.radio = true
-            val owner = this
-            fun report(reason: String) {
-                owner.launch {
-                    if (!reason.contains("联盟")) PhoneTileSession.radio = false
-                    issue = reason
-                }
-            }
-            launch {
-                try {
-                    share.advertiseRadio(pin, ::report)
-                } catch (e: Exception) { ensureActive(); report("蓝牙广播不可用，可通过同一 Wi-Fi 接收") }
-            }
-            launch {
-                try {
-                    PhoneRadio(applicationContext).scan(share.preferences.alliance, balanced = true) { rows ->
-                        ble = rows.filterNot { it.kind == RadioKind.Hinge && pin.startsWith(it.token) }
+            coroutineScope {
+                val owner = this
+                fun report(reason: String) {
+                    owner.launch {
+                        if (!reason.contains("联盟")) PhoneTileSession.radio = false
+                        issue = reason
                     }
-                } catch (e: Exception) { ensureActive(); ble = emptyList() }
+                }
+                launch {
+                    try {
+                        share.advertiseRadio(pin, ::report)
+                    } catch (e: Exception) { ensureActive(); report("蓝牙广播不可用，可通过同一 Wi-Fi 接收") }
+                }
+                launch {
+                    try {
+                        PhoneRadio(applicationContext).scan(share.preferences.alliance, balanced = true) { rows ->
+                            ble = rows.filterNot { it.kind == RadioKind.Hinge && pin.startsWith(it.token) }
+                        }
+                    } catch (e: Exception) { ensureActive(); ble = emptyList() }
+                }
             }
         }
     }

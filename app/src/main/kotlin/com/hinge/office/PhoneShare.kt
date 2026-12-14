@@ -421,13 +421,14 @@ internal class PhoneShare(
                     automatic -> " · 可信设备自动接收"
                     else -> ""
                 }
-                stage = PhoneStage.Done
                 if (!inForeground) {
                     val last = received.last()
                     withContext(Dispatchers.IO) {
                         runCatching { HingeFileTransferNotifier.show(context, last.path) }
                     }
                 }
+                // The tile service releases the coroutine scope as soon as it sees Done.
+                stage = PhoneStage.Done
             }
         }
     }

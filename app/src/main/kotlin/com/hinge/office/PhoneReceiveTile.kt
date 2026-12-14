@@ -120,7 +120,15 @@ class PhoneReceiveTile : TileService() {
     }
 
     private fun toggle() {
-        val local = PhoneTileSession.local()
+        // The ordinary sheet keeps its stage but clears its pin onStop. Do not spend
+        // the user's next click closing a receiver that is already invisible.
+        val local = PhoneTileSession.local()?.takeUnless {
+            if (it.stage == PhoneStage.Visible && it.pin.isEmpty() ||
+                it.stage == PhoneStage.Done || it.stage == PhoneStage.Failed && !it.canReselect) {
+                it.close()
+                true
+            } else false
+        }
         when {
             PhoneTileSession.busy -> open(NEARBY_VIEW)
             PhoneTileSession.receiver != null || PhoneTileSession.starting -> PhoneTileSession.stopWaiting()

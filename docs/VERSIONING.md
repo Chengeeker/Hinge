@@ -2,7 +2,7 @@
 
 已发布的 [v3.1.0](https://github.com/Chengeeker/Hinge/releases/tag/v3.1.0) 提供 Windows **3.1.0** 与 Android **3.1.0**。
 
-主线 Android 3.4.0+238 支持手机直连和可信手机免确认接收。可选待命助手 0.3.3+7 兼容主程序内部版本号 225 至 238。Windows 保持原版本。主线构建和 GitHub 发行附件分别核验。
+主线 Android 3.4.0+238 支持手机直连和可信手机免确认接收。可选待命助手 0.3.4+8 兼容主程序内部版本号 225 至 238。Windows 保持原版本。主线构建和 GitHub 发行附件分别核验。
 
 - Android 的版本名和内部 `versionCode` 由 `app/build.gradle.kts` 定义。GitHub Actions 构建 ARM64 产物，使用 `scripts/build_release_android.ps1 -SkipBuild` 完成原签名。内部版本号继续单调递增。
 - Windows：`windows/Hinge.Core/Constants.cs`、应用及安装器的产品版本一致。程序集和文件版本为 `3.1.0.0`。GitHub Actions 构建 x64 安装器及便携 ZIP，关于页和设备发现继续读取公共常量。

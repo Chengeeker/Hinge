@@ -41,6 +41,45 @@ class GuideTest {
         }
     }
 
+    @Test fun desktopSwitchWorksWithoutHostAndKeepsModuleSettingsReachable() {
+        val app = RuntimeEnvironment.getApplication()
+        val glass = GlassStore(app)
+        val launcher = LauncherIcon(app)
+        val pm = app.packageManager
+        val alias = android.content.ComponentName(app, app.packageName + ".LauncherAlias")
+        fun activities(intent: Intent) = pm.queryIntentActivities(
+            intent.setPackage(app.packageName), android.content.pm.PackageManager.ResolveInfoFlags.of(0L)
+        ).map { it.activityInfo.name }
+        fun icons() = activities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER))
+        val guide = listOf(GuideActivity::class.java.name)
+        assertEquals(listOf(alias.className), icons())
+        compose.setContent {
+            LucentTheme {
+                StandbyGuide(HostStatus(Compatibility.MISSING), glass, {}, {})
+            }
+        }
+        val toggle = compose.onNodeWithText("在桌面显示图标")
+        try {
+            toggle.performScrollTo().assertIsOn().performClick()
+            toggle.assertIsOff()
+            assertEquals(false, LauncherIcon(app).isVisible())
+            assertEquals(emptyList<String>(), icons())
+            assertEquals(guide, activities(Intent(Intent.ACTION_MAIN)
+                .addCategory("de.robv.android.xposed.category.MODULE_SETTINGS")))
+            assertEquals(guide, activities(Intent(android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES)))
+            assertEquals(guide, activities(Intent(Intent.ACTION_APPLICATION_PREFERENCES)))
+            compose.onNodeWithText("液态玻璃效果").performScrollTo().performClick()
+            toggle.performScrollTo().assertIsOff().performClick()
+            toggle.assertIsOn()
+            assertEquals(true, LauncherIcon(app).isVisible())
+            assertEquals(listOf(alias.className), icons())
+            assertEquals(android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                pm.getComponentEnabledSetting(alias))
+        } finally {
+            launcher.setVisible(true)
+        }
+    }
+
     @Test fun compatibleVersionShowsProcessRestartAndScopeWithoutClaimingActivation() {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
         var settings = 0

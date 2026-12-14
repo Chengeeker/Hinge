@@ -223,6 +223,7 @@ internal fun StandbyGuide(
                     else "等传输结束，在管理器停用模块，再强行停止并重新打开 Hinge。确认诊断标记消失后可卸载助手，不用清除 Hinge 数据。")
             }
             LucentSection("助手外观") {
+                LauncherIconToggle()
                 LucentToggle("液态玻璃效果", glass.masterEnabled, glass::changeMaster,
                     subtitle = "仅影响待命助手的界面", icon = Icons.Outlined.WaterDrop)
                 if (glass.masterEnabled) {

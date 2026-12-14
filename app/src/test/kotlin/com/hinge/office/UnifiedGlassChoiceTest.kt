@@ -63,7 +63,7 @@ class UnifiedGlassChoiceTest {
             textNode(text).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
             assertEquals(expected * scale, layouts.single().layoutInput.style.fontSize.value, .01f)
         }
-        textStyle("底栏玻璃样式", 24f)
+        textStyle("液态玻璃样式", 24f)
         textStyle("通透磨砂", 16f)
         textStyle("经典玻璃", 16f)
         textStyle("底色更厚实，可读性更高", 14f)
@@ -83,7 +83,7 @@ class UnifiedGlassChoiceTest {
         for (night in listOf(false, true)) {
             compose.runOnIdle { dark = night }
             val metrics = JSONObject()
-            for (label in listOf("底栏玻璃样式", "通透磨砂", "经典玻璃", "底色更厚实，可读性更高", "更多背景透出，对比度更低", "取消")) {
+            for (label in listOf("液态玻璃样式", "通透磨砂", "经典玻璃", "底色更厚实，可读性更高", "更多背景透出，对比度更低", "取消")) {
                 val b = textNode(label).fetchSemanticsNode().boundsInRoot
                 metrics.put(label, listOf(b.left, b.top, b.right, b.bottom).joinToString(","))
             }
@@ -106,5 +106,28 @@ class UnifiedGlassChoiceTest {
         compose.onNodeWithTag("glass-choice-row-true").assertIsSelected()
         compose.onNodeWithTag("glass-choice-row-false").performClick()
         compose.runOnIdle { assertFalse(choice) }
+    }
+
+    @Test fun customSelectionAcceptsPreciseValuesAndCanReturnToClassic() {
+        var classic by mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme { NavigationGlassChoice(classic, hapticsEnabled = false) { classic = it } }
+        }
+        fun open() = compose.onNodeWithTag("glass-choice-entry").performClick()
+        open()
+        compose.onNodeWithTag("glass-choice-row-custom").performScrollTo().performClick()
+        compose.onNodeWithTag("glass-value-模糊").assertTextEquals("1 px").performScrollTo().performClick()
+        val input = compose.onNodeWithTag("glass-input")
+        input.performTextReplacement("2.25")
+        compose.onNodeWithText("确定").assertIsNotEnabled()
+        input.performTextReplacement("0")
+        compose.onNodeWithText("确定").performClick()
+        compose.onNodeWithTag("glass-value-模糊").assertTextEquals("0 px")
+        compose.onNodeWithTag("glass-value-高光").assertTextEquals("80%")
+        compose.onNodeWithContentDescription("返回").performClick()
+        open()
+        compose.onNodeWithTag("glass-choice-row-custom").assertIsSelected()
+        compose.onNodeWithTag("glass-choice-row-true").performClick()
+        compose.runOnIdle { assertTrue(classic) }
     }
 }

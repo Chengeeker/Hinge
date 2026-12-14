@@ -341,11 +341,29 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             else -> if (event.text("event") == "file_received" || event.text("event").startsWith("file_transfer_") || event.text("event").startsWith("transfer_")) recordTransfer(event)
         }
     }
-    private fun recordTransfer(event: Map<String, Any?>, live: Boolean = true) {
+    // Only a new task goes to the top. Alternating send/receive events must not swap rows.
+    private fun updateHistory(index: Int, record: Map<String, Any?>) {
+        val rows = history.toMutableList()
+        if (index >= 0) {
+            rows[index] = record
+        } else {
+            rows.add(0, record)
+            if (rows.size > 100) {
+                val oldestFinished = rows.indexOfLast {
+                    it.text("status") != "transferring" && it.text("status") != "queued"
+                }
+                rows.removeAt(if (oldestFinished > 0) oldestFinished else rows.lastIndex)
+            }
+        }
+        history = rows
+    }
+
+    internal fun recordTransfer(event: Map<String, Any?>, live: Boolean = true) {
         val incoming = event.text("event").startsWith("file_")
         val id = if (incoming) "lan-${event.text("transferId")}" else "native-${event.text("taskId")}"
         if (id in suppressedHistory) return
-        val previous = history.firstOrNull { it.text("id") == id }.orEmpty()
+        val index = history.indexOfFirst { it.text("id") == id }
+        val previous = history.getOrNull(index).orEmpty()
         val kind = event.text("event")
         val status = when { kind == "file_received" || kind.endsWith("completed") -> "completed"; kind == "transfer_failed" || kind.endsWith("queued") -> "queued"; kind.endsWith("failed") -> "failed"; else -> "transferring" }
         if (previous.text("status") == "completed" && status != "completed") return
@@ -358,7 +376,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             "bytesTransferred" to event.number("bytesTransferred", event.number("bytes", previous.number("bytesTransferred"))),
             "totalBytes" to event.number("totalBytes", previous.number("totalBytes")),
             "createdAt" to previous.text("createdAt", now), "updatedAt" to now, "error" to event.text("error", event.text("reason")))
-        history = (listOf(record) + history.filterNot { it.text("id") == id }).take(100)
+        updateHistory(index, record)
         if (kind == "file_received" && previous.text("status") != "completed") {
             offerReceivedFile(receivedFilePrompt(record, live && foreground))
         }
@@ -382,12 +400,13 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     }
     private suspend fun relayProgress(id: String, name: String, bytes: Long, total: Long, stage: String, direction: String, path: String = "") {
         val key = "cloud-${if(direction=="send")"upload" else "download"}-$id"
-        val previous = history.firstOrNull { it.text("id") == key }.orEmpty()
+        val index = history.indexOfFirst { it.text("id") == key }
+        val previous = history.getOrNull(index).orEmpty()
         val now = Instant.now().toString()
         val row = previous + mapOf("id" to key, "transferId" to id, "fileName" to name, "localFilePath" to path.ifEmpty{previous.text("localFilePath")},
             "direction" to direction, "status" to if (stage in setOf("completed", "awaitingPickup","failed")) stage else "transferring",
             "bytesTransferred" to bytes, "totalBytes" to total, "createdAt" to previous.text("createdAt", now), "updatedAt" to now)
-        if (key !in suppressedHistory) history = (listOf(row) + history.filterNot { it.text("id") == key }).take(100)
+        if (key !in suppressedHistory) updateHistory(index, row)
         persistHistory()
         val nativeDirection=if(direction=="send")"upload" else "download"
         if(stage in setOf("completed","awaitingPickup","failed"))api.call("finishCloudRelayTransferNotification",mapOf("transferId" to id,"direction" to nativeDirection,"fileName" to name,"succeeded" to (stage!="failed")))

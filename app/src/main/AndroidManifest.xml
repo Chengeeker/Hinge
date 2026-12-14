@@ -71,10 +71,12 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
-        <activity-alias
+        <activity
             android:name=".ReceivedFileNotification"
+            android:excludeFromRecents="true"
             android:exported="false"
-            android:targetActivity=".MainActivity" />
+            android:taskAffinity="${applicationId}.receivedFile"
+            android:theme="@android:style/Theme.NoDisplay" />
         <service
             android:name=".HingeForegroundService"
             android:exported="false"

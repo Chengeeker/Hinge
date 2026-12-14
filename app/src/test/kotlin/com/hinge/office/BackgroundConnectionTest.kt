@@ -10,7 +10,10 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.InputStream
+import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ExecutorService
@@ -226,6 +229,26 @@ class BackgroundConnectionTest {
         expireProbe(connection, probe)
         assertTrue(get<Boolean>(connection, "closed"))
         call(connection, "finishInterruptedIncomingTransfers")
+    }
+
+    @Test fun partialIncomingFrameReportsProgressWithoutAdvancingResumeOffset() {
+        val session = connection()
+        val id = UUID.randomUUID()
+        val offer = JSONObject().put("transferId", id.toString()).put("fileName", "$id.bin").put("fileSize", 16)
+        assertTrue(ReflectionHelpers.callInstanceMethod<Boolean>(broker, "handleIncomingOffer",
+            ReflectionHelpers.ClassParameter.from(session.javaClass, session),
+            ReflectionHelpers.ClassParameter.from(ByteArray::class.java, offer.toString().toByteArray())))
+        val transfer = get<Map<String, Any>>(broker, "incomingTransfers").getValue(id.toString())
+        val incomplete = ByteBuffer.allocate(36).putLong(id.mostSignificantBits).putLong(id.leastSignificantBits)
+            .putInt(0).putLong(0).array()
+        val read = ReflectionHelpers.callInstanceMethod<Boolean>(session, "readIncomingChunkPayload",
+            ReflectionHelpers.ClassParameter.from(InputStream::class.java, ByteArrayInputStream(incomplete)),
+            ReflectionHelpers.ClassParameter.from(ByteArray::class.java, ByteArray(44)))
+
+        assertFalse(read)
+        assertTrue(get<Long>(transfer, "lastProgressAtMs") > 0)
+        assertEquals(0L, get<Long>(transfer, "bytesReceived"))
+        call(session, "finishInterruptedIncomingTransfers")
     }
 
     @Test fun newConnectedSessionReplacesOldSuspendedDuplicate() {

@@ -8,6 +8,7 @@ import com.example.liquidglass.GlassMaterial
 import com.example.liquidglass.EdgeHighlightEffect
 import com.example.liquidglass.LiquidGlassView
 import kotlin.math.roundToInt
+import dev.chengeeker.glass.LucentGlass
 
 // Compose owns gestures and semantics. This view only paints the API 24–32 material.
 internal class QweaNavigationView(context: Context) : FrameLayout(context) {
@@ -26,6 +27,7 @@ internal class QweaNavigationView(context: Context) : FrameLayout(context) {
     private val clip = Path()
     private var dark = false
     private var clear = false
+    private var optics: LucentGlass? = null
     private var press = 0f
     private var closed = false
     private var dirty = true
@@ -60,18 +62,32 @@ internal class QweaNavigationView(context: Context) : FrameLayout(context) {
         collectFrameStats = false
         material = GlassMaterial.CLEAR
         saturation = 100f
-        aberrationIntensity = .4f
-        displacementScale = 12f
         cornerRadius = 9999f
         isClickable = false
     }
 
     private fun drawGlass(glass: LiquidGlassView, canvas: Canvas) {
         glass.draw(canvas)
+        val highlight = optics?.highlight?.toFloat() ?: 100f
+        if (highlight == 0f) return
         // The library's overLight rim also darkens the entire fill; retain only its edge lighting.
+        // Its opacity is capped at 100%, so stronger highlights spread over a wider rim.
         rim.draw(canvas, RectF(0f, 0f, glass.width.toFloat(), glass.height.toFloat()),
             FloatArray(8) { minOf(glass.width, glass.height) / 2f }, overLight = false,
-            borderWidth = .5f * resources.displayMetrics.density)
+            borderWidth = .5f * resources.displayMetrics.density * maxOf(1f, highlight / 100f),
+            opacity = minOf(100f, highlight))
+    }
+
+    private fun LiquidGlassView.tuneLens(scale: Float, intensity: Float, density: Float) {
+        val custom = optics
+        displacementScale = scale * ((custom?.refraction ?: 100) / 100f)
+        // QWEA gates displacement on positive intensity. Adjust RGB offsets instead so
+        // zero dispersion still bends all three channels together. Restore v2.0.11 defaults.
+        aberrationIntensity = intensity
+        val split = custom?.let { it.dispersion / 100f * density * .5f }
+        aberrationRedOffset = split ?: 0f
+        aberrationGreenOffset = if (custom == null) -.05f else 0f
+        aberrationBlueOffset = -(split ?: .1f)
     }
 
     private fun capture(glass: View, includeSurface: Boolean): Bitmap? {
@@ -112,6 +128,7 @@ internal class QweaNavigationView(context: Context) : FrameLayout(context) {
         selectedLabels: Bitmap? = null, generation: Int = surfaceGeneration,
         translucent: Boolean = false,
         count: Int = 3,
+        custom: LucentGlass? = null,
         complete: (Boolean) -> Unit,
     ) {
         if (!ready || generation != surfaceGeneration) {
@@ -119,7 +136,8 @@ internal class QweaNavigationView(context: Context) : FrameLayout(context) {
             complete(false)
             return
         }
-        bodyDirty = bodyDirty || background != null || this.dark != dark || clear != translucent
+        bodyDirty = bodyDirty || background != null || this.dark != dark || clear != translucent || optics != custom
+        optics = custom
         background?.let { source?.recycle(); source = it }
         labels?.let { this.labels?.recycle(); this.labels = it }
         selectedLabels?.let { activeLabels?.recycle(); activeLabels = it }
@@ -137,7 +155,9 @@ internal class QweaNavigationView(context: Context) : FrameLayout(context) {
         pill.set(cx - pw / 2, height / 2f - ph / 2, cx + pw / 2, height / 2f + ph / 2)
         body.layout((20 * density).roundToInt(), (15 * density).roundToInt(), width - (20 * density).roundToInt(), height - (15 * density).roundToInt())
         water.layout(pill.left.roundToInt(), pill.top.roundToInt(), pill.right.roundToInt(), pill.bottom.roundToInt())
-        navigationRim.strokeWidth = .75f * density
+        val light = (custom?.highlight ?: 100) / 100f
+        navigationRim.alpha = (255f * minOf(1f, light)).roundToInt()
+        navigationRim.strokeWidth = .75f * density * maxOf(1f, light)
         val rimInset = navigationRim.strokeWidth / 2f
         navigationRimBounds.set(body.left + rimInset, body.top + rimInset, body.right - rimInset, body.bottom - rimInset)
         if (rimTop != body.top || rimBottom != body.bottom) {
@@ -151,9 +171,17 @@ internal class QweaNavigationView(context: Context) : FrameLayout(context) {
             if (dark) 0 else if (translucent) 245 else 255,
             if (dark) 0 else if (translucent) 245 else 255,
         )
-        body.blurAmount = if (translucent && !dark) .125f else 0f
-        water.aberrationIntensity = 2f * pressed
-        water.displacementScale = 30f * density * pressed
+        body.enableBackdropBlur = custom == null || custom.blur > 0f
+        body.blurAmount = if (custom == null) {
+            if (translucent && !dark) .125f else 0f
+        } else {
+            // The half-resolution capture accepts at most 25px. QWEA adds its own
+            // light/dark baseline before applying blurAmount * 32.
+            val radius = custom.blur * minOf(density * .5f, 25f / 24f)
+            (radius - if (dark) 4f else 12f) / 32f
+        }
+        body.tuneLens(12f, .4f, density)
+        water.tuneLens(30f * density * pressed, 2f * pressed, density)
         dirty = true
         invalidate()
         complete(true)

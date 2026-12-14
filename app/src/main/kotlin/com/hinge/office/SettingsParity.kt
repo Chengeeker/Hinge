@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.sp
     val bottom=with(density){WindowInsets.navigationBars.getBottom(this).toDp()}
     val titleStyle = MaterialTheme.typography.bodyLarge
     val subtitleStyle = MaterialTheme.typography.bodySmall
-    val floating = model.settings["floatingCapsuleNavigation"] == true
     fun save(key:String,value:Any)=model.run{model.saveSetting(key,value)}
     @Composable fun toggle(title:String,key:String,icon:String,subtitle:String?=null,default:Boolean=false) {
         AppearanceToggle(title, icon, model.settings[key] as? Boolean ?: default, summary = subtitle.orEmpty()) { save(key, it) }
@@ -57,8 +56,8 @@ import androidx.compose.ui.unit.sp
             onReset = { save("customFontWeight", false) }, onCommit = { save("fontWeightDelta", it); save("customFontWeight", true) }) }
         item("font-size") { FontSizeSetting(hingeAppFontScale(model.settings["fontScale"])) { save("fontScale", it) } }
         item("navigation") { AppearanceSection("底部导航"){toggle("使用悬浮底栏","floatingCapsuleNavigation","dock")} }
-        item("glass") { AppearanceSection("显示效果"){toggle("使用液态玻璃效果","useLiquidGlass","blur_on",if(floating)null else "开启悬浮底栏后生效")
-            if(floating && model.settings["useLiquidGlass"] == true) NavigationGlassChoice(model.settings["translucentNavigationGlass"] as? Boolean ?: false, hapticsEnabled = model.settings["hapticFeedbackEnabled"] as? Boolean ?: true) { save("translucentNavigationGlass", it) }
+        item("glass") { AppearanceSection("显示效果"){toggle("使用液态玻璃效果","useLiquidGlass","blur_on","用于悬浮底栏、通知历史和预设列表菜单")
+            if(model.settings["useLiquidGlass"] == true) NavigationGlassChoice(model.settings["translucentNavigationGlass"] as? Boolean ?: false, hapticsEnabled = model.settings["hapticFeedbackEnabled"] as? Boolean ?: true) { save("translucentNavigationGlass", it) }
         } }
         item("feedback") { AppearanceSection("触感与震动"){toggle("触感与震动反馈","hapticFeedbackEnabled","vibration",default=true)} }
     }
@@ -157,7 +156,7 @@ import androidx.compose.ui.unit.sp
     val loading=remember{mutableStateMapOf<String,Boolean>()}
     val types=listOf("image" to "图片","video" to "视频","file" to "文件")
     LaunchedEffect(Unit){model.run{for((type,_)in types){val current=model.api.call("defaultApp",mapOf("type" to type)) as? String;if(!current.isNullOrEmpty())selections[type]=model.api.call("defaultAppOptions",mapOf("type" to type)).asRows().firstOrNull{it.text("packageName")==current}?:mapOf("packageName" to current,"label" to "已选择应用")}}}
-    OriginalPage(bottomPadding=24.dp){Text("用于打开“收到文件”通知和文件传输记录中的本机文件。未选择时由 Android 询问打开方式。",style=MaterialTheme.typography.bodyLarge);Spacer(Modifier.height(16.dp));HingeSettingsCard {types.forEach{(type,title)->OriginalRow(title,selections[type]?.text("label")?:"系统询问","Symbols.${if(type=="image")"image" else if(type=="video")"movie" else "description"}_rounded",iconColor=MaterialTheme.colorScheme.primary,leading=selections[type]?.takeIf{it.text("packageName").isNotEmpty()}?.let{option->{EncodedAppIcon(option.text("iconBase64"))}},trailing={if(loading[type]==true)HingeCircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else HIcon("Symbols.chevron_right_rounded")},action={if(loading[type]!=true){loading[type]=true;model.run{try{options=model.api.call("defaultAppOptions",mapOf("type" to type)).asRows();selected=type}finally{loading[type]=false}}}})}}}
+    OriginalPage(bottomPadding=24.dp){Text("用于打开“收到文件”通知和文件传输记录中的本机文件。未选择时由 Android 决定打开方式。",style=MaterialTheme.typography.bodyLarge);Spacer(Modifier.height(16.dp));HingeSettingsCard {types.forEach{(type,title)->OriginalRow(title,selections[type]?.text("label")?:"系统默认","Symbols.${if(type=="image")"image" else if(type=="video")"movie" else "description"}_rounded",iconColor=MaterialTheme.colorScheme.primary,leading=selections[type]?.takeIf{it.text("packageName").isNotEmpty()}?.let{option->{EncodedAppIcon(option.text("iconBase64"))}},trailing={if(loading[type]==true)HingeCircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else HIcon("Symbols.chevron_right_rounded")},action={if(loading[type]!=true){loading[type]=true;model.run{try{options=model.api.call("defaultAppOptions",mapOf("type" to type)).asRows();selected=type}finally{loading[type]=false}}}})}}}
     selected?.let{type->ModalBottomSheet(onDismissRequest={selected=null}){LazyColumn(Modifier.hingeWindowTapFeedback().navigationBarsPadding(),contentPadding=PaddingValues(bottom=16.dp)){
         fun choose(option:Map<String,Any?>){model.run{model.api.call("setDefaultApp",mapOf("type" to type,"packageName" to option["packageName"]));selections[type]=option;selected=null}}
         item{OriginalRow("系统询问",icon="Symbols.help_outline_rounded",iconColor=MaterialTheme.colorScheme.primary,action={choose(emptyMap())},trailing={if(selections[type]?.text("packageName").isNullOrEmpty())HIcon("Symbols.check_rounded")})}

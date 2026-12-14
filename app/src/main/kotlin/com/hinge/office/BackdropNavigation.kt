@@ -26,6 +26,8 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.highlight.Highlight
 import kotlin.math.roundToInt
+import dev.chengeeker.glass.currentGlass
+import dev.chengeeker.glass.customOptics
 
 // Reuse the page's existing GPU recording; never capture the navigation into its own source.
 private class NavigationBackdrop(
@@ -87,8 +89,10 @@ internal fun BackdropNavigation(
         }
     }
     val navigationRim = remember { Brush.verticalGradient(listOf(Color.White.copy(alpha = .45f), Color.White.copy(alpha = .12f))) }
-    val tint = (if (dark) Color.Black else if (translucent) Color(0xFFF5F5F5) else Color.White)
-        .copy(alpha = if (!translucent) .75f else if (dark) .4f else .42f)
+    val custom = currentGlass()
+    val clear = translucent || custom != null
+    val tint = (if (dark) Color.Black else if (clear) Color(0xFFF5F5F5) else Color.White)
+        .copy(alpha = if (!clear) .75f else if (dark) .4f else .42f)
     BoxWithConstraints(modifier) {
         val barWidth = maxWidth - 40.dp
         val barHeight = maxHeight - 30.dp
@@ -102,22 +106,23 @@ internal fun BackdropNavigation(
         val mask = remember(pill) {
             Path().apply { addRoundRect(RoundRect(pill, CornerRadius(pill.height / 2))) }
         }
-        Box(Modifier.fillMaxSize().layerBackdrop(surface)) {
+        Box(Modifier.fillMaxSize().then(if (water) Modifier.layerBackdrop(surface) else Modifier)) {
             Box(
                 Modifier.offset(20.dp, 15.dp).size(barWidth, barHeight)
                     .drawBackdrop(
                         backdrop = source,
                         shape = { RoundedCornerShape(50) },
                         effects = {
+                            if (custom != null) return@drawBackdrop customOptics(custom)
                             blur((if (translucent && !dark) 6f else 2f).dp.toPx())
                             lens(24.dp.toPx(), 24.dp.toPx())
                         },
-                        highlight = { Highlight.Default.copy(alpha = if (dark) .35f else .65f) },
+                        highlight = if (custom != null) null else ({ Highlight.Default.copy(alpha = if (dark) .35f else .65f) }),
                         shadow = null,
                         exportedBackdrop = panel,
                         onDrawSurface = { drawRect(tint) },
                     )
-                    .then(if (dark) Modifier.border(.75.dp, navigationRim, RoundedCornerShape(50)) else Modifier)
+                    .then(if (dark && custom == null) Modifier.border(.75.dp, navigationRim, RoundedCornerShape(50)) else Modifier)
             )
             Box(
                 Modifier.offset { IntOffset(with(density) { left.toPx().roundToInt() }, with(density) { top.toPx().roundToInt() }) }
@@ -126,10 +131,10 @@ internal fun BackdropNavigation(
                     .drawPlainBackdrop(
                         backdrop = panelSource,
                         shape = { RoundedCornerShape(50) },
-                        effects = { blur(6.dp.toPx()) },
+                        effects = { if (custom == null) blur(6.dp.toPx()) },
                         onDrawSurface = {
                             drawRect((if (dark) Color.White else Color.Black).copy(
-                                alpha = if (translucent && !dark) .08f else 38f / 255,
+                                alpha = if (clear && !dark) .08f else 38f / 255,
                             ))
                         },
                     )
@@ -148,9 +153,10 @@ internal fun BackdropNavigation(
                         backdrop = waterSource,
                         shape = { RoundedCornerShape(50) },
                         effects = {
+                            if (custom != null) return@drawBackdrop customOptics(custom, water = pressed)
                             lens(10.dp.toPx() * pressed, 14.dp.toPx() * pressed, chromaticAberration = true)
                         },
-                        highlight = { Highlight.Default.copy(alpha = pressed) },
+                        highlight = if (custom != null) null else ({ Highlight.Default.copy(alpha = pressed) }),
                         shadow = null,
                     )
             )

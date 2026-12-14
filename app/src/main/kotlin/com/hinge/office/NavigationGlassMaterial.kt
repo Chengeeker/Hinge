@@ -17,6 +17,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
+import dev.chengeeker.glass.currentGlass
 
 // Keep the application's navigation gestures outside this rendering-only host.
 @Composable
@@ -38,6 +39,7 @@ internal fun NavigationGlassMaterial(
             position, pressed, dark, sceneColor, modifier, count)
         return
     }
+    val optics by rememberUpdatedState(currentGlass())
     val view = remember(context) { QweaNavigationView(context) }
     val crop = rememberGraphicsLayer()
     var origin by remember { mutableStateOf(Offset.Zero) }
@@ -54,6 +56,7 @@ internal fun NavigationGlassMaterial(
         var previousFrame = 0L
         var previousPosition = motion.first
         var previousMotion: Pair<Float, Float>? = null
+        var previousOptics = optics
         var previousVelocity = 0f
         var previousRevision = -1L
         var previousOrigin = Offset.Unspecified
@@ -80,7 +83,8 @@ internal fun NavigationGlassMaterial(
             val currentGeneration = view.surfaceGeneration
             val read = currentGeneration != generation || offset != previousOrigin ||
                 (currentRevision != previousRevision && frame - lastRead >= 32_000_000L)
-            if (!read && motion == previousMotion && velocity == previousVelocity) continue
+            val custom = optics
+            if (!read && motion == previousMotion && velocity == previousVelocity && custom == previousOptics) continue
             var background: Bitmap? = null
             var normal: Bitmap? = null
             var selected: Bitmap? = null
@@ -103,13 +107,14 @@ internal fun NavigationGlassMaterial(
                 val done = CompletableDeferred<Boolean>()
                 view.render(background, normal, motion.first, motion.second, dark, density.density,
                     lensVelocity = velocity, selectedLabels = selected, generation = currentGeneration,
-                    translucent = translucent, count = count) { done.complete(it) }
+                    translucent = translucent || custom != null, custom = custom, count = count) { done.complete(it) }
                 background = null; normal = null; selected = null
                 if (done.await()) {
                     visible = true
                     generation = currentGeneration
                     if (read) { previousRevision = currentRevision; previousOrigin = offset }
                     previousMotion = motion
+                    previousOptics = custom
                     previousVelocity = velocity
                 }
             } catch (error: CancellationException) {

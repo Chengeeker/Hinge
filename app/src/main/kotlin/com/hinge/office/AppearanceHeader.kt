@@ -9,7 +9,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -52,7 +51,6 @@ import java.util.concurrent.Executors
             crop.renderEffect=BlurEffect(20.dp.toPx(),20.dp.toPx(),TileMode.Clamp)
         }else if(viewport!=capture)viewport=capture
         val fade=Brush.verticalGradient(listOf(scheme.surface.copy(alpha=.95f),scheme.surface.copy(alpha=0f)))
-        val lineY=size.height-.25.dp.toPx()
         onDrawWithContent {
             if(Build.VERSION.SDK_INT>=31){
                 crop.record(size=capture){drawRect(scheme.surface);drawLayer(source.layer)}
@@ -60,7 +58,6 @@ import java.util.concurrent.Executors
             }else legacyBlur?.let{drawImage(it.asImageBitmap())}
             drawRect(scheme.surface.copy(alpha=.45f))
             drawRect(fade)
-            drawLine(scheme.outlineVariant.copy(alpha=.24f),Offset(0f,lineY),Offset(size.width,lineY),.5.dp.toPx())
             drawContent()
         }
     },title={Text("个性化",style=MaterialTheme.typography.titleLarge)},

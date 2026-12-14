@@ -50,7 +50,7 @@ import java.util.Locale
     var ascending by remember{mutableStateOf(false)};var packageName by remember{mutableStateOf("")};var revision by remember{mutableIntStateOf(0)}
     var loading by remember{mutableStateOf(true)};var failure by remember{mutableStateOf("")};var clear by remember{mutableStateOf(false)};var sortMenu by remember{mutableStateOf(false)};var appsMenu by remember{mutableStateOf(false)}
     val locale=androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
-    val list=rememberLazyListState()
+    val list=rememberLucentListState()
     var generation by remember{mutableIntStateOf(0)}
     suspend fun load(reset:Boolean){
         if(loading&&!reset)return
@@ -71,9 +71,10 @@ import java.util.Locale
     DisposableEffect(Unit){val listener=model.api.listen("hinge/notification_history/events"){revision++};onDispose{listener.close()}}
     val nearEnd by remember{derivedStateOf{(list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:0)>=list.layoutInfo.totalItemsCount-5}}
     LaunchedEffect(nearEnd,rows.size){if(nearEnd&&rows.size<page.number("total"))load(false)}
-    Scaffold(topBar={TopAppBar(expandedHeight = 56.dp, title={Text("通知历史",style=MaterialTheme.typography.titleLarge)},navigationIcon={IconButton(onClick=back){HIcon("Symbols.arrow_back_rounded","返回")}},actions={IconButton(onClick={clear=true},enabled=!loading&&page.number("total")>0){HIcon("Symbols.delete_rounded","清空通知历史")};IconButton(onClick={revision++},enabled=!loading){HIcon("Symbols.refresh_rounded","刷新")}})}){padding->
+    val menuHost = rememberListMenuHost(model.settings)
+    Scaffold(modifier=menuHost.capture,topBar={TopAppBar(expandedHeight = 56.dp, title={Text("通知历史",style=MaterialTheme.typography.titleLarge)},navigationIcon={IconButton(onClick=back){HIcon("Symbols.arrow_back_rounded","返回")}},actions={IconButton(onClick={clear=true},enabled=!loading&&page.number("total")>0){HIcon("Symbols.delete_rounded","清空通知历史")};IconButton(onClick={revision++},enabled=!loading){HIcon("Symbols.refresh_rounded","刷新")}})}){padding->
         if(loading&&rows.isEmpty())Box(Modifier.fillMaxSize().padding(padding),contentAlignment=Alignment.Center){HingeCircularProgressIndicator()}
-        else LazyColumn(Modifier.padding(padding),state=list,contentPadding=PaddingValues(start=16.dp,top=8.dp,end=16.dp,bottom=32.dp)){
+        else LazyColumn(Modifier.padding(padding).smoothFeedTail(list),state=list,contentPadding=PaddingValues(start=16.dp,top=8.dp,end=16.dp,bottom=32.dp)){
             if(page["access"]!=true)item{OriginalCard{Column(Modifier.padding(16.dp)){
                 Row{HIcon("Symbols.notifications_active_rounded",color=MaterialTheme.colorScheme.primary);Spacer(Modifier.width(12.dp));Text("需要通知访问权限",style=MaterialTheme.typography.titleMedium)};Spacer(Modifier.height(8.dp));Text("Android 会把通知访问作为系统级授权。Hinge 只读取授权之后收到的通知，并把内容保存在应用私有数据库中；已消失的旧通知无法由系统完整恢复。");Spacer(Modifier.height(12.dp));HingeTonalButton(onClick={model.run{model.api.call("openNotificationHistorySettings")}}){HIcon("Symbols.settings_rounded");Spacer(Modifier.width(8.dp));Text("打开通知访问设置")}
             }}}
@@ -81,8 +82,8 @@ import java.util.Locale
             else{
                 item{OriginalCard{Row(Modifier.padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){HIcon("Symbols.history_rounded",color=MaterialTheme.colorScheme.primary);Spacer(Modifier.width(12.dp));Text("共 ${page.number("total")} 条通知 · 已加载 ${rows.size} 条",Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge);Switch(true,{enabled(it)})}};Spacer(Modifier.height(12.dp))}
                 item{OriginalCard{Column(Modifier.padding(horizontal=12.dp,vertical=4.dp)){
-                    Box{NotificationFilter("时间顺序",if(ascending)"时间（早到晚）" else "时间（晚到早）"){sortMenu=true};DropdownMenu(sortMenu,{sortMenu=false},modifier=Modifier.hingeWindowTapFeedback()){listOf(true,false).forEach{value->DropdownMenuItem(text={Text(if(value)"时间（早到晚）" else "时间（晚到早）")},onClick={ascending=value;sortMenu=false})}}}
-                    Box{NotificationFilter("应用筛选",page["applications"].asRows().firstOrNull{it.text("packageName")==packageName}?.let{"${it.text("appName")}（${it.number("count")}）"}?:"全部应用"){appsMenu=true};DropdownMenu(appsMenu,{appsMenu=false},modifier=Modifier.hingeWindowTapFeedback()){DropdownMenuItem(text={Text("全部应用")},onClick={packageName="";appsMenu=false});page["applications"].asRows().forEach{app->DropdownMenuItem(text={Text("${app.text("appName")}（${app.number("count")}）")},onClick={packageName=app.text("packageName");appsMenu=false})}}}
+                    Box{NotificationFilter("时间顺序",if(ascending)"时间（早到晚）" else "时间（晚到早）"){sortMenu=true};ListMenu(menuHost,sortMenu,{sortMenu=false}){listOf(true,false).forEach{value->DropdownMenuItem(text={Text(if(value)"时间（早到晚）" else "时间（晚到早）")},onClick={ascending=value;sortMenu=false})}}}
+                    Box{NotificationFilter("应用筛选",page["applications"].asRows().firstOrNull{it.text("packageName")==packageName}?.let{"${it.text("appName")}（${it.number("count")}）"}?:"全部应用"){appsMenu=true};ListMenu(menuHost,appsMenu,{appsMenu=false}){DropdownMenuItem(text={Text("全部应用")},onClick={packageName="";appsMenu=false});page["applications"].asRows().forEach{app->DropdownMenuItem(text={Text("${app.text("appName")}（${app.number("count")}）")},onClick={packageName=app.text("packageName");appsMenu=false})}}}
                 }};Spacer(Modifier.height(12.dp))}
                 if(failure.isNotEmpty())item{OriginalCard(color=MaterialTheme.colorScheme.errorContainer){OriginalRow("读取通知历史失败",failure,"Symbols.error_outline_rounded",iconColor=MaterialTheme.colorScheme.onErrorContainer,titleStyle=MaterialTheme.typography.bodyLarge.copy(color=MaterialTheme.colorScheme.onErrorContainer),subtitleStyle=MaterialTheme.typography.bodyMedium.copy(color=MaterialTheme.colorScheme.onErrorContainer))}}
                 if(rows.isEmpty()&&!loading&&failure.isEmpty())item{OriginalCard{Column(Modifier.fillMaxWidth().padding(28.dp),horizontalAlignment=Alignment.CenterHorizontally){HIcon("Symbols.notifications_none_rounded",size=42.dp,color=MaterialTheme.colorScheme.primary);Spacer(Modifier.height(10.dp));Text("暂时没有符合条件的通知")}}}
@@ -131,8 +132,9 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
 @Composable fun OriginalHistory(model:HingeModel,back:()->Unit){
     var clear by remember{mutableStateOf(false)}
     Scaffold(topBar={TopAppBar(expandedHeight = 56.dp, title={Text("文件传输记录",style=MaterialTheme.typography.titleLarge)},navigationIcon={HingeBackButton(back)},actions={IconButton(onClick={clear=true},enabled=model.history.isNotEmpty()){HIcon("Icons.delete_sweep_outlined","清空本机记录")}})}){padding->
-        if(model.history.isEmpty())Box(Modifier.fillMaxSize().padding(padding).padding(32.dp),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){HIcon("Icons.history_rounded",size=56.dp,color=MaterialTheme.colorScheme.onSurfaceVariant);Spacer(Modifier.height(12.dp));Text("暂无文件传输记录",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(6.dp));Text("通过局域网或 Cloud Relay 收发文件后，记录会显示在这里。",textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant)}}
-        else LazyColumn(Modifier.padding(padding),contentPadding=PaddingValues(start=16.dp,top=12.dp,end=16.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        if(model.history.isEmpty()) return@Scaffold Box(Modifier.fillMaxSize().padding(padding).padding(32.dp),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){HIcon("Icons.history_rounded",size=56.dp,color=MaterialTheme.colorScheme.onSurfaceVariant);Spacer(Modifier.height(12.dp));Text("暂无文件传输记录",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(6.dp));Text("通过局域网或 Cloud Relay 收发文件后，记录会显示在这里。",textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant)}}
+        val list=rememberLucentListState()
+        LazyColumn(Modifier.padding(padding).smoothFeedTail(list),state=list,contentPadding=PaddingValues(start=16.dp,top=12.dp,end=16.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             items(model.history,key={it.text("id")}){row->
                 val status=row.text("status");val active=status in setOf("queued","transferring");val canOpen=row.text("localFilePath").isNotEmpty()||(row.text("direction")=="receive"&&status=="completed")
                 OriginalCard(Modifier.then(if(canOpen)Modifier.clickable{model.run{val path=row.text("localFilePath");if(path.isEmpty())model.message="这是旧记录，未保存本机文件位置，无法直接打开。" else when(model.api.call("openTransferHistoryFile",mapOf("path" to path))){"opened"->Unit;"missing"->model.message="文件已不存在或已被删除。";else->model.message="无法打开文件，请检查“默认应用”设置或文件访问权限。"}}}else Modifier)){

@@ -24,6 +24,23 @@ import org.robolectric.annotation.GraphicsMode
 class GuideTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun launcherUsesHingePaletteAndThemedMask() {
+        val app = RuntimeEnvironment.getApplication()
+        val icon = app.getDrawable(R.mipmap.ic_launcher) as android.graphics.drawable.AdaptiveIconDrawable
+        org.junit.Assert.assertNotNull(icon.monochrome)
+        val image = android.graphics.Bitmap.createBitmap(216, 216, android.graphics.Bitmap.Config.ARGB_8888)
+        icon.setBounds(0, 0, 216, 216)
+        icon.draw(android.graphics.Canvas(image))
+        val colors = IntArray(216 * 216)
+        image.getPixels(colors, 0, 216, 0, 0, 216, 216)
+        for (color in listOf(0xFF056C57, 0xFFFCDC8F, 0xFFFD5F3E, 0xFFFBC75C)) {
+            org.junit.Assert.assertTrue("Missing Hinge color " + color.toString(16),
+                colors.count { it == color.toInt() } > 12)
+        }
+    }
+
     @Test fun compatibleVersionShowsProcessRestartAndScopeWithoutClaimingActivation() {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
         var settings = 0

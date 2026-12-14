@@ -1,0 +1,257 @@
+package com.hinge.office
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pInfo
+import android.net.wifi.p2p.WifiP2pManager
+import android.os.Build
+import android.os.Looper
+import androidx.annotation.RequiresApi
+import java.io.Closeable
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal data class DirectGroup(val name: String, val password: String) {
+    init {
+        require(name.length <= 32 && name.matches(Regex("DIRECT-[a-zA-Z0-9]{2}.*")) &&
+            name.none { it.isISOControl() } && name.toByteArray().size <= 32 &&
+            name.toByteArray().decodeToString() == name) { "无效的 Wi-Fi 直连名称" }
+        require(password.length in 8..63 && password.all { it in ' '..'~' }) { "无效的 Wi-Fi 直连密码" }
+    }
+
+    override fun toString() = "DirectGroup(redacted)"
+
+    companion object {
+        fun fresh(): DirectGroup {
+            val random = SecureRandom()
+            fun hex(size: Int) = buildString(size) {
+                repeat(size) { append("0123456789abcdef"[random.nextInt(16)]) }
+            }
+            return DirectGroup("DIRECT-" + hex(16), hex(32))
+        }
+    }
+}
+
+// A group can be replaced while our Activity is in the background. Never unconditionally
+// remove the device's current group or cancel another application's negotiation.
+internal data class DirectIdentity(val name: String?, val hosting: Boolean, val iface: String?)
+
+internal class DirectAttempt(val group: DirectGroup, val hosting: Boolean) {
+    var accepted = false
+    var established: DirectIdentity? = null
+
+    fun matches(current: DirectIdentity?): Boolean =
+        accepted && current != null && current.name == group.name && current.hosting == hosting &&
+            (established == null || established == current)
+
+    fun canCancel(current: DirectIdentity?) =
+        accepted && !hosting && established == null && current == null
+}
+
+internal fun directOwnerMac(raw: String?): String? {
+    val mac = raw?.lowercase() ?: return null
+    if (!mac.matches(Regex("[0-9a-f]{2}(:[0-9a-f]{2}){5}")) ||
+        mac == "02:00:00:00:00:00" || mac == "00:00:00:00:00:00" ||
+        (mac.take(2).toInt(16) and 1) != 0) return null
+    return mac
+}
+
+internal class DirectPath(private val links: List<PhoneLink>, val mac: String?) {
+    fun accepts(address: InetAddress, local: InetAddress? = null) =
+        links.none { it.local == address } &&
+            links.any { (local == null || it.local == local) && it.accepts(address) }
+
+    companion object {
+        fun read(iface: String, mac: String?): DirectPath? {
+            val device = NetworkInterface.getByName(iface) ?: return null
+            if (!device.isUp || device.isLoopback || device.isPointToPoint) return null
+            val links = device.interfaceAddresses.mapNotNull {
+                val ip = it.address as? Inet4Address ?: return@mapNotNull null
+                val prefix = it.networkPrefixLength.toInt()
+                if (PhoneLink.eligible(ip, prefix)) PhoneLink(ip, prefix) else null
+            }
+            return if (links.isEmpty()) null else DirectPath(links, directOwnerMac(mac))
+        }
+    }
+}
+
+/** One temporary group per transfer. Only the framework channel and its callbacks use Main.
+ * Wi-Fi Direct stays local to the sockets involved, with no process-wide network binding.
+ */
+internal class PhoneDirect(context: Context) : Closeable {
+    private val app = context.applicationContext
+    private val used = AtomicBoolean()
+    private val closed = AtomicBoolean()
+    private val disconnected = CompletableDeferred<Unit>()
+    private var manager: WifiP2pManager? = null
+    private var channel: WifiP2pManager.Channel? = null
+    private var attempt: DirectAttempt? = null
+    @Volatile private var hostPath: DirectPath? = null
+
+    suspend fun host(): DirectGroup {
+        val group = DirectGroup.fresh()
+        establish(DirectAttempt(group, true))
+        return group
+    }
+
+    suspend fun join(group: DirectGroup): Inet4Address =
+        establish(DirectAttempt(group, false)) ?: throw IOException("未取得 Wi-Fi 直连地址")
+
+    fun ownerMac(): String? = if (closed.get()) null else hostPath?.mac
+
+    fun acceptsClient(address: InetAddress, localAddress: InetAddress? = null): Boolean =
+        !closed.get() && hostPath?.accepts(address, localAddress) == true
+
+    private suspend fun establish(request: DirectAttempt): Inet4Address? {
+        if (Build.VERSION.SDK_INT < 29 || !app.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)) {
+            throw IOException("此设备不支持自动直连，请连接同一 Wi-Fi")
+        }
+        if (!used.compareAndSet(false, true) || closed.get()) throw IOException("本次直连已结束，请重新选择设备")
+        try {
+            return withContext(Dispatchers.Main.immediate) {
+                if (closed.get()) throw IOException("已停止直连")
+                val result = withTimeoutOrNull(if (request.hosting) 18_000L else 35_000L) {
+                    connect(request)
+                } ?: throw IOException("Wi-Fi 直连超时，请让两部手机靠近后重试")
+                if (closed.get()) throw IOException("已停止直连")
+                if (request.hosting) hostPath = result.first
+                result.second
+            }
+        } catch (_: SecurityException) {
+            close()
+            throw IOException(if (Build.VERSION.SDK_INT >= 33) "请允许访问附近设备" else "请允许精确位置权限并打开定位")
+        } catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
+
+    // Only poll during group formation. Starting in Android 10 the corresponding broadcasts
+    // are non-sticky. Querying both snapshots also handles a connection completed before onSuccess.
+    @RequiresApi(29)
+    @SuppressLint("MissingPermission") // Checked per OS version below, revocation handled by establish().
+    private suspend fun connect(request: DirectAttempt): Pair<DirectPath, Inet4Address?> {
+        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
+            else Manifest.permission.ACCESS_FINE_LOCATION
+        if (app.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) throw SecurityException()
+        val service = app.getSystemService(WifiP2pManager::class.java)
+            ?: throw IOException("设备无法使用 Wi-Fi 直连")
+        val ch = service.initialize(app, Looper.getMainLooper()) { disconnected.complete(Unit) }
+            ?: throw IOException("系统未能启动 Wi-Fi 直连")
+        manager = service
+        channel = ch
+        val state = query<Int> { reply -> service.requestP2pState(ch) { reply(it) } }
+        if (state != WifiP2pManager.WIFI_P2P_STATE_ENABLED) throw IOException("请先开启 Wi-Fi，再重试直连")
+
+        suspend fun info() = query<WifiP2pInfo?> { reply -> service.requestConnectionInfo(ch) { reply(it) } }
+        suspend fun current() = query<WifiP2pGroup?> { reply -> service.requestGroupInfo(ch) { reply(it) } }
+        if (info()?.groupFormed != false || current() != null) {
+            throw IOException("已有 Wi-Fi 直连连接使用中，请稍后重试")
+        }
+
+        val config = WifiP2pConfig.Builder()
+            .setNetworkName(request.group.name)
+            .setPassphrase(request.group.password)
+            .enablePersistentMode(false)
+            .build()
+        attempt = request
+        val reason = query<Int?> { reply ->
+            val callback = object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    request.accepted = true
+                    reply(null)
+                }
+                override fun onFailure(reason: Int) = reply(reason)
+            }
+            if (request.hosting) service.createGroup(ch, config, callback) else service.connect(ch, config, callback)
+        }
+        if (reason != null) throw IOException(when (reason) {
+            WifiP2pManager.P2P_UNSUPPORTED -> "此设备不支持 Wi-Fi 直连"
+            WifiP2pManager.BUSY -> "系统的 Wi-Fi 直连正忙，请稍后重试"
+            else -> "系统无法建立 Wi-Fi 直连，请检查 Wi-Fi 和附近设备权限"
+        })
+
+        while (true) {
+            val status = info()
+            if (status?.groupFormed == true) {
+                val group = current()
+                if (group != null) {
+                    val identity = group.identity()
+                    if (!request.matches(identity) || status.isGroupOwner != request.hosting) {
+                        throw IOException("Wi-Fi 直连已变更，请重新选择设备")
+                    }
+                    val owner = status.groupOwnerAddress as? Inet4Address
+                    val path = identity.iface?.takeIf { it.isNotBlank() }?.let { iface ->
+                        withContext(Dispatchers.IO) { DirectPath.read(iface, group.owner?.deviceAddress) }
+                    }
+                    // On the host the framework may redact the owner IP and MAC.
+                    if (path != null && (request.hosting || (owner != null && path.accepts(owner)))) {
+                        request.established = identity
+                        return path to owner
+                    }
+                }
+            }
+            delay(350)
+        }
+    }
+
+    private suspend fun <T> query(send: ((T) -> Unit) -> Unit): T {
+        if (closed.get() || disconnected.isCompleted) throw IOException("Wi-Fi 直连已中断")
+        val answer = CompletableDeferred<T>()
+        send { answer.complete(it) }
+        return select {
+            disconnected.onAwait { throw IOException("Wi-Fi 直连已中断") }
+            answer.onAwait { it }
+        }
+    }
+
+    private fun WifiP2pGroup.identity() = DirectIdentity(networkName, isGroupOwner, getInterface())
+
+    @SuppressLint("MissingPermission") // Recheck membership. Revocation falls back to closing our channel.
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        hostPath = null
+        disconnected.complete(Unit)
+        if (Build.VERSION.SDK_INT < 29 || !used.get()) return
+        CoroutineScope(Dispatchers.Main.immediate).launch {
+            val service = manager ?: return@launch
+            val ch = channel ?: return@launch
+            val request = attempt
+            try {
+                if (request != null) withTimeoutOrNull(1_500L) {
+                    val response = CompletableDeferred<WifiP2pGroup?>()
+                    service.requestGroupInfo(ch) { response.complete(it) }
+                    val current = response.await()?.identity()
+                    when {
+                        request.matches(current) -> service.removeGroup(ch, null)
+                        request.canCancel(current) -> service.cancelConnect(ch, null)
+                        else -> Unit
+                    }
+                }
+            } catch (_: RuntimeException) {
+                // Channel closed or permission revoked during cleanup.
+            } finally {
+                runCatching { ch.close() }
+                channel = null
+                manager = null
+                attempt = null
+            }
+        }
+    }
+}

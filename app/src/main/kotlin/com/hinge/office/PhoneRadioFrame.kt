@@ -1,0 +1,137 @@
+package com.hinge.office
+
+import org.json.JSONObject
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/** Android 10+. No device addresses, credentials or persistent identities in Hinge advertising. */
+internal object PhoneRadioFrame {
+    val hinge = UUID.fromString("b09ebc0a-7f03-4d0e-a083-91847c332def")
+    val status = UUID.fromString("f8587747-e76b-43a4-8cdc-3baaf60495aa")
+    val invite = UUID.fromString("00bca1ea-e4bf-4d43-aafa-35db57523e16")
+    // Public MTA v1 interoperability fields documented by CatShare.
+    val alliance = UUID.fromString("00003331-0000-1000-8000-008123456789")
+    fun shortUuid(id: String) = UUID.fromString("0000$id-0000-1000-8000-00805f9b34fb")
+    val legacy = shortUuid("9955")
+    val state = shortUuid("9954")
+    val offer = shortUuid("9953")
+    val marker = shortUuid("01ff")
+    val name = shortUuid("ffff")
+    fun clean(input: String) = input.filterNot { it.isISOControl() || it.category == CharCategory.FORMAT ||
+        it == '\u2028' || it == '\u2029' }.trim().take(64)
+    private fun label(value: String, max: Int): ByteArray {
+        var trimmed = clean(value)
+        while (trimmed.toByteArray().size > max || trimmed.lastOrNull()?.isHighSurrogate() == true)
+            trimmed = trimmed.dropLast(1)
+        return trimmed.toByteArray()
+    }
+    fun beacon(pin: String, title: String): ByteArray =
+        ByteArray(4) { pin.substring(2 * it, 2 * it + 2).toInt(16).toByte() } + label(title, 9)
+    fun allianceName(id: ByteArray, title: String) = ByteArray(27).apply {
+        id.copyInto(this, 8, 0, 2)
+        label("Hinge $title", 15).copyInto(this, 10)
+        this[26] = 1
+    }
+    fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02X".format(it.toInt() and 255) }
+    fun realAddress(mac: String): Boolean =
+        mac.matches(Regex("(?i)[a-f0-9]{2}(:[a-f0-9]{2}){5}")) &&
+            mac != "02:00:00:00:00:00" && mac != "00:00:00:00:00:00" &&
+            mac.take(2).toInt(16) and 1 == 0
+}
+
+internal class PhoneInvitation(val group: DirectGroup, val port: Int, val alliance: Boolean) {
+    init { require(port in 1024..65535) }
+}
+
+/** Each receiving window and each outbound invitation uses a fresh P-256 key pair. */
+@androidx.annotation.RequiresApi(29)
+internal class PhoneRadioKey {
+    private val pair = KeyPairGenerator.getInstance("EC").apply {
+        initialize(ECGenParameterSpec("secp256r1"))
+    }.generateKeyPair()
+    private fun encode(data: ByteArray) = Base64.getEncoder().encodeToString(data)
+    private fun decode(data: String) = Base64.getDecoder().decode(data)
+    private val publicKey = encode(pair.public.encoded)
+
+    fun status(pin: String, alliance: Boolean): ByteArray = JSONObject().apply {
+        put("state", 0)
+        put("key", publicKey)
+        if (alliance) put("mac", "02:00:00:00:00:00")
+        else put("pin", pin)
+    }.toString().toByteArray()
+
+    private fun shared(remote: String): ByteArray {
+        require(remote.length in 110..160)
+        val der = decode(remote)
+        require(PhoneP256.canonical(der))
+        val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(der))
+        return KeyAgreement.getInstance("ECDH").run {
+            init(pair.private)
+            doPhase(key, true)
+            generateSecret().also { require(it.size == 32) }
+        }
+    }
+
+    private fun hinge(secret: ByteArray, pin: String, nonce: ByteArray, data: ByteArray, mode: Int): ByteArray {
+        require(nonce.size == 12 && pin.matches(Regex("[0-9A-F]{64}")))
+        val key = MessageDigest.getInstance("SHA-256").digest("Hinge Direct 1".toByteArray() + secret + pin.toByteArray())
+        return Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            updateAAD(pin.toByteArray())
+            doFinal(data)
+        }
+    }
+
+    // Only the legacy compatibility mode uses this transport format. Never authorize trust with it.
+    private fun legacy(secret: ByteArray, data: ByteArray, mode: Int) =
+        Cipher.getInstance("AES/CTR/NoPadding").run {
+            init(mode, SecretKeySpec(secret, "AES"), IvParameterSpec("0102030405060708".toByteArray()))
+            doFinal(data)
+        }
+
+    fun write(status: JSONObject, pin: String, group: DirectGroup, port: Int,
+              legacyMac: String? = null, senderId: String = ""): ByteArray {
+        require(status.getInt("state") == 0 && port in 1024..65535)
+        val secret = shared(status.getString("key"))
+        val output = JSONObject().put("key", publicKey)
+        if (legacyMac == null) {
+            require(status.getString("pin") == pin)
+            val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            val bytes = JSONObject().put("ssid", group.name).put("psk", group.password).put("port", port)
+                .toString().toByteArray()
+            output.put("iv", encode(nonce)).put("data", encode(hinge(secret, pin, nonce, bytes, Cipher.ENCRYPT_MODE)))
+        } else {
+            require(PhoneRadioFrame.realAddress(legacyMac))
+            fun field(text: String) = encode(legacy(secret, text.toByteArray(), Cipher.ENCRYPT_MODE))
+            output.put("id", senderId).put("ssid", field(group.name)).put("psk", field(group.password))
+                .put("mac", field(legacyMac)).put("port", port)
+        }
+        return output.toString().toByteArray().also { require(it.size <= 512) }
+    }
+
+    fun read(bytes: ByteArray, pin: String, alliance: Boolean): PhoneInvitation {
+        require(bytes.size in 1..512)
+        val data = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+        val secret = shared(data.getString("key"))
+        if (alliance) {
+            fun field(key: String) = legacy(secret, decode(data.getString(key)), Cipher.DECRYPT_MODE)
+                .decodeToString(throwOnInvalidSequence = true)
+            require(PhoneRadioFrame.realAddress(field("mac")))
+            return PhoneInvitation(DirectGroup(field("ssid"), field("psk")), data.getInt("port"), true)
+        }
+        val plain = hinge(secret, pin, decode(data.getString("iv")), decode(data.getString("data")), Cipher.DECRYPT_MODE)
+        val body = JSONObject(String(plain, Charsets.UTF_8))
+        return PhoneInvitation(DirectGroup(body.getString("ssid"), body.getString("psk")), body.getInt("port"), false)
+    }
+}

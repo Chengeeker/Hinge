@@ -233,6 +233,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         row("存储设置",null,"folder_special","存储路径")
     }
     section("手机服务") {
+        row("手机互传","蓝牙直连、陌生设备与免确认接收","nearby_share")
         row("投屏与远控",null,"cast")
         row("无线 ADB","扫码或使用配对码连接电脑","adb")
         row("剪贴板同步","同步手机与电脑之间复制的文字","content_paste")

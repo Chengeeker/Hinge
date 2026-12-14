@@ -121,4 +121,37 @@ class PhoneTlsTest {
             }
         }
     }
+
+    @Test(timeout = 30_000) fun onlyUpgradedPeersSendAndVerifyTheApplicationKey() {
+        val sender = HeldCertificate.Builder().commonName("Sender").ecdsa256().build().keyPair
+        val files = listOf(mapOf("name" to "notes.txt", "sizeBytes" to 1L))
+        for ((oldSender, oldReceiver) in listOf(false to false, true to false, false to true)) {
+            val signed = !oldSender && !oldReceiver
+            val code = CompletableFuture<String>()
+            val received = folder.newFolder()
+            identity("Receiver").use { receiver ->
+                loopback({ raw ->
+                    receiver.accept(raw).use { tls ->
+                        val session = if (oldReceiver) null else PhoneTls.negotiate(tls, receiver.pin)
+                        val current = session?.code ?: PhoneTls.checkCode(tls, receiver.pin)
+                        PhoneWire.receive(tls, { request ->
+                            assertEquals(code.get(5, TimeUnit.SECONDS), current)
+                            val expected = if (signed) DesktopClientIdentity.fingerprint(sender.public.encoded) else null
+                            assertEquals(expected, request.verifiedId)
+                            true
+                        }, { received }, session) { _, _, _ -> }
+                    }
+                }) { raw ->
+                    PhoneTls.connect(raw, receiver.pin).use { tls ->
+                        val session = if (oldSender) null else PhoneTls.negotiate(tls, receiver.pin)
+                        code.complete(session?.code ?: PhoneTls.checkCode(tls, receiver.pin))
+                        assertEquals(signed, session?.signedOffers == true)
+                        PhoneWire.send(tls, "Sender", files, { ByteArrayInputStream(byteArrayOf(8)) }, session,
+                            signingKey = { check(signed); sender }) { _, _, _ -> }
+                    }
+                }
+            }
+            assertArrayEquals(byteArrayOf(8), File(received, "notes.txt").readBytes())
+        }
+    }
 }

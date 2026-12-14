@@ -6,6 +6,8 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -56,11 +58,13 @@ import androidx.compose.ui.unit.dp
     items: List<PhoneItem>, phones: List<PhoneTarget>, ready: List<ShareRow>, recent: List<ShareRow>,
     error: String, relay: Boolean, onPhone: (PhoneTarget) -> Unit, onDesktop: (String) -> Unit,
     retry: () -> Unit, wifi: () -> Unit,
+    radio: (@Composable () -> Unit)? = null,
 ) {
     ShareFiles(items)
     OriginalSectionHeading("附近的手机")
+    if (radio != null) radio()
     if (phones.isEmpty()) {
-        Text(error.ifBlank { "让对方在 Hinge 点「接收文件」，两部手机连接同一 Wi-Fi 或热点。" },
+        Text(error.ifBlank { "请让对方打开「接收文件」。也可连接同一 Wi-Fi 或热点。" },
             color = if (error.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
         if (error.isBlank()) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
         Row {
@@ -108,6 +112,7 @@ import androidx.compose.ui.unit.dp
     val stage = share.stage
     var restart by remember { mutableIntStateOf(0) }
     var openError by remember(stage) { mutableStateOf("") }
+    var trust by remember(share.offer) { mutableStateOf(false) }
     val initialized = model.initialized
     LaunchedEffect(stage, model.foreground, initialized, restart) {
         if (initialized && model.foreground) {
@@ -119,6 +124,7 @@ import androidx.compose.ui.unit.dp
         PhoneStage.Preparing -> "正在准备文件"
         PhoneStage.Choose -> "发送到"
         PhoneStage.Visible -> "接收文件"
+        PhoneStage.Connecting -> "正在连接"
         PhoneStage.Confirm -> "收到分享请求"
         PhoneStage.Waiting -> "等待对方接收"
         PhoneStage.Sending -> "正在发送"
@@ -147,29 +153,55 @@ import androidx.compose.ui.unit.dp
                         remember(share.files) { share.files.map { PhoneItem(it.text("name"), it.number("sizeBytes"), it.text("mimeType")) } },
                         share.targets, model.ready, model.recentDevices, share.notice,
                         model.settings["cloudRelay"].asMap()["enabled"] == true, share::send, share::desktop, { restart++ },
-                        { runCatching { model.activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } })
+                        { runCatching { model.activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } },
+                        radio = { PhoneRadioPanel(model, false) })
                     PhoneStage.Visible -> {
                         Text(model.identity.text("name"), style = MaterialTheme.typography.titleLarge)
                         if (share.pin.isNotEmpty()) Text("设备码 ${share.pin.take(8)}", color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleMedium)
                         Text("请在另一部手机上分享给 Hinge，再选择这台手机。保持此页打开，最多可见 10 分钟。")
+                        PhoneRadioPanel(model, true)
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
                     }
-                    PhoneStage.Confirm -> share.offer?.let { PhoneConfirmation(it, share.code) }
+                    PhoneStage.Connecting -> {
+                        Text(share.connection)
+                        HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    PhoneStage.Confirm -> share.offer?.let { request ->
+                        if (share.allianceCount > 0) {
+                            Text("互传联盟 · " + request.sender, style = MaterialTheme.typography.titleMedium)
+                            Text("请当面确认来源，陌生设备无法验证身份。")
+                            Text(request.items.first().name, style = MaterialTheme.typography.titleMedium)
+                            Text("共 ${share.allianceCount} 个文件 · ${formatBytes(request.items.first().size)}")
+                        } else {
+                            PhoneConfirmation(request, share.code)
+                            if (request.verifiedId != null) Row(Modifier.fillMaxWidth()
+                                .toggleable(trust, role = Role.Checkbox, onValueChange = { trust = it })
+                                .heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(trust, null, Modifier.padding(end = 12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("信任这台手机")
+                                    Text("下次打开接收页时自动接收，可在设置中移除。",
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
                     PhoneStage.Waiting -> {
                         Text(share.peer, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
                         if (share.code.isNotBlank()) Verification(share.code)
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                     PhoneStage.Receiving, PhoneStage.Sending -> {
-                        val item = share.offer?.items?.getOrNull(share.index)
+                        val item = share.allianceItem ?: share.offer?.items?.getOrNull(share.index)
                         val row = share.files.getOrNull(share.index).orEmpty()
                         val total = item?.size ?: row.number("sizeBytes")
                         Text(share.peer, style = MaterialTheme.typography.titleMedium)
                         Text(item?.name ?: row.text("name"), maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
                         HingeLinearProgressIndicator(progress = { (share.bytes.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth())
-                        Text("${share.index + 1} / ${share.offer?.items?.size ?: share.files.size}　${formatBytes(share.bytes)} / ${formatBytes(total)}")
+                        val count = share.allianceCount.takeIf { it > 0 } ?: share.offer?.items?.size ?: share.files.size
+                        Text("${share.index + 1} / $count　${formatBytes(share.bytes)} / ${formatBytes(total)}")
                     }
                     PhoneStage.Done, PhoneStage.Failed -> {
                         Text(share.notice, color = if (stage == PhoneStage.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
@@ -191,7 +223,7 @@ import androidx.compose.ui.unit.dp
                 verticalAlignment = Alignment.CenterVertically) {
                 if (stage == PhoneStage.Confirm) {
                     TextButton(onClick = { share.decide(false) }) { Text("拒绝") }
-                    HingeFilledButton(onClick = { share.decide(true) }) { Text("接收") }
+                    HingeFilledButton(onClick = { share.decide(true, trust) }) { Text("接收") }
                 } else if (stage == PhoneStage.Done || stage == PhoneStage.Failed) {
                     if (share.canReselect) TextButton(onClick = share::reselect) { Text("重选设备") }
                     else TextButton(onClick = { share.close(); history() }) { Text("传输记录") }

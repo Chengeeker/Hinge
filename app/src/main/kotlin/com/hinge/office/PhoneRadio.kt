@@ -1,0 +1,287 @@
+@file:Suppress("DEPRECATION")
+package com.hinge.office
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.*
+import android.bluetooth.le.*
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.ParcelUuid
+import android.os.SystemClock
+import androidx.annotation.RequiresApi
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import org.json.JSONObject
+import java.io.IOException
+import java.security.SecureRandom
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal enum class RadioKind { Hinge, Alliance, Wlan }
+internal data class RadioPeer(val device: BluetoothDevice, val kind: RadioKind, val label: String, val token: String)
+
+internal fun radioPermissions(api: Int, receiving: Boolean): Array<String> = buildList {
+    if (api >= 31) {
+        add(Manifest.permission.BLUETOOTH_CONNECT)
+        add(if (receiving) Manifest.permission.BLUETOOTH_ADVERTISE else Manifest.permission.BLUETOOTH_SCAN)
+    }
+    if (api >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
+    else if (api >= 29) {
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+}.toTypedArray()
+
+internal fun Context.canDirect() = Build.VERSION.SDK_INT >= 29 &&
+    packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) &&
+    packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)
+internal fun Context.radioGranted(receiving: Boolean) = canDirect() &&
+    radioPermissions(Build.VERSION.SDK_INT, receiving).all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+internal class PhoneGattFragments {
+    private val bytes = ByteArray(512)
+    private var size = 0
+    fun append(offset: Int, value: ByteArray): Boolean {
+        if (offset != size || value.isEmpty() || value.size > bytes.size - size) return false
+        value.copyInto(bytes, size)
+        size += value.size
+        return true
+    }
+    fun result() = bytes.copyOf(size)
+}
+
+@RequiresApi(29)
+@SuppressLint("MissingPermission") // Checked at both entry points. Revocation only stops the radio path.
+internal class PhoneRadio(private val context: Context) {
+    private val manager get() = context.getSystemService(BluetoothManager::class.java)
+    private val adapter get() = manager?.adapter?.takeIf { it.isEnabled }
+        ?: throw IOException("请打开蓝牙，或使用同一 Wi-Fi")
+    private val frame = PhoneRadioFrame
+
+    private fun peer(result: ScanResult, allowAlliance: Boolean): RadioPeer? {
+        val record = result.scanRecord ?: return null
+        fun field(uuid: UUID) = record.getServiceData(ParcelUuid(uuid))
+        val data = field(frame.hinge)
+        if (data != null && data.size in 4..13) {
+            val label = frame.clean(String(data, 4, data.size - 4, Charsets.UTF_8)).ifBlank { "Hinge" }
+            return RadioPeer(result.device, RadioKind.Hinge, label, frame.hex(data.copyOf(4)))
+        }
+        if (!allowAlliance) return null
+        val id = field(frame.shortUuid("3333"))
+        val title = field(frame.shortUuid("3334"))
+        if (id != null && id.size in 14..32 &&
+            String(id, Charsets.UTF_8).split('-').getOrNull(1) in listOf("r", "sr")) {
+            return RadioPeer(result.device, RadioKind.Wlan, frame.clean(title?.let { String(it, Charsets.UTF_8) } ?: record.deviceName.orEmpty())
+                .ifBlank { "互传设备" }, frame.hex(id).take(8))
+        }
+        val raw = field(frame.name) ?: return null
+        if (raw.size < 26 || record.serviceUuids?.contains(ParcelUuid(frame.alliance)) != true) return null
+        val label = frame.clean(String(raw, 10, 16, Charsets.UTF_8)).ifBlank { "互传设备" }
+        return RadioPeer(result.device, RadioKind.Alliance, label, frame.hex(raw.copyOfRange(8, 10)))
+    }
+
+    suspend fun scan(alliance: Boolean, show: (List<RadioPeer>) -> Unit) = coroutineScope {
+        require(context.radioGranted(false))
+        val scanner = adapter.bluetoothLeScanner ?: throw IOException("蓝牙搜索暂不可用")
+        val found = ConcurrentHashMap<Pair<BluetoothDevice, RadioKind>, Pair<RadioPeer, Long>>()
+        val failure = CompletableDeferred<Unit>()
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val row = runCatching { peer(result, alliance) }.getOrNull() ?: return
+                val id = row.device to row.kind
+                if (found.size < 32 || found.containsKey(id)) found[id] = row to SystemClock.elapsedRealtime()
+            }
+            override fun onScanFailed(errorCode: Int) { failure.complete(Unit) }
+        }
+        val filters = buildList {
+            add(ScanFilter.Builder().setServiceUuid(ParcelUuid(frame.hinge)).build())
+            if (alliance) {
+                add(ScanFilter.Builder().setServiceUuid(ParcelUuid(frame.alliance)).build())
+                add(ScanFilter.Builder().setServiceData(ParcelUuid(frame.shortUuid("3333")), byteArrayOf()).build())
+            }
+        }
+        try {
+            scanner.startScan(filters, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), callback)
+            var shown = emptyList<RadioPeer>()
+            while (isActive) {
+                if (failure.isCompleted) throw IOException("蓝牙搜索未启动，请稍后再试")
+                val now = SystemClock.elapsedRealtime()
+                found.forEach { (key, value) -> if (now - value.second > 8500) found.remove(key, value) }
+                val rows = found.values.map { it.first }.sortedBy { it.label }
+                if (rows != shown) { shown = rows; show(rows) }
+                delay(400)
+            }
+        } finally { runCatching { scanner.stopScan(callback) } }
+    }
+
+    /** Only the selected peer gets the credentials of this temporary group. */
+    suspend fun invite(peer: RadioPeer, group: DirectGroup, port: Int, mac: String?, senderId: String): String {
+        require(context.radioGranted(false))
+        val alliance = peer.kind == RadioKind.Alliance
+        if (alliance && mac == null) throw IOException("系统隐藏了 Wi-Fi 直连地址。请改用同网络互传，或在手机互传设置中填写本机直连地址")
+        val events = Channel<Pair<String, ByteArray>>(12)
+        val callback = object : BluetoothGattCallback() {
+            fun finish(step: String, status: Int, value: ByteArray = byteArrayOf()) {
+                if (status == BluetoothGatt.GATT_SUCCESS) events.trySend(step to value)
+                else events.close(IOException("蓝牙协商失败，请重试"))
+            }
+            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                if (newState == BluetoothProfile.STATE_CONNECTED) finish("open", status)
+                else if (newState == BluetoothProfile.STATE_DISCONNECTED) events.close(IOException("蓝牙连接已断开"))
+            }
+            override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) { finish("mtu", status) }
+            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) { finish("services", status) }
+            @Deprecated("Older Android")
+            override fun onCharacteristicRead(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+                finish("read", status, characteristic.value?.clone() ?: byteArrayOf())
+            }
+            override fun onCharacteristicRead(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+                finish("read", status, value)
+            }
+            override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+                finish("write", status)
+            }
+        }
+        suspend fun await(name: String): ByteArray {
+            while (true) {
+                val event = events.receive()
+                if (event.first == name) return event.second
+            }
+        }
+        val gatt = peer.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            ?: throw IOException("无法连接蓝牙设备")
+        try {
+            return withTimeoutOrNull(20_000) {
+                await("open")
+                if (gatt.requestMtu(512)) await("mtu")
+                check(gatt.discoverServices()) { "无法读取对方的蓝牙服务" }
+                await("services")
+                val service = gatt.getService(if (alliance) frame.legacy else frame.hinge)
+                    ?: throw IOException("对方未开启对应的接收服务")
+                val read = service.getCharacteristic(if (alliance) frame.state else frame.status)
+                val write = service.getCharacteristic(if (alliance) frame.offer else frame.invite)
+                check(read != null && write != null && gatt.readCharacteristic(read)) { "对方不支持当前互传协议" }
+                val status = JSONObject(String(await("read"), Charsets.UTF_8))
+                val pin = if (alliance) "" else status.getString("pin").also {
+                    check(it.startsWith(peer.token)) { "设备码已变化，请重新选择" }
+                }
+                check(status.optString("key").isNotBlank()) { "对方不支持加密交换直连信息" }
+                val data = PhoneRadioKey().write(status, pin, group, port, if (alliance) mac else null, senderId)
+                write.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                write.value = data
+                check(gatt.writeCharacteristic(write)) { "无法发送直连邀请" }
+                await("write")
+                pin
+            } ?: throw IOException("蓝牙连接超时，请重新选择手机")
+        } finally {
+            runCatching { gatt.disconnect() }
+            runCatching { gatt.close() }
+        }
+    }
+
+    /** Close both advertisements and GATT before switching to a file-transfer session. */
+    suspend fun listen(name: String, pin: String, alliance: Boolean, onError: (String) -> Unit,
+                       offer: (PhoneInvitation) -> Boolean): Unit = coroutineScope {
+        require(context.radioGranted(true))
+        val advertiser = adapter.bluetoothLeAdvertiser ?: throw IOException("本机无法发送蓝牙广播")
+        val keys = PhoneRadioKey()
+        val legacyKeys = if (alliance) PhoneRadioKey() else null
+        val info = keys.status(pin, false)
+        val legacyInfo = legacyKeys?.status("", true)
+        val registered = Channel<Pair<UUID, Int>>(2)
+        val fragments = mutableMapOf<BluetoothDevice, Pair<UUID, PhoneGattFragments>>()
+        val completed = AtomicBoolean()
+        lateinit var server: BluetoothGattServer
+        fun deliver(id: UUID, data: ByteArray): Boolean = runCatching {
+            if (completed.get()) return false
+            val other = id == frame.offer
+            val key = if (other) legacyKeys ?: return false else keys
+            val parsed = key.read(data, pin, other)
+            if (!completed.compareAndSet(false, true)) return false
+            var accepted = false
+            try { offer(parsed).also { accepted = it } }
+            finally { if (!accepted) completed.set(false) }
+        }.getOrDefault(false)
+        val callback = object : BluetoothGattServerCallback() {
+            override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+                registered.trySend(service.uuid to status)
+            }
+            override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+                if (newState == BluetoothProfile.STATE_DISCONNECTED) synchronized(fragments) { fragments.remove(device) }
+            }
+            override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int,
+                                                       characteristic: BluetoothGattCharacteristic) {
+                val data = when (characteristic.uuid) {
+                    frame.status -> info
+                    frame.state -> legacyInfo
+                    else -> null
+                }
+                val bytes = data?.takeIf { offset in 0..it.size }?.let { it.copyOfRange(offset, it.size) }
+                runCatching { server.sendResponse(device, requestId, if (bytes != null) 0 else 7, offset, bytes) }
+            }
+            override fun onCharacteristicWriteRequest(device: BluetoothDevice, requestId: Int,
+                    characteristic: BluetoothGattCharacteristic, preparedWrite: Boolean, responseNeeded: Boolean,
+                    offset: Int, value: ByteArray) {
+                val id = characteristic.uuid
+                val valid = id == frame.invite || (id == frame.offer && alliance)
+                val ok = valid && if (preparedWrite) synchronized(fragments) {
+                    if (fragments.size >= 8 && !fragments.containsKey(device)) false else {
+                        val item = fragments.getOrPut(device) { id to PhoneGattFragments() }
+                        (item.first == id && item.second.append(offset, value)).also { if (!it) fragments.remove(device) }
+                    }
+                } else offset == 0 && deliver(id, value)
+                if (responseNeeded) runCatching {
+                    server.sendResponse(device, requestId, if (ok) 0 else 13, offset, if (preparedWrite && ok) value else null)
+                }
+            }
+            override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
+                val item = synchronized(fragments) { fragments.remove(device) }
+                val ok = !execute || (item != null && deliver(item.first, item.second.result()))
+                runCatching { server.sendResponse(device, requestId, if (ok) 0 else 13, 0, null) }
+            }
+        }
+        server = manager?.openGattServer(context, callback) ?: throw IOException("蓝牙接收服务暂不可用")
+        val ads = mutableListOf<AdvertiseCallback>()
+        suspend fun register(legacy: Boolean) {
+            val uuid = if (legacy) frame.legacy else frame.hinge
+            val svc = BluetoothGattService(uuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+            svc.addCharacteristic(BluetoothGattCharacteristic(if (legacy) frame.state else frame.status,
+                BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ))
+            svc.addCharacteristic(BluetoothGattCharacteristic(if (legacy) frame.offer else frame.invite,
+                BluetoothGattCharacteristic.PROPERTY_WRITE, BluetoothGattCharacteristic.PERMISSION_WRITE))
+            check(server.addService(svc) && withTimeoutOrNull(4000) { registered.receive() } == (uuid to 0)) {
+                "无法注册接收服务"
+            }
+            val ad = AdvertiseData.Builder()
+                .addServiceUuid(ParcelUuid(if (legacy) frame.alliance else frame.hinge))
+            val reply = AdvertiseData.Builder()
+            if (legacy) {
+                val id = ByteArray(2).also { SecureRandom().nextBytes(it) }
+                ad.addServiceData(ParcelUuid(frame.marker), id.copyOf(6))
+                reply.addServiceData(ParcelUuid(frame.name), frame.allianceName(id, name))
+            } else reply.addServiceData(ParcelUuid(frame.hinge), frame.beacon(pin, name))
+            val adCallback = object : AdvertiseCallback() {
+                override fun onStartFailure(errorCode: Int) {
+                    onError(if (legacy) "互传联盟广播不可用" else "蓝牙广播不可用，可使用同一 Wi-Fi")
+                }
+            }
+            ads.add(adCallback)
+            advertiser.startAdvertising(AdvertiseSettings.Builder().setConnectable(true)
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED).build(), ad.build(), reply.build(), adCallback)
+        }
+        try {
+            register(false)
+            if (alliance) try { register(true) } catch (e: Exception) {
+                ensureActive()
+                onError("无法同时开启互传联盟广播")
+            }
+            awaitCancellation()
+        } finally {
+            ads.forEach { runCatching { advertiser.stopAdvertising(it) } }
+            runCatching { server.close() }
+        }
+    }
+}

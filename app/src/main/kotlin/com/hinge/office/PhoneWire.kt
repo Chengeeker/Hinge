@@ -1,6 +1,7 @@
 package com.hinge.office
 
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -10,18 +11,20 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
+import java.security.KeyPair
 import java.security.MessageDigest
 
 internal data class PhoneItem(val name: String, val size: Long, val mime: String)
-internal data class PhoneOffer(val sender: String, val items: List<PhoneItem>)
+internal data class PhoneOffer(val sender: String, val items: List<PhoneItem>, val verifiedId: String? = null)
 
 /**
- * One batch per caller-owned, authenticated socket. HPF1 sends a bounded manifest,
- * waits for explicit consent, then sends each file and waits for its save receipt.
+ * One batch per TLS connection. Only HPF2 can prove the sender's identity.
+ * Both versions wait for consent, then transfer each file with a save receipt.
  * No peer-supplied paths, resume offsets, workspace commands or automatic retries.
  */
 internal object PhoneWire {
     private const val MAGIC = 0x48504631 // HPF1
+    private const val SIGNED = 0x48504632 // HPF2
     private const val DECLINED = 0
     private const val ACCEPTED = 1
     private const val SAVED = 2
@@ -41,6 +44,8 @@ internal object PhoneWire {
         sender: String,
         files: List<Map<String, Any?>>,
         openStream: ((Map<String, Any?>) -> InputStream)? = null,
+        session: PhoneSession? = null,
+        signingKey: () -> KeyPair = PhoneProof::signingKey,
         progress: (index: Int, bytes: Long, saved: File?) -> Unit,
     ) {
         validateCount(files.size)
@@ -59,17 +64,19 @@ internal object PhoneWire {
                 (row["mimeType"] as? String).orEmpty().ifBlank { "application/octet-stream" },
             )
         }
-        validate(PhoneOffer(sender, items))
+        val offer = PhoneOffer(sender, items)
+        validate(offer)
         val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
         val input = DataInputStream(socket.getInputStream())
         socket.soTimeout = DECISION_TIMEOUT_MS
-        output.writeInt(MAGIC)
-        output.writeShort(items.size)
-        output.writeText(sender)
-        for (item in items) {
-            output.writeText(item.name)
-            output.writeLong(item.size)
-            output.writeText(item.mime)
+        val header = manifest(offer)
+        if (session?.signedOffers == true) {
+            output.writeInt(SIGNED)
+            output.write(header)
+            PhoneProof.write(output, signingKey(), session, header)
+        } else {
+            output.writeInt(MAGIC)
+            output.write(header)
         }
         output.flush()
         when (input.readUnsignedByte()) {
@@ -103,12 +110,15 @@ internal object PhoneWire {
         socket: Socket,
         decide: (PhoneOffer) -> Boolean,
         directory: (PhoneItem) -> File,
+        session: PhoneSession? = null,
         progress: (index: Int, bytes: Long, saved: File?) -> Unit,
     ) {
         socket.soTimeout = IO_TIMEOUT_MS
         val input = DataInputStream(socket.getInputStream())
         val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
-        if (input.readInt() != MAGIC) throw IOException("不支持的手机互传协议")
+        val version = input.readInt()
+        if (version != MAGIC && (version != SIGNED || session?.signedOffers != true))
+            throw IOException("不支持的手机互传协议")
         val count = input.readUnsignedShort()
         validateCount(count)
         val sender = input.readText(SENDER_BYTES)
@@ -116,7 +126,11 @@ internal object PhoneWire {
             PhoneItem(input.readText(NAME_BYTES), input.readLong(), input.readText(MIME_BYTES))
         })
         validate(offer)
-        val accepted = decide(offer)
+        // No ID is accepted from a name, LAN/BLE discovery, or a previous connection.
+        val request = if (version == SIGNED) {
+            offer.copy(verifiedId = PhoneProof.verify(input, checkNotNull(session), manifest(offer)))
+        } else offer
+        val accepted = decide(request)
         output.writeByte(if (accepted) ACCEPTED else DECLINED)
         output.flush()
         if (!accepted) return
@@ -168,7 +182,7 @@ internal object PhoneWire {
         }
     }
 
-    private fun publish(temp: File, directory: File, name: String): File {
+    internal fun publish(temp: File, directory: File, name: String): File {
         val split = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
         val stem = name.substring(0, split)
         val extension = name.substring(split)
@@ -213,7 +227,8 @@ internal object PhoneWire {
         if (count !in 1..MAX_ITEMS) throw IOException("每次可分享 1 至 $MAX_ITEMS 个文件")
     }
 
-    private fun validate(offer: PhoneOffer) {
+    internal fun validate(offer: PhoneOffer) {
+        validateCount(offer.items.size)
         fun valid(text: String, limit: Int) = text.isNotBlank() && text.length <= limit &&
             text.toByteArray().size <= limit && text.none {
                 it.isISOControl() || it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069'
@@ -228,6 +243,20 @@ internal object PhoneWire {
             ) throw IOException("文件名过长或包含不支持的字符")
             if (!valid(item.mime, MIME_BYTES)) throw IOException("无效的文件类型")
         }
+    }
+
+    private fun manifest(offer: PhoneOffer): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use { out ->
+            out.writeShort(offer.items.size)
+            out.writeText(offer.sender)
+            for (item in offer.items) {
+                out.writeText(item.name)
+                out.writeLong(item.size)
+                out.writeText(item.mime)
+            }
+        }
+        return bytes.toByteArray()
     }
 
     private fun DataOutputStream.writeText(value: String) {

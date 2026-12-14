@@ -1,0 +1,201 @@
+package com.hinge.office
+
+import android.Manifest
+import java.security.GeneralSecurityException
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** JVM checks exercise the actual BLE wire encoding. No Bluetooth stack is emulated. */
+class PhoneRadioTest {
+    private val frame = PhoneRadioFrame
+    private val pin = "A7B2C3D4".repeat(8)
+    private val group = DirectGroup("DIRECT-xy-文件", "only for unit tests")
+    private val mac = "02:11:22:33:aa:bb"
+    private val port = 55439
+
+    private fun json(bytes: ByteArray) = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+
+    @Test fun hingeInvitationUsesFreshKeysAndNoncesAndProtectsTheGroupParameters() {
+        val receiver = PhoneRadioKey()
+        val sender = PhoneRadioKey()
+        val status = json(receiver.status(pin, false))
+        assertEquals(pin, status.getString("pin"))
+        assertFalse(status.has("mac"))
+        val original = sender.write(status, pin, group, port)
+        val packet = json(original)
+        val second = json(sender.write(status, pin, group, port))
+        assertNotEquals(packet.getString("iv"), second.getString("iv"))
+        assertNotEquals(packet.getString("data"), second.getString("data"))
+        assertNotEquals(packet.getString("key"), status.getString("key"))
+        assertEquals(12, Base64.getDecoder().decode(packet.getString("iv")).size)
+        assertTrue(original.size <= 512)
+        for (field in listOf("ssid", "psk", "mac", "port", "id")) assertFalse(packet.has(field))
+        assertFalse(original.decodeToString().contains(group.password))
+        val received = receiver.read(original, pin, false)
+        assertEquals(group, received.group)
+        assertEquals(port, received.port)
+        assertFalse(received.alliance)
+    }
+
+    @Test fun tamperingChangingThePinOrReopeningTheReceiverInvalidatesTheGcmInvitation() {
+        val receiver = PhoneRadioKey()
+        val sender = PhoneRadioKey()
+        val status = json(receiver.status(pin, false))
+        val bytes = sender.write(status, pin, group, port)
+        val wrongPin = pin.take(8) + "F".repeat(56)
+        assertThrows(IllegalArgumentException::class.java) { sender.write(status, wrongPin, group, port) }
+        assertThrows(GeneralSecurityException::class.java) { receiver.read(bytes, wrongPin, false) }
+        assertThrows(GeneralSecurityException::class.java) { PhoneRadioKey().read(bytes, pin, false) }
+        for (field in listOf("iv", "data")) {
+            val packet = json(bytes)
+            val raw = Base64.getDecoder().decode(packet.getString(field))
+            raw[0] = (raw[0].toInt() xor 1).toByte()
+            packet.put(field, Base64.getEncoder().encodeToString(raw))
+            assertThrows(GeneralSecurityException::class.java) {
+                receiver.read(packet.toString().toByteArray(), pin, false)
+            }
+        }
+    }
+
+    @Test fun rejectInvalidSizePortKeyAndBusyReceiverBeforeJoining() {
+        val receiver = PhoneRadioKey()
+        val sender = PhoneRadioKey()
+        val status = json(receiver.status(pin, false))
+        for (size in listOf(0, 513)) {
+            assertThrows(IllegalArgumentException::class.java) { receiver.read(ByteArray(size), pin, false) }
+        }
+        for (invalid in listOf(-1, 0, 1023, 65536)) {
+            assertThrows(IllegalArgumentException::class.java) { sender.write(status, pin, group, invalid) }
+            assertThrows(IllegalArgumentException::class.java) { PhoneInvitation(group, invalid, true) }
+        }
+        status.put("state", 1)
+        assertThrows(IllegalArgumentException::class.java) { sender.write(status, pin, group, port) }
+        status.put("state", 0).put("key", "invalid")
+        assertThrows(IllegalArgumentException::class.java) { sender.write(status, pin, group, port) }
+    }
+
+    @Test fun independentlyConstructedAllianceV1InvitationUsesSeparateFieldsAndNoHingePin() {
+        val receiver = PhoneRadioKey()
+        val status = json(receiver.status("", true))
+        assertFalse(status.has("pin"))
+        val pair = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val remote = KeyFactory.getInstance("EC")
+            .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(status.getString("key"))))
+        val secret = KeyAgreement.getInstance("ECDH").run {
+            init(pair.private)
+            doPhase(remote, true)
+            generateSecret()
+        }
+        fun field(text: String): String = Cipher.getInstance("AES/CTR/NoPadding").run {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(secret, "AES"),
+                IvParameterSpec("0102030405060708".toByteArray()))
+            Base64.getEncoder().encodeToString(doFinal(text.toByteArray()))
+        }
+        val packet = JSONObject()
+            .put("key", Base64.getEncoder().encodeToString(pair.public.encoded))
+            .put("id", "1a2b").put("ssid", field(group.name)).put("psk", field(group.password))
+            .put("mac", field(mac)).put("port", port)
+        val bytes = packet.toString().toByteArray()
+        val invitation = receiver.read(bytes, "", true)
+        assertTrue(invitation.alliance)
+        assertEquals(group, invitation.group)
+        assertEquals(port, invitation.port)
+        assertThrows(Exception::class.java) { receiver.read(bytes, pin, false) }
+        packet.put("mac", field("02:00:00:00:00:00"))
+        assertThrows(IllegalArgumentException::class.java) {
+            receiver.read(packet.toString().toByteArray(), "", true)
+        }
+    }
+
+    @Test fun legacySenderCannotUseRedactedMacOrPutHingeDataOnTheLegacyTransport() {
+        val receiver = PhoneRadioKey()
+        val sender = PhoneRadioKey()
+        val status = json(receiver.status("", true))
+        val data = sender.write(status, "", group, port, mac, "ab01")
+        val packet = json(data)
+        assertEquals("ab01", packet.getString("id"))
+        assertFalse(packet.has("data"))
+        assertFalse(packet.has("iv"))
+        assertNotEquals(mac, packet.getString("mac"))
+        assertNotEquals(group.name, packet.getString("ssid"))
+        assertNotEquals(group.password, packet.getString("psk"))
+        assertEquals(group, receiver.read(data, "", true).group)
+        assertTrue(frame.realAddress(mac))
+        assertTrue(frame.realAddress("a0:Ab:Cd:EF:09:10"))
+        for (bad in listOf("02:00:00:00:00:00", "00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF",
+            "01:00:5e:00:00:00", "a:00:00:00:00:00", "aa:BB:cc:dd:ee:zz")) {
+            assertFalse(frame.realAddress(bad))
+            assertThrows(IllegalArgumentException::class.java) { sender.write(status, "", group, port, bad) }
+        }
+        val hinge = sender.write(json(receiver.status(pin, false)), pin, group, port)
+        assertThrows(Exception::class.java) { receiver.read(hinge, "", true) }
+    }
+
+    @Test fun scanRepliesFitLegacyBleWithoutSplittingUtf8OrCarryingControls() {
+        assertEquals("甲乙丙", frame.clean(" \u0000甲\n乙\u202e丙\u2028\u2029 "))
+        assertEquals(64, frame.clean("a".repeat(200)).length)
+        val id = byteArrayOf(0x53, 0xef.toByte())
+        for (name in listOf("手机互传", "ab😀😀", "\u0000\r\n", "12345678😀", "A".repeat(500))) {
+            val beacon = frame.beacon(pin, name)
+            assertEquals(pin.take(8), frame.hex(beacon.copyOf(4)))
+            assertTrue(2 + 16 + beacon.size <= 31)
+            val title = beacon.decodeToString(4, beacon.size, throwOnInvalidSequence = true)
+            assertTrue(frame.clean(name).startsWith(title))
+            val legacy = frame.allianceName(id, name)
+            assertEquals(31, 2 + 2 + legacy.size)
+            assertArrayEquals(id, legacy.copyOfRange(8, 10))
+            assertEquals(1, legacy[26].toInt())
+            val advertised = legacy.decodeToString(10, 26, throwOnInvalidSequence = true).trimEnd('\u0000')
+            assertTrue(advertised.startsWith("Hinge"))
+            assertTrue(advertised.none { it.isISOControl() })
+        }
+        assertEquals("手机互", frame.beacon(pin, "手机互传").decodeToString(4))
+        assertEquals("12345678", frame.beacon(pin, "12345678😀").decodeToString(4))
+    }
+
+    @Test fun preparedWritesAreContiguousBoundedAndCopiedBeforeReturning() {
+        val buffer = PhoneGattFragments()
+        val first = ByteArray(180) { it.toByte() }
+        val second = ByteArray(332) { (it + 10).toByte() }
+        val expected = first + second
+        assertFalse(buffer.append(-1, first))
+        assertFalse(buffer.append(1, first))
+        assertFalse(buffer.append(0, byteArrayOf()))
+        assertTrue(buffer.append(0, first))
+        first.fill(0)
+        assertFalse(buffer.append(0, second))
+        assertFalse(buffer.append(181, second))
+        assertFalse(buffer.append(180, ByteArray(333)))
+        assertTrue(buffer.append(180, second))
+        assertFalse(buffer.append(512, byteArrayOf(1)))
+        buffer.result().fill(0)
+        assertArrayEquals(expected, buffer.result())
+    }
+
+    @Test fun eachRoleRequestsOnlyItsOwnBluetoothPermissionAndLegacyLocation() {
+        val location = setOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        for (receiving in listOf(true, false)) {
+            assertTrue(radioPermissions(28, receiving).isEmpty())
+            for (api in 29..30) assertEquals(location, radioPermissions(api, receiving).toSet())
+            val bluetooth = setOf(Manifest.permission.BLUETOOTH_CONNECT,
+                if (receiving) Manifest.permission.BLUETOOTH_ADVERTISE else Manifest.permission.BLUETOOTH_SCAN)
+            for (api in 31..32) assertEquals(location + bluetooth, radioPermissions(api, receiving).toSet())
+            for (api in listOf(33, 35, 37)) {
+                assertEquals(bluetooth + Manifest.permission.NEARBY_WIFI_DEVICES,
+                    radioPermissions(api, receiving).toSet())
+            }
+        }
+    }
+}

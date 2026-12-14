@@ -129,7 +129,7 @@ class PhoneWireTest {
             PhoneWire.receive(socket, {
                 assertEquals(PhoneItem("视频.mp4", bytes.size.toLong(), "video/mp4"), it.items.single())
                 true
-            }, { directory }, ignoreProgress)
+            }, { directory }, progress = ignoreProgress)
         }) { socket ->
             PhoneWire.send(socket, "A", files, openStream = { row ->
                 assertEquals("content://media/42", row["uri"])
@@ -206,7 +206,7 @@ class PhoneWireTest {
         )) {
             exchange({ socket ->
                 assertThrows(IOException::class.java) {
-                    PhoneWire.receive(socket, { error("Invalid offer was shown") }, { error("Invalid path") }, ignoreProgress)
+                    PhoneWire.receive(socket, { error("Invalid offer was shown") }, { error("Invalid path") }, progress = ignoreProgress)
                 }
             }) { it.getOutputStream().write(header) }
         }
@@ -276,6 +276,39 @@ class PhoneWireTest {
         val files = listOf(source("a", byteArrayOf(1)) + ("sizeBytes" to 2L))
         exchange({ socket -> assertEquals(-1, socket.getInputStream().read()) }) { socket ->
             assertThrows(IOException::class.java) { PhoneWire.send(socket, "A", files, progress = ignoreProgress) }
+        }
+    }
+
+    @Test(timeout = 15_000) fun noPromptOrDestinationOnReplayedOrModifiedSignedOffers() {
+        val key = okhttp3.tls.HeldCertificate.Builder().commonName("Phone").ecdsa256().build().keyPair
+        val manifest = manifest().drop(4).toByteArray()
+        val session = PhoneSession("123 456", ByteArray(32) { 42 }, true)
+        val another = PhoneSession(session.code, ByteArray(32) { 35 }, true)
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use { out ->
+            out.writeInt(0x48504632)
+            out.write(manifest)
+            PhoneProof.write(out, key, session, manifest)
+        }
+        val good = bytes.toByteArray()
+        for ((binding, data) in listOf(
+            null to good,
+            another to good,
+            session to good.clone().apply { this[8] = 'B'.code.toByte() }, // Same files, different sender.
+            session to good.clone().apply { this[11] = 'b'.code.toByte() }, // Different filename.
+            session to good.clone().apply { this[4 + manifest.size] = 0 }, // Invalid public key.
+            session to good.clone().apply { this[4 + manifest.size + 91] = -1 }, // Oversized signature.
+            session to good.clone().apply { this[lastIndex] = (last().toInt() xor 1).toByte() },
+        )) {
+            exchange({ socket ->
+                assertThrows(IOException::class.java) {
+                    PhoneWire.receive(socket, { error("Unexpected decision") }, { error("Unexpected file") },
+                        binding, ignoreProgress)
+                }
+            }) { socket ->
+                socket.getOutputStream().write(data)
+                socket.shutdownOutput()
+            }
         }
     }
 }

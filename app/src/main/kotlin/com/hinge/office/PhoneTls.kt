@@ -20,6 +20,9 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509KeyManager
 import javax.net.ssl.X509TrustManager
 
+/** The UI displays only the short code. Signing uses the entire per-connection digest. */
+internal class PhoneSession(val code: String, val binding: ByteArray, val signedOffers: Boolean)
+
 /** The receiver's identity is valid for one receive window, independent of desktop pairing. */
 internal class PhoneTls(private val key: PrivateKey, private val cert: X509Certificate,
                         private val dispose: () -> Unit = {}) : Closeable {
@@ -93,9 +96,17 @@ internal class PhoneTls(private val key: PrivateKey, private val cert: X509Certi
             return tls
         }
 
-        // Bind the comparison code to this specific request. Commit before seeing the
-        // other side's nonce so neither endpoint can choose a matching code afterwards.
-        fun checkCode(socket: SSLSocket, pin: String): String {
+        // HPF1 receivers use a random 32-byte response. HPF2 reserves 8 bytes to
+        // advertise signed offers and keeps 192 random bits. Old clients include the
+        // entire response in their SAS and can still offer a manual HPF1 transfer.
+        private val marker = "HNG-HPF2".toByteArray()
+
+        fun checkCode(socket: SSLSocket, pin: String): String = handshake(socket, pin, false).code
+        fun negotiate(socket: SSLSocket, pin: String): PhoneSession = handshake(socket, pin, true)
+
+        // Commit before seeing the other side's nonce so neither endpoint can
+        // choose a matching code afterwards.
+        private fun handshake(socket: SSLSocket, pin: String, upgrade: Boolean): PhoneSession {
             val input = DataInputStream(socket.inputStream)
             val out = socket.outputStream
             val random = ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -109,6 +120,7 @@ internal class PhoneTls(private val key: PrivateKey, private val cert: X509Certi
                 random + response
             } else {
                 val commitment = read()
+                if (upgrade) marker.copyInto(random)
                 write(random)
                 val revealed = read()
                 check(MessageDigest.isEqual(commitment, hash(revealed))) { "无法核对本次请求" }
@@ -116,7 +128,9 @@ internal class PhoneTls(private val key: PrivateKey, private val cert: X509Certi
             }
             val digest = hash("Hinge phone share v1".toByteArray() + pin.toByteArray() + transcript)
             val number = digest.take(4).fold(0L) { n, b -> (n shl 8) or (b.toLong() and 255) }
-            return (number % 1_000_000).toString().padStart(6, '0').chunked(3).joinToString(" ")
+            val code = (number % 1_000_000).toString().padStart(6, '0').chunked(3).joinToString(" ")
+            val signed = upgrade && marker.indices.all { transcript[32 + it] == marker[it] }
+            return PhoneSession(code, digest, signed)
         }
     }
 }

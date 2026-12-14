@@ -11,10 +11,13 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import android.os.Build
+import androidx.annotation.RequiresApi
 import javax.net.ssl.SSLException
 import kotlin.coroutines.coroutineContext
 
-internal enum class PhoneStage { Idle, Preparing, Choose, Visible, Confirm, Waiting, Sending, Receiving, Desktop, Done, Failed }
+internal enum class PhoneStage { Idle, Preparing, Choose, Visible, Connecting, Confirm, Waiting, Sending, Receiving, Desktop, Done, Failed }
 
 internal fun desktopShareTargets(ready: List<ShareRow>, recent: List<ShareRow>) =
     (ready + recent).filter { it.text("deviceId").isNotBlank() && !it.text("platform").equals("android", true) }
@@ -22,6 +25,18 @@ internal fun desktopShareTargets(ready: List<ShareRow>, recent: List<ShareRow>) 
 
 internal class PhoneShare(private val model: HingeModel) {
     private val sources = PhoneSources(model.activity)
+    val trust = PhoneTrust(model.activity)
+    val preferences = PhonePreferences(model.activity)
+    private val invitation = AtomicReference<PhoneInvitation?>()
+    var connection by mutableStateOf("")
+        private set
+    var allianceCount by mutableIntStateOf(0)
+        private set
+    var allianceItem by mutableStateOf<PhoneItem?>(null)
+        private set
+    private var trustAfterAccept = false
+    private var trustSaveFailed = false
+    private var automatic = false
     private val discovery by lazy { PhoneDiscovery(model.activity) }
     private val localName get() = model.identity.text("name").ifBlank { android.os.Build.MODEL }.take(64)
     var stage by mutableStateOf(PhoneStage.Idle)
@@ -55,10 +70,23 @@ internal class PhoneShare(private val model: HingeModel) {
     private var decision: CompletableDeferred<Boolean>? = null
     private var epoch = 0
     private var batch = ""
-    private var current: ShareRow? = null
+    private val pending = mutableMapOf<String, ShareRow>()
     private var savedCount = 0
     private var deadline = 0L
     @Volatile private var lastActivity = 0L
+
+    @RequiresApi(29)
+    suspend fun advertiseRadio(expectedPin: String, error: (String) -> Unit) {
+        val name = localName
+        val alliance = preferences.alliance
+        withContext(Dispatchers.IO) {
+            val job = coroutineContext.job
+            PhoneRadio(model.activity).listen(name, expectedPin, alliance, error) { request ->
+                job.isActive && stage == PhoneStage.Visible && model.foreground && pin == expectedPin &&
+                    (!request.alliance || preferences.alliance) && invitation.compareAndSet(null, request)
+            }
+        }
+    }
 
     private fun start(action: suspend () -> Unit) {
         val token = ++epoch
@@ -152,17 +180,129 @@ internal class PhoneShare(private val model: HingeModel) {
                 val socket = target.network?.socketFactory?.createSocket() ?: Socket()
                 connected(socket) {
                     socket.connect(InetSocketAddress(target.address, target.port), 6_000)
-                    PhoneTls.connect(socket, target.pin).use { tls ->
-                        val verification = PhoneTls.checkCode(tls, target.pin)
-                        onUi(job) { code = verification }
-                        PhoneWire.send(tls, localName, rows, sources::open) { i, count, saved ->
-                            progress(job, i, count, saved, false)
-                        }
-                    }
+                    sendHinge(socket, target.pin, job, rows)
                 }
             }
             notice = "$peer 已保存 $savedCount 个文件"
             stage = PhoneStage.Done
+        }
+    }
+
+    private fun sendHinge(socket: Socket, expected: String, job: Job, rows: List<ShareRow>) {
+        PhoneTls.connect(socket, expected).use { tls ->
+            val session = PhoneTls.negotiate(tls, expected)
+            onUi(job) {
+                pin = expected
+                code = session.code
+                stage = PhoneStage.Waiting
+            }
+            PhoneWire.send(tls, localName, rows, sources::open, session) { i, count, saved ->
+                progress(job, i, count, saved, false)
+            }
+        }
+    }
+
+    private fun receiveHinge(socket: Socket, identity: PhoneTls, job: Job, offered: () -> Unit = {}) {
+        identity.accept(socket).use { tls ->
+            val session = PhoneTls.negotiate(tls, identity.pin)
+            PhoneWire.receive(tls, { request ->
+                offered()
+                ask(job, request, session.code)
+            }, ::directory, session) { i, count, saved -> progress(job, i, count, saved, true) }
+        }
+    }
+
+    @RequiresApi(29)
+    fun sendRadio(target: RadioPeer) {
+        if (stage != PhoneStage.Choose || !model.initialized || !model.foreground ||
+            !model.activity.radioGranted(false) || !preferences.direct ||
+            (target.kind != RadioKind.Hinge && !preferences.alliance)) return
+        val rows = files
+        peer = target.label
+        notice = ""
+        code = ""
+        batch = UUID.randomUUID().toString()
+        stage = PhoneStage.Connecting
+        connection = if (target.kind == RadioKind.Wlan) "正在协商同网络互传" else "正在建立 Wi-Fi 直连"
+        start {
+            val job = coroutineContext.job
+            withContext(Dispatchers.IO) {
+                val id = PhoneRadioFrame.hex(ByteArray(2).also { java.security.SecureRandom().nextBytes(it) }).lowercase()
+                ServerSocket(0, 6).use { server ->
+                    if (target.kind == RadioKind.Wlan) {
+                        PhoneTls.create().use { identity ->
+                            val endpoint = CompletableDeferred<java.net.InetAddress>()
+                            val accepted = async {
+                                PhoneAllianceLan.negotiate(model.activity, target.device, server.localPort,
+                                    localName, rows.size, rows.first().text("mimeType").ifBlank { "application/octet-stream" }) {
+                                    endpoint.complete(it)
+                                }.also { endpoint.complete(it) }
+                            }
+                            val ip = endpoint.await()
+                            PhoneAllianceWire.send(server, identity, localName, id, rows, sources::open,
+                                { it == ip && discovery.isLocalPeer(it) }, wlan = true,
+                                beforeOffer = {
+                                    check(accepted.await() == ip) { "接收设备已变化" }
+                                    onUi(job) { stage = PhoneStage.Waiting }
+                                }) { i, count, saved -> progress(job, i, count, saved, false) }
+                        }
+                    } else PhoneDirect(model.activity).use { link ->
+                        val group = link.host()
+                        onUi(job) { connection = "正在通过蓝牙邀请 $peer" }
+                        val mac = link.ownerMac() ?: preferences.mac.takeIf { PhoneRadioFrame.realAddress(it) }
+                        val expected = PhoneRadio(model.activity).invite(target, group, server.localPort, mac, id)
+                        onUi(job) { connection = "正在等待 $peer 加入直连" }
+                        if (target.kind == RadioKind.Alliance) {
+                            PhoneTls.create().use { identity ->
+                                PhoneAllianceWire.send(server, identity, localName, id, rows, sources::open,
+                                    { link.acceptsClient(it) }, beforeOffer = { onUi(job) { stage = PhoneStage.Waiting } },
+                                    allowedRoute = { remote, local -> link.acceptsClient(remote, local) }
+                                ) { i, count, saved -> progress(job, i, count, saved, false) }
+                            }
+                        } else {
+                            val end = SystemClock.elapsedRealtime() + 45_000
+                            server.soTimeout = 400
+                            while (true) {
+                                ensureActive()
+                                if (SystemClock.elapsedRealtime() >= end) throw IOException("未能加入直连，请检查两部手机的 Wi-Fi")
+                                val incoming = try { server.accept() } catch (_: SocketTimeoutException) { continue }
+                                if (!link.acceptsClient(incoming.inetAddress, incoming.localAddress)) {
+                                    incoming.close()
+                                    continue
+                                }
+                                connected(incoming) { sendHinge(incoming, expected, job, rows) }
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            notice = if (target.kind == RadioKind.Hinge) "$peer 已保存 $savedCount 个文件"
+                     else "互传联盟已完成 $savedCount 个文件的传输"
+            stage = PhoneStage.Done
+        }
+    }
+
+    @RequiresApi(29)
+    private suspend fun receiveDirect(job: Job, identity: PhoneTls, incoming: PhoneInvitation) {
+        onUi(job) {
+            check(model.foreground && preferences.direct && (!incoming.alliance || preferences.alliance)) { "接收已关闭" }
+            connection = if (incoming.alliance) "正在连接互传联盟设备" else "正在加入 Wi-Fi 直连"
+            stage = PhoneStage.Connecting
+        }
+        PhoneDirect(model.activity).use { link ->
+            val host = link.join(incoming.group)
+            if (incoming.alliance) {
+                PhoneAllianceWire.receive(host, incoming.port, null, { sender, first, count, total ->
+                    ask(job, PhoneOffer(sender, listOf(first.copy(size = total))), "", count)
+                }, ::directory) { i, item, count, saved -> progress(job, i, count, saved, true, item) }
+            } else {
+                val socket = Socket()
+                connected(socket) {
+                    socket.connect(InetSocketAddress(host, incoming.port), 8_000)
+                    receiveHinge(socket, identity, job)
+                }
+            }
         }
     }
 
@@ -189,6 +329,7 @@ internal class PhoneShare(private val model: HingeModel) {
             ++epoch
             operation?.cancel()
             pin = ""
+            invitation.set(null)
             return
         }
         if (operation?.isActive == true) return
@@ -206,20 +347,25 @@ internal class PhoneShare(private val model: HingeModel) {
                         try {
                             while (isActive) {
                                 check(SystemClock.elapsedRealtime() < deadline) { "10 分钟可见时间已结束" }
+                                val incoming = invitation.getAndSet(null)
+                                if (incoming != null && Build.VERSION.SDK_INT >= 29) {
+                                    // Finish the last GATT write response before closing the radio service.
+                                    delay(250)
+                                    beacon.cancel()
+                                    listener.close()
+                                    receiveDirect(job, identity, incoming)
+                                    return@withContext
+                                }
                                 val socket = try { listener.accept() } catch (_: SocketTimeoutException) { continue }
                                 socket.use {
                                     if (!discovery.isLocalPeer(socket.inetAddress)) return@use
                                     var offered = false
                                     try {
                                         connected(socket) {
-                                            identity.accept(socket).use { tls ->
-                                                val verification = PhoneTls.checkCode(tls, identity.pin)
-                                                PhoneWire.receive(tls, { request ->
-                                                    offered = true
-                                                    beacon.cancel()
-                                                    listener.close()
-                                                    ask(job, request, verification)
-                                                }, ::directory) { i, count, saved -> progress(job, i, count, saved, true) }
+                                            receiveHinge(socket, identity, job) {
+                                                offered = true
+                                                beacon.cancel()
+                                                listener.close()
                                             }
                                         }
                                     } catch (e: IOException) {
@@ -234,7 +380,11 @@ internal class PhoneShare(private val model: HingeModel) {
                 }
             }
             if (received.isEmpty()) close() else {
-                notice = "已收到 $savedCount 个文件"
+                notice = "已收到 $savedCount 个文件" + when {
+                    trustSaveFailed -> "。未能保存免确认设置"
+                    automatic -> " · 可信设备自动接收"
+                    else -> ""
+                }
                 stage = PhoneStage.Done
                 if (!model.foreground) {
                     val last = received.last()
@@ -257,17 +407,25 @@ internal class PhoneShare(private val model: HingeModel) {
         return File(model.settings.text(key).ifBlank { throw IOException("请先设置文件接收目录") })
     }
 
-    private fun ask(job: Job, request: PhoneOffer, verification: String): Boolean {
+    private fun ask(job: Job, request: PhoneOffer, verification: String, externalCount: Int = 0): Boolean {
+        val trusted = externalCount == 0 && verification.isNotEmpty() && trust.isTrusted(request)
         val answer = CompletableDeferred<Boolean>(job)
         onUi(job) {
-            if (!model.foreground || stage != PhoneStage.Visible) answer.complete(false)
+            if (!model.foreground || (stage != PhoneStage.Visible && stage != PhoneStage.Connecting)) answer.complete(false)
             else {
                 offer = request
+                allianceCount = externalCount
                 batch = UUID.randomUUID().toString()
                 peer = request.sender
                 code = verification
-                decision = answer
-                stage = PhoneStage.Confirm
+                if (trusted) {
+                    automatic = true
+                    stage = PhoneStage.Receiving
+                    answer.complete(true)
+                } else {
+                    decision = answer
+                    stage = PhoneStage.Confirm
+                }
             }
         }
         val accepted = runBlocking { withTimeoutOrNull(60_000) { answer.await() } } == true
@@ -276,11 +434,17 @@ internal class PhoneShare(private val model: HingeModel) {
             decision = null
             if (accepted) stage = PhoneStage.Receiving
         }
+        if (accepted && !trusted && externalCount == 0 && trustAfterAccept && request.verifiedId != null) {
+            trustSaveFailed = !trust.remember(request)
+        }
         return accepted
     }
 
-    fun decide(accept: Boolean) {
-        if (stage == PhoneStage.Confirm && (!accept || model.foreground)) decision?.complete(accept)
+    fun decide(accept: Boolean, remember: Boolean = false) {
+        if (stage == PhoneStage.Confirm && (!accept || model.foreground) && decision?.isActive == true) {
+            trustAfterAccept = accept && remember && allianceCount == 0 && code.isNotEmpty()
+            decision?.complete(accept)
+        }
     }
 
     val canReselect get() = stage == PhoneStage.Failed && files.isNotEmpty() && savedCount == 0
@@ -316,10 +480,11 @@ internal class PhoneShare(private val model: HingeModel) {
         action()
     }
 
-    private fun progress(job: Job, i: Int, count: Long, saved: File?, incoming: Boolean) {
+    private fun progress(job: Job, i: Int, count: Long, saved: File?, incoming: Boolean, external: PhoneItem? = null) {
         lastActivity = SystemClock.elapsedRealtime()
         onUi(job) {
-            val item = offer?.items?.get(i)
+            if (external != null) allianceItem = external
+            val item = external ?: offer?.items?.get(i)
             val name = item?.name ?: files[i].text("name")
             val size = item?.size ?: files[i].number("sizeBytes")
             val id = "phone-$batch-$i"
@@ -332,7 +497,7 @@ internal class PhoneShare(private val model: HingeModel) {
                 "bytesTransferred" to count, "totalBytes" to size,
                 "localFilePath" to if (incoming && saved != null) saved.path else "",
                 "event" to prefix + if (saved == null) "progress" else "completed")
-            current = row.takeIf { saved == null }
+            if (saved == null) pending[id] = row else pending.remove(id)
             if (saved != null) {
                 savedCount++
                 if (incoming) received = received + saved
@@ -342,11 +507,11 @@ internal class PhoneShare(private val model: HingeModel) {
     }
 
     private fun failCurrent(error: String) {
-        current?.let {
+        pending.values.forEach {
             val prefix = if (it.text("event").startsWith("file_")) "file_transfer_" else "phone_transfer_"
             model.recordTransfer(it + mapOf("event" to prefix + "failed", "error" to error), live = false)
         }
-        current = null
+        pending.clear()
     }
 
     fun close() {
@@ -365,6 +530,13 @@ internal class PhoneShare(private val model: HingeModel) {
         offer = null
         peer = ""
         pin = ""
+        invitation.set(null)
+        trustAfterAccept = false
+        trustSaveFailed = false
+        automatic = false
+        allianceCount = 0
+        allianceItem = null
+        connection = ""
         code = ""
         received = emptyList()
         notice = ""

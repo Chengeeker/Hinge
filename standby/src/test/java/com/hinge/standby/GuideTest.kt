@@ -41,6 +41,22 @@ class GuideTest {
         }
     }
 
+    @Test fun launcherHandsOffToTheGuideWithoutForwardingExternalData() {
+        val app = RuntimeEnvironment.getApplication()
+        val entry = Intent.makeMainActivity(launcherAlias(app)).putExtra("unexpected", true)
+        val controller = org.robolectric.Robolectric.buildActivity(GuideActivity::class.java, entry).create()
+        try {
+            val activity = controller.get()
+            val target = org.robolectric.Shadows.shadowOf(activity).nextStartedActivity
+            assertEquals(true, activity.isFinishing)
+            assertEquals(android.content.ComponentName(app, GuideActivity::class.java), target.component)
+            assertNull(target.extras)
+            assertNull(target.data)
+        } finally {
+            controller.destroy()
+        }
+    }
+
     @Test fun desktopSwitchWorksWithoutHostAndKeepsModuleSettingsReachable() {
         val app = RuntimeEnvironment.getApplication()
         val glass = GlassStore(app)

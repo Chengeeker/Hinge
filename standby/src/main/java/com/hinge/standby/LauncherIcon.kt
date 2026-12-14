@@ -11,10 +11,13 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.chengeeker.lucent.LucentResult
 import dev.chengeeker.lucent.LucentToggle
 
+internal fun launcherAlias(context: Context) =
+    ComponentName(context, BuildConfig.APPLICATION_ID + ".LauncherAlias")
+
 /** PackageManager owns the per-user state. Never disable the guide, host, or application. */
 internal class LauncherIcon(context: Context) {
     private val manager = context.packageManager
-    private val alias = ComponentName(context, BuildConfig.APPLICATION_ID + ".LauncherAlias")
+    private val alias = launcherAlias(context)
 
     fun isVisible(): Boolean? = runCatching {
         when (manager.getComponentEnabledSetting(alias)) {

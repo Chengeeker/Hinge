@@ -220,7 +220,7 @@ private fun OpticValueDialog(
 // Check the text before converting to Float so an invalid fraction never rounds onto a slider step.
 private val pixelInput = Regex("""[0-9]+|[0-9]*[.,][05]0*""")
 
-private fun parseOpticValue(text: String, maximum: Int, pixels: Boolean): Float? {
+internal fun parseOpticValue(text: String, maximum: Int, pixels: Boolean): Float? {
     val raw = text.trim()
     val value = if (pixels) {
         if (!pixelInput.matches(raw)) return null

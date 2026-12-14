@@ -12,6 +12,19 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class GlassStoreTest {
+    @Test fun typedValuesMustMatchTheSliderStepsAndBoundsExactly() {
+        assertEquals(0f, parseOpticValue("0", 24, true))
+        assertEquals(1f, parseOpticValue("1", 24, true))
+        assertEquals(2.5f, parseOpticValue("2,5", 24, true))
+        assertEquals(24f, parseOpticValue("24.0", 24, true))
+        for (invalid in listOf("2.25", "24.5", "0.500001", "-1", "", "NaN")) {
+            assertNull(parseOpticValue(invalid, 24, true))
+        }
+        assertEquals(80f, parseOpticValue("80", 200, false))
+        assertNull(parseOpticValue("80.5", 200, false))
+        assertNull(parseOpticValue("201", 200, false))
+    }
+
     @Test fun manualEditsDoNotOverwritePresetsAndDisablePreservesThem() {
         val app = RuntimeEnvironment.getApplication()
         val store = GlassStore(app)

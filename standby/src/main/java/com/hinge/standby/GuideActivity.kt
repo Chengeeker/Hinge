@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
@@ -16,12 +17,14 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.chengeeker.lucent.*
+import dev.chengeeker.lucent.review.NavigationGlassChoice
 
 internal enum class Compatibility { MISSING, UNTRUSTED, UNSUPPORTED, READY }
 
@@ -35,9 +38,10 @@ class GuideActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val glass = GlassStore(application)
         setContent {
-            LucentTheme(LucentStyle(dynamic = true, glass = true)) {
-                StandbyGuide(status, onSettings = { openHost(settings = true) },
+            LucentTheme(glass.style()) {
+                StandbyGuide(status, glass, onSettings = { openHost(settings = true) },
                     onLaunch = { openHost(settings = false) })
                 error?.let { LucentResult("无法打开", it) { error = null } }
             }
@@ -80,7 +84,14 @@ class GuideActivity : ComponentActivity() {
 }
 
 @Composable
-internal fun StandbyGuide(host: HostStatus, onSettings: () -> Unit, onLaunch: () -> Unit) {
+internal fun StandbyGuide(host: HostStatus, glass: GlassStore, onSettings: () -> Unit, onLaunch: () -> Unit) {
+    val scroll = rememberScrollState()
+    var editing by rememberSaveable { mutableStateOf(false) }
+    if (editing && glass.masterEnabled && glass.customEnabled) {
+        BackHandler { editing = false }
+        CustomGlassPage(glass) { editing = false }
+        return
+    }
     val compatible = host.state == Compatibility.READY
     val colors = MaterialTheme.colorScheme
     BackdropHost(overlay = { LucentHeader("Hinge 待命助手") }) {
@@ -90,7 +101,7 @@ internal fun StandbyGuide(host: HostStatus, onSettings: () -> Unit, onLaunch: ()
             Modifier.align(Alignment.TopCenter)
                 .padding(start = safe.calculateStartPadding(direction), end = safe.calculateEndPadding(direction))
                 .widthIn(max = 640.dp).fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = LucentTokens.pageInset)
                 .padding(top = safe.calculateTopPadding() + LucentTokens.headerHeight + 12.dp,
                     bottom = safe.calculateBottomPadding() + 24.dp)
@@ -100,11 +111,11 @@ internal fun StandbyGuide(host: HostStatus, onSettings: () -> Unit, onLaunch: ()
                     Compatibility.READY -> LucentRow("Hinge ${host.version} · 版本兼容",
                         "减少空闲重试，尝试恢复蓝牙唤醒。是否已加载，请按第 3 步确认。", Icons.Outlined.CheckCircle)
                     Compatibility.MISSING -> LucentRow("未找到 Hinge",
-                        "请先在同一用户空间安装原签名 Hinge，支持内部版本号 225 至 233。", Icons.Outlined.Info)
+                        "请先在同一用户空间安装原签名 Hinge，支持内部版本号 225 至 234。", Icons.Outlined.Info)
                     Compatibility.UNTRUSTED -> LucentRow("无法确认 Hinge 签名",
                         "为保护你的设备，助手已停止跳转。请核对安装来源。", Icons.Outlined.Warning)
                     Compatibility.UNSUPPORTED -> LucentRow("暂不支持 Hinge ${host.version}",
-                        "仅支持内部版本号 225 至 233。请保持模块关闭，等待适配。", Icons.Outlined.Info)
+                        "仅支持内部版本号 225 至 234。请保持模块关闭，等待适配。", Icons.Outlined.Info)
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -143,6 +154,25 @@ internal fun StandbyGuide(host: HostStatus, onSettings: () -> Unit, onLaunch: ()
                     "确认框架支持现代 libxposed API 101 或 102。只有临时 root 无法加载模块。检查作用域后重启 Hinge 进程。框架自身若提示未生效，请先核对框架说明。")
                 LucentRow("如何恢复原状",
                     "等传输结束，在管理器停用模块，再强行停止并重新打开 Hinge。确认诊断标记消失后可卸载助手，不用清除 Hinge 数据。")
+            }
+            LucentSection("助手外观") {
+                LucentToggle("液态玻璃效果", glass.masterEnabled, glass::changeMaster,
+                    subtitle = "仅影响待命助手的界面", icon = Icons.Outlined.WaterDrop)
+                if (glass.masterEnabled) {
+                    NavigationGlassChoice(
+                        translucent = glass.translucent,
+                        customSelected = glass.customEnabled,
+                        onCustomize = { close ->
+                            glass.saveCustomGlass(glass.glassSettings())
+                            close()
+                            editing = true
+                        },
+                        presets = glass.glassPresets().associate { it.name to it.summary },
+                        selectedPreset = glass.activeGlassPreset()?.name,
+                        onSelectPreset = glass::applyGlassPreset,
+                        onSelect = glass::selectBuiltIn,
+                    )
+                }
             }
             Text("待命助手 ${BuildConfig.VERSION_NAME}  ·  Lucent UI", Modifier.align(Alignment.CenterHorizontally),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)

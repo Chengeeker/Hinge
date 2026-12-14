@@ -104,16 +104,16 @@ internal fun KeepAliveContent(
         AppearanceSection("待命方式") {
             AppearanceToggle("Xposed 模块", "extension", active, enabled = loaded && ready, summary = when {
                 status.isEmpty() -> "正在检查当前进程…"
-                !loaded -> "未加载。请在 LSPosed 只勾选 Hinge，再重启 Hinge 进程。"
-                !active -> "已加载。开启后将暂停下方两项。"
-                else -> "已生效。下方两项已暂停，关闭模块开关可恢复原设置。"
+                !loaded -> "未加载。在 LSPosed 只勾选 Hinge，再重启 Hinge 进程。"
+                !active -> "已加载，开启后暂停下两项"
+                else -> "已生效，下方两项暂停。关闭后恢复原设置。"
             }) { onToggle(StandbySwitch.Module, it) }
             AppearanceToggle("常驻通知", "notifications_active", !active && status["persistentNotification"] == true,
-                enabled = ready && !active, summary = if (active) "" else "在通知栏保留连接状态") {
+                enabled = ready && !active, muted = active, summary = if (active) "" else "在通知栏保留连接状态") {
                 onToggle(StandbySwitch.Notification, it)
             }
             AppearanceToggle("透明悬浮窗", "picture_in_picture_alt", !active && status["overlayKeepAliveEnabled"] == true,
-                enabled = ready && !active, summary = if (active) "" else "实验功能，待命时使用 1 × 1 悬浮窗，需单独授权") {
+                enabled = ready && !active, muted = active, summary = if (active) "" else "实验功能，待命时使用 1 × 1 悬浮窗，需单独授权") {
                 onToggle(StandbySwitch.Overlay, it)
             }
         }
@@ -125,7 +125,7 @@ internal fun KeepAliveContent(
                 !bound -> "点此绑定。请先在电脑端开启「60 秒 BLE 配对广播」。"
                 status["companionScanNeedsBindingPayload"] == true -> "已绑定。重新绑定可识别电脑变更后的蓝牙地址。"
                 status["companionScanNeedsPermission"] == true -> "已绑定，等待附近设备权限"
-                active && status["standbyArmed"] == true -> "已绑定，已登记蓝牙唤醒"
+                active && status["standbyArmed"] == true -> "已绑定，蓝牙唤醒已登记"
                 active -> "已绑定，唤醒尚未就绪。请检查蓝牙。"
                 else -> "已绑定，可尝试通过蓝牙恢复连接"
             }
@@ -160,7 +160,7 @@ internal fun KeepAliveContent(
             KeepAliveAction("复制连接诊断", "content_copy", "包含待命、唤醒和重连记录", ready,
                 actionLabel = "复制", showArrow = false) { onAction("readConnectionDiagnostics") }
         }
-        Text("连接服务运行时，系统仍可能显示通知。锁屏后可从电脑发送小文件测试，若未收到，请打开 Hinge 恢复连接。",
+        Text("系统仍可能显示连接服务通知。锁屏收件失败时，请打开 Hinge 恢复连接。",
             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

@@ -54,7 +54,7 @@ internal fun AppearanceSection(title: String, content: @Composable ColumnScope.(
 }
 
 @Composable
-internal fun AppearanceRow(title: String, modifier: Modifier, summary: String = "",
+internal fun AppearanceRow(title: String, modifier: Modifier, summary: String = "", muted: Boolean = false,
     leading: @Composable () -> Unit, trailing: (@Composable () -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     Row(modifier.fillMaxWidth().padding(horizontal = 16.dp)
@@ -62,7 +62,8 @@ internal fun AppearanceRow(title: String, modifier: Modifier, summary: String = 
         leading()
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 21.6.sp), color = colors.onSurface)
+            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 21.6.sp),
+                color = if (muted) colors.onSurface.copy(alpha = 0.5f) else colors.onSurface)
             if (summary.isNotEmpty()) Text(summary, fontSize = 14.sp, lineHeight = 19.6.sp, color = colors.onSurfaceVariant)
         }
         if (trailing != null) { Spacer(Modifier.width(16.dp)); trailing() }
@@ -71,11 +72,12 @@ internal fun AppearanceRow(title: String, modifier: Modifier, summary: String = 
 
 @Composable
 internal fun AppearanceToggle(title: String, icon: String, value: Boolean, summary: String = "",
-    enabled: Boolean = true, change: (Boolean) -> Unit) {
+    enabled: Boolean = true, muted: Boolean = false, change: (Boolean) -> Unit) {
     val action = appearanceAction { change(!value) }
     AppearanceRow(title, Modifier.toggleable(value, enabled = enabled, role = Role.Switch,
-        interactionSource = null, indication = null, onValueChange = { action() }).padding(vertical = 3.dp), summary,
-        leading = { AppearanceGlyph(icon, MaterialTheme.colorScheme.primary) },
+        interactionSource = null, indication = null, onValueChange = { action() }).padding(vertical = 3.dp), summary, muted,
+        leading = { AppearanceGlyph(icon, if (muted) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+            else MaterialTheme.colorScheme.primary) },
         trailing = { Switch(value, null, modifier = Modifier.padding(horizontal = 4.dp), enabled = enabled) })
 }
 

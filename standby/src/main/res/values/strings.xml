@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Hinge 待命助手</string>
+    <string name="module_description">仅用于 Hinge。空闲时减少蓝牙绑定电脑的重试，蓝牙重开时尝试恢复唤醒监听。请勿勾选系统框架。</string>
+    <string name="tile_name">打开 Hinge</string>
+    <string name="tile_missing">未找到原签名 Hinge</string>
+</resources>

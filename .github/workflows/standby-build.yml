@@ -1,0 +1,55 @@
+name: Hinge Standby module
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'standby/**'
+      - '.github/workflows/standby-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  module:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.8.2'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-37.2 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: Test, lint and build the independent module
+        run: gradle -p standby testDebugUnitTest lintRelease assembleRelease --console=plain
+      - name: Check packaged scope, permissions and entry
+        run: |
+          set -euo pipefail
+          cd standby/build/outputs/apk/release
+          apk=standby-release-unsigned.apk
+          "${ANDROID_HOME}/build-tools/36.0.0/aapt2" dump permissions "$apk" > permissions.txt
+          ! grep -q 'uses-permission' permissions.txt || exit 1
+          test "$(unzip -p "$apk" META-INF/xposed/scope.list)" = com.hinge.office
+          test "$(unzip -p "$apk" META-INF/xposed/java_init.list)" = com.hinge.standby.StandbyModule
+          unzip -p "$apk" META-INF/xposed/module.prop | grep -Fx 'staticScope=true'
+          unzip -Z1 "$apk" > entries.txt
+          ! grep -Eq '^(lib/|assets/xposed_init|META-INF/xposed/native_init)' entries.txt || exit 1
+          sha256sum "$apk" > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hinge-standby-unsigned
+          path: |
+            standby/build/outputs/apk/release/standby-release-unsigned.apk
+            standby/build/outputs/apk/release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

@@ -64,12 +64,13 @@ class GuideTest {
         val launcher = LauncherIcon(app)
         val pm = app.packageManager
         val entry = android.content.ComponentName(app, LauncherActivity::class.java)
-        val info = pm.getActivityInfo(entry, android.content.pm.PackageManager.ComponentInfoFlags.of(0L))
-        org.junit.Assert.assertTrue(info.taskAffinity.isNullOrEmpty())
-        fun activities(intent: Intent) = pm.queryIntentActivities(
+        fun resolved(intent: Intent) = pm.queryIntentActivities(
             intent.setPackage(app.packageName), android.content.pm.PackageManager.ResolveInfoFlags.of(0L)
-        ).map { it.activityInfo.name }
-        fun icons() = activities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER))
+        ).map { it.activityInfo }
+        fun activities(intent: Intent) = resolved(intent).map { it.name }
+        fun desktop() = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        fun icons() = activities(desktop())
+        org.junit.Assert.assertTrue(resolved(desktop()).single().taskAffinity.isNullOrEmpty())
         val guide = listOf(GuideActivity::class.java.name)
         assertEquals(listOf(entry.className), icons())
         compose.setContent {

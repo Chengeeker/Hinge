@@ -43,13 +43,14 @@ class GuideTest {
 
     @Test fun launcherHandsOffToTheGuideWithoutForwardingExternalData() {
         val app = RuntimeEnvironment.getApplication()
-        val entry = Intent.makeMainActivity(launcherAlias(app)).putExtra("unexpected", true)
-        val controller = org.robolectric.Robolectric.buildActivity(GuideActivity::class.java, entry).create()
+        val entry = Intent.makeMainActivity(android.content.ComponentName(app, LauncherActivity::class.java)).putExtra("unexpected", true)
+        val controller = org.robolectric.Robolectric.buildActivity(LauncherActivity::class.java, entry).create()
         try {
             val activity = controller.get()
             val target = org.robolectric.Shadows.shadowOf(activity).nextStartedActivity
             assertEquals(true, activity.isFinishing)
             assertEquals(android.content.ComponentName(app, GuideActivity::class.java), target.component)
+            assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, target.flags)
             assertNull(target.extras)
             assertNull(target.data)
         } finally {
@@ -62,13 +63,15 @@ class GuideTest {
         val glass = GlassStore(app)
         val launcher = LauncherIcon(app)
         val pm = app.packageManager
-        val alias = android.content.ComponentName(app, app.packageName + ".LauncherAlias")
+        val entry = android.content.ComponentName(app, LauncherActivity::class.java)
+        val info = pm.getActivityInfo(entry, android.content.pm.PackageManager.ComponentInfoFlags.of(0L))
+        org.junit.Assert.assertTrue(info.taskAffinity.isNullOrEmpty())
         fun activities(intent: Intent) = pm.queryIntentActivities(
             intent.setPackage(app.packageName), android.content.pm.PackageManager.ResolveInfoFlags.of(0L)
         ).map { it.activityInfo.name }
         fun icons() = activities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER))
         val guide = listOf(GuideActivity::class.java.name)
-        assertEquals(listOf(alias.className), icons())
+        assertEquals(listOf(entry.className), icons())
         compose.setContent {
             LucentTheme {
                 StandbyGuide(HostStatus(Compatibility.MISSING), glass, {}, {})
@@ -88,9 +91,9 @@ class GuideTest {
             toggle.performScrollTo().assertIsOff().performClick()
             toggle.assertIsOn()
             assertEquals(true, LauncherIcon(app).isVisible())
-            assertEquals(listOf(alias.className), icons())
+            assertEquals(listOf(entry.className), icons())
             assertEquals(android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                pm.getComponentEnabledSetting(alias))
+                pm.getComponentEnabledSetting(entry))
         } finally {
             launcher.setVisible(true)
         }

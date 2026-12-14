@@ -25,17 +25,19 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <!-- Only this alias is switchable. The guide and module settings must remain reachable. -->
-        <activity-alias
-            android:name=".LauncherAlias"
+        <!-- Keep the switchable launcher out of the guide task, including its history. -->
+        <activity
+            android:name=".LauncherActivity"
             android:enabled="true"
+            android:excludeFromRecents="true"
             android:exported="true"
-            android:targetActivity=".GuideActivity">
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity-alias>
+        </activity>
         <service
             android:name=".ReceiveTile"
             android:exported="true"

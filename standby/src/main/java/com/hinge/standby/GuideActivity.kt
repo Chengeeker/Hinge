@@ -55,13 +55,6 @@ class GuideActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Android can finish a live activity when its alias is disabled, even with
-        // DONT_KILL_APP. Open the guide under its own component before showing controls.
-        if (intent.component == launcherAlias(this)) {
-            startActivity(Intent(this, GuideActivity::class.java))
-            finish()
-            return
-        }
         enableEdgeToEdge()
         val glass = GlassStore(application)
         setContent {
@@ -75,7 +68,7 @@ class GuideActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!isFinishing) refresh()
+        refresh()
     }
 
     override fun onPause() {

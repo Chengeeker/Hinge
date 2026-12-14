@@ -1,7 +1,10 @@
 package com.hinge.standby
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.os.Bundle
 import android.content.pm.PackageManager
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
@@ -11,16 +14,25 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.chengeeker.lucent.LucentResult
 import dev.chengeeker.lucent.LucentToggle
 
-internal fun launcherAlias(context: Context) =
-    ComponentName(context, BuildConfig.APPLICATION_ID + ".LauncherAlias")
+/**
+ * Android may finish an entire task rooted at a disabled launcher component.
+ * Use a separate, no-display entry and never forward incoming data to the guide.
+ */
+class LauncherActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        startActivity(Intent(this, GuideActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        finish()
+    }
+}
 
 /** PackageManager owns the per-user state. Never disable the guide, host, or application. */
 internal class LauncherIcon(context: Context) {
     private val manager = context.packageManager
-    private val alias = launcherAlias(context)
+    private val entry = ComponentName(context, LauncherActivity::class.java)
 
     fun isVisible(): Boolean? = runCatching {
-        when (manager.getComponentEnabledSetting(alias)) {
+        when (manager.getComponentEnabledSetting(entry)) {
             PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
             PackageManager.COMPONENT_ENABLED_STATE_DISABLED -> false
@@ -31,7 +43,7 @@ internal class LauncherIcon(context: Context) {
     fun setVisible(visible: Boolean): Boolean? {
         val state = if (visible) PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
             else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        runCatching { manager.setComponentEnabledSetting(alias, state, PackageManager.DONT_KILL_APP) }
+        runCatching { manager.setComponentEnabledSetting(entry, state, PackageManager.DONT_KILL_APP) }
         return isVisible()
     }
 }
@@ -52,7 +64,7 @@ internal fun LauncherIconToggle() {
             failed = visible != requested
         },
         subtitle = when (visible) {
-            true -> "关闭后仅隐藏助手图标。可在 LSPosed 打开模块设置，或长按「打开 Hinge」磁贴返回。"
+            true -> "可从 LSPosed 模块设置恢复，也可长按「打开 Hinge」磁贴。"
             false -> "助手图标已隐藏。开启即可恢复，无需重启。"
             null -> "暂时无法读取桌面图标状态，请重新打开助手。"
         },

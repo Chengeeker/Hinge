@@ -4,8 +4,8 @@ Hinge 是一个局域网优先的 Android + Windows 跨设备工作台，支持�
 
 - 项目地址：[github.com/Chengeeker/Hinge](https://github.com/Chengeeker/Hinge)
 - Windows `3.1.0`：[x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v3.1.0/Hinge-3.1.0-Windows-x64-Setup.exe) · [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v3.1.0/Hinge-3.1.0-Windows-x64-Portable.zip)
-- Android `3.1.0+225`：[arm64-v8a 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.1.0/Hinge-3.1.0-Android-arm64.apk)
-- Android 使用 Kotlin / Jetpack Compose，构建产物为 `publish/Hinge.apk`。见[版本约定](docs/VERSIONING.md)。
+- Android `3.1.0`：[arm64-v8a 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.1.0/Hinge-3.1.0-Android-arm64.apk)
+- Android 使用 Kotlin / Jetpack Compose。[版本约定](docs/VERSIONING.md)列出发行版和主线构建的区别。
 - 许可证：[MIT](LICENSE)
 - 3.1.0 更新：[中文更新日志](docs/CHANGELOG_v3.1.0.md) · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.1.0)
 - 3.0.0 完整变更：[v3.0.0 中文更新日志](docs/CHANGELOG_v3.0.0.md)
@@ -21,7 +21,17 @@ Hinge 不依赖账号或 Hinge 官方云服务。设备发现、会话和文件�
 - 原生体验：Windows 桌面端与系统文件、托盘和资源管理器集成，媒体文件交给 Windows 默认关联应用打开；Android 使用 Kotlin、Jetpack Compose 和 Android 原生服务；
 - 事实优先：Mock、回环测试和真实手机验收分开记录，不把自动化测试当作所有机型都已验证。
 
-## 当前版本包含的功能
+## 两部 Android 手机互传
+
+两部手机都需要安装支持附近分享的 Hinge（主线 3.3.0 起，以上 3.1.0 发行包不含此功能）。手机互传无需电脑、账号、Google 服务或待命助手。
+
+1. 在收件手机的 Hinge 首页点「接收文件」。也可以把「Hinge 接收」添加到系统快捷设置。保持接收页打开，设备最多可见 10 分钟。
+2. 在另一部手机的相册或文件管理器中分享给 Hinge，或从 Hinge 首页点「发送文件」。核对设备码，点选目标手机。电脑也会单独列出。
+3. 核对两边显示的六位数字。收件人查看文件清单后点一次「接收」。双方通过加密连接传输文件，逐个校验并确认保存。同名文件另存。仅本次分享生效。
+
+两部手机需要处于同一可互访的 IPv4 局域网。没有共同 Wi-Fi 时，可在接收页点「没有共同 Wi-Fi？」开启临时热点，让发送手机用系统相机扫码入网，再回到 Hinge。部分机型需要手动开热点。访客网络的设备隔离或广播限制可能影响发现。手机互传不使用云中继，也无法直接发送到厂商自带的互传应用。
+
+## 跨设备工作台
 
 ### 跨设备基础能力
 
@@ -30,7 +40,7 @@ Hinge 不依赖账号或 Hinge 官方云服务。设备发现、会话和文件�
 - 文本消息与文件传输；支持无线 ADB 纯文本剪贴板同步，不使用 Shizuku 或 Cloud Relay；安卓设置提供独立的无线 ADB 配对与剪贴板同步入口，连接 ADB 且双端允许同步后生效；
 - Android 首页提供本地文件传输记录，显示局域网/Cloud Relay 收发方向、状态与进度；点击记录可用系统默认应用打开仍存在的本机文件；“清空本机记录”只清除记录，不取消实际传输或删除文件，重启时会结束已不再活动的旧进行中记录；
 - 前台服务、通知和厂商后台保活设置引导；
-- Android 支持低功耗待命，Windows 右键发送时可通过 BLE Companion presence 请求恢复局域网连接；BLE 只负责唤醒，不承载文件内容，自动唤醒不可用时由 Android 常驻通知作为人工兜底；Android 系统分享在已有会话可用时直接进入发送，断联时才显示待发送队列；
+- Android 支持低功耗待命，Windows 右键发送时可通过 BLE Companion presence 请求恢复局域网连接。BLE 只负责唤醒。Android 主线从系统分享进入时先选接收设备，选中离线电脑后沿用已配置的云中继或待发送队列。
 - 统一的跨端协议、传输模型和测试基线。
 
 ### Android

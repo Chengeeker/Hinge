@@ -67,9 +67,10 @@ import androidx.compose.ui.window.Dialog
     }
 }
 
-@Composable fun OriginalPermissionPrompts(model:HingeModel,openSms:()->Unit){
+@Composable fun OriginalPermissionPrompts(model:HingeModel,enabled:Boolean,openSms:()->Unit){
     var checked by rememberSaveable{mutableStateOf(false)}
     var prompt by rememberSaveable{mutableStateOf("")}
+    if (!enabled) return
     val permissionCalls=listOf("hasCalendarPermission" to "requestCalendarPermission","hasPhotosPermission" to "requestPhotosPermission","hasMediaPermission" to "requestMediaPermission","hasAllFilesAccess" to "openAllFilesAccessSettings","hasNotificationPermission" to "requestNotificationPermission")
     suspend fun smsPrompt(){
         if(model.api.call("smsPermissionPromptShown")==true)return

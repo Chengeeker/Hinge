@@ -193,7 +193,8 @@ import androidx.compose.ui.unit.dp
                     TextButton(onClick = { share.decide(false) }) { Text("拒绝") }
                     HingeFilledButton(onClick = { share.decide(true) }) { Text("接收") }
                 } else if (stage == PhoneStage.Done || stage == PhoneStage.Failed) {
-                    TextButton(onClick = { share.close(); history() }) { Text("传输记录") }
+                    if (share.canReselect) TextButton(onClick = share::reselect) { Text("重选设备") }
+                    else TextButton(onClick = { share.close(); history() }) { Text("传输记录") }
                     HingeFilledButton(onClick = share::close) { Text("关闭") }
                 } else TextButton(onClick = ::dismiss) { Text(if (stage == PhoneStage.Visible) "停止接收" else "取消") }
             }

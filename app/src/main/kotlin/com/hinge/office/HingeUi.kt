@@ -284,7 +284,10 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     if (model.foreground && model.pairingRequest == null && settingsDialog.isEmpty()) {
         model.receivedFile?.let { file -> ReceivedFileDialog(model, file) }
     }
-    if (!model.phone.viaShare) OriginalPermissionPrompts(model){navigate("短信同步")}
+    // A first-time phone transfer only needs the grants from the system file picker.
+    val usingWorkspace = page == "工作区" || page == "连接设备" || page == "已连接的机型"
+    OriginalPermissionPrompts(model, usingWorkspace || (!model.phone.viaShare &&
+        (model.ready.isNotEmpty() || model.recentDevices.isNotEmpty()))) { navigate("短信同步") }
     when(settingsDialog){
         "连接安全"->PairingSettings(model){settingsDialog=""}
         "存储路径"->StorageDialog(model){settingsDialog=""}

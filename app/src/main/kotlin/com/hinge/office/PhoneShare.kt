@@ -283,6 +283,17 @@ internal class PhoneShare(private val model: HingeModel) {
         if (stage == PhoneStage.Confirm && (!accept || model.foreground)) decision?.complete(accept)
     }
 
+    val canReselect get() = stage == PhoneStage.Failed && files.isNotEmpty() && savedCount == 0
+
+    fun reselect() {
+        if (!canReselect) return
+        ++epoch
+        notice = ""
+        targets = emptyList()
+        code = ""
+        stage = PhoneStage.Choose
+    }
+
     // SO_TIMEOUT only bounds reads. Also close a blocked write, or an active stream on cancellation.
     private suspend fun connected(socket: Socket, action: () -> Unit) = coroutineScope {
         socket.use {

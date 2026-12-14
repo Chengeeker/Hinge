@@ -142,15 +142,14 @@ import androidx.compose.ui.unit.dp
     Text("请核对两部手机的数字，一致再接收。", color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-@Composable internal fun PhoneShareSheet(model: HingeModel, history: () -> Unit) {
-    val share = model.phone
+@Composable internal fun PhoneShareSheet(model: HingeModel, share: PhoneShare = model.phone, history: () -> Unit) {
     val stage = share.stage
     var restart by remember { mutableIntStateOf(0) }
     var openError by remember(stage) { mutableStateOf("") }
     var trust by remember(share.offer) { mutableStateOf(false) }
     val initialized = model.initialized
     LaunchedEffect(stage, model.foreground, initialized, restart) {
-        if (initialized && model.foreground) {
+        if (!share.fromTile && initialized && model.foreground) {
             if (stage == PhoneStage.Visible) share.visibility(true)
             if (stage == PhoneStage.Choose) share.scan()
         }
@@ -195,8 +194,13 @@ import androidx.compose.ui.unit.dp
                         PhoneTitle(model.identity.text("name"))
                         if (share.pin.isNotEmpty()) Text("设备码 ${share.pin.take(8)}", color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleMedium)
-                        Text("在另一部手机的分享面板点选这台手机。首次使用请先选 Hinge。保持此页打开，最多可见 10 分钟。")
-                        PhoneRadioPanel(model, true)
+                        if (share.fromTile) {
+                            Text("控制中心已开启附近发现。可以切到其他应用，收到请求后点通知查看。")
+                            Text(PhoneTileSession.state().detail, color = MaterialTheme.colorScheme.primary)
+                        } else {
+                            Text("在另一部手机的分享面板点选这台手机。首次使用请先选 Hinge。保持此页打开，最多可见 10 分钟。")
+                            PhoneRadioPanel(model, true)
+                        }
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                     PhoneStage.Connecting -> {
@@ -218,7 +222,7 @@ import androidx.compose.ui.unit.dp
                                 Checkbox(trust, null, Modifier.padding(end = 12.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text("信任这台手机")
-                                    Text("下次打开接收页时自动接收，可在设置中移除。",
+                                    Text("下次打开接收页或开启互传磁贴时自动接收，可在设置中移除。",
                                         style = MaterialTheme.typography.bodySmall)
                                 }
                             }
@@ -254,7 +258,7 @@ import androidx.compose.ui.unit.dp
                     }
                     else -> HingeLinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                if (share.receiving) PhoneHotspot(stage == PhoneStage.Visible)
+                if (share.receiving && !share.fromTile) PhoneHotspot(stage == PhoneStage.Visible)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -265,6 +269,9 @@ import androidx.compose.ui.unit.dp
                     if (share.canReselect) TextButton(onClick = share::reselect) { Text("重选设备") }
                     else TextButton(onClick = { share.close(); history() }) { Text("传输记录") }
                     HingeFilledButton(onClick = share::close) { Text("关闭") }
+                } else if (stage == PhoneStage.Visible && share.fromTile) {
+                    TextButton(onClick = share::close) { Text("停止发现") }
+                    HingeFilledButton(onClick = { model.tilePanel = null }) { Text("后台等待") }
                 } else TextButton(onClick = ::dismiss) { Text(if (stage == PhoneStage.Visible) "停止接收" else "取消") }
             }
         }

@@ -128,11 +128,11 @@ class GuideTest {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
         compose.setContent {
             LucentTheme {
-                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.4.1+239", 239), glass,
+                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.5.1+240", 240), glass,
                     { error("unexpected settings") }, { error("unexpected launch") })
             }
         }
-        compose.onNodeWithText("暂不支持 Hinge 3.4.1+239").assertIsDisplayed()
+        compose.onNodeWithText("暂不支持 Hinge 3.5.1+240").assertIsDisplayed()
         compose.onNodeWithText("打开 Hinge").assertDoesNotExist()
         compose.onNodeWithText("打开 Hinge 应用信息", substring = true).assertHasNoClickAction()
         compose.onNodeWithText("诊断首行没有标记").performScrollTo().assertIsDisplayed()
@@ -161,6 +161,7 @@ class GuideTest {
         val active = StandbyStatus(true, true, false, false, true, false, 100L, 200L, 300L, loaded = true)
         assertEquals(active, standbyResult(Activity.RESULT_OK, extras, 235))
         assertNull(standbyResult(Activity.RESULT_OK, extras, 236))
+        assertNull(standbyResult(Activity.RESULT_OK, extras, 239))
         extras.putBoolean("loaded", false)
         assertNull(standbyResult(Activity.RESULT_OK, extras, 236))
         extras.putBoolean("loaded", true)
@@ -171,7 +172,8 @@ class GuideTest {
         assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 236))
         assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 237))
         assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 238))
-        assertNull(standbyResult(Activity.RESULT_OK, extras, 239))
+        assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 239))
+        assertNull(standbyResult(Activity.RESULT_OK, extras, 240))
     }
 
     @Test fun refreshWithoutAReplyDoesNotInferActivationOrLaunchTheHost() {
@@ -206,7 +208,7 @@ class GuideTest {
 
     @Test fun moduleSwitchShowsLoadedAndActiveSeparatelyFromSavedPreferences() {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
-        val host = HostStatus(Compatibility.READY, "3.2.1+236", 236)
+        val host = HostStatus(Compatibility.READY, "3.5.0+239", 239)
         val inactive = StandbyStatus(false, true, false, true, true, false, 0, 0, 0, loaded = false)
         val status = mutableStateOf(host)
         compose.setContent {

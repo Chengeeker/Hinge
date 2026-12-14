@@ -65,6 +65,10 @@
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize">
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/phone_shortcuts" />
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
             
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -87,13 +91,16 @@
             android:exported="false"
             android:taskAffinity="${applicationId}.receivedFile"
             android:theme="@android:style/Theme.NoDisplay" />
-        <service android:name=".PhoneReceiveTile" android:label="Hinge 接收"
+        <service android:name=".PhoneReceiveTile" android:label="Hinge 互传"
             android:icon="@drawable/ic_phone_receive"
             android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+        <service android:name=".PhoneReceiveService" android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
         <service
             android:name=".HingeForegroundService"
             android:exported="false"

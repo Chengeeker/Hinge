@@ -24,11 +24,13 @@ internal class PhonePreferences(context: Context) {
         private set
     var mac by mutableStateOf("")
     fun enableDirect(enabled: Boolean) {
+        if (enabled != direct) PhoneTileSession.stopWaiting()
         direct = enabled
         if (!enabled) enableAlliance(false)
         store.edit().putBoolean("direct", enabled).apply()
     }
     fun enableAlliance(enabled: Boolean) {
+        if (enabled != alliance) PhoneTileSession.stopWaiting()
         alliance = direct && enabled
         if (!alliance) mac = ""
         store.edit().putBoolean("alliance", alliance).apply()
@@ -57,13 +59,14 @@ internal class PhonePreferences(context: Context) {
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        PhoneTileSettings(model)
         AppearanceSection("附近的手机") {
             AppearanceToggle("蓝牙发现与 Wi-Fi 直连", "bluetooth", capable && preferences.direct,
-                if (capable) "在发送或接收页自动查找附近手机。无需连接同一 Wi-Fi。"
+                if (capable) "在发送、接收或开启互传磁贴时查找附近手机。无需连接同一 Wi-Fi。"
                 else "需要 Android 10 及以上、低功耗蓝牙和 Wi-Fi 直连。仍可使用同一 Wi-Fi 传输。",
                 enabled = capable, change = preferences::enableDirect)
             AppearanceToggle("允许陌生设备发现", "visibility", capable && preferences.alliance,
-                "额外开启互传联盟实验通道。仅在接收页可见，陌生设备发送的每一批都要确认。",
+                "额外开启互传联盟实验通道。在接收页或开启磁贴时可见，陌生设备发送的每一批都要确认。",
                 enabled = capable && preferences.direct) {
                 if (it) prompt = true else preferences.enableAlliance(false)
             }
@@ -104,7 +107,7 @@ internal class PhonePreferences(context: Context) {
             }
         }
         AppearanceSection("免确认接收") {
-            Text("仅在接收页打开时生效。首次收件时核对两边数字，勾选信任即可。移除后下次会重新询问。",
+            Text("仅在接收页打开或互传磁贴开启时生效。首次收件时核对两边数字，勾选信任即可。移除后下次会重新询问。",
                 modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
             if (trusted.isEmpty()) Text("暂无可信手机", Modifier.padding(start = 16.dp, bottom = 16.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -128,7 +131,7 @@ internal class PhonePreferences(context: Context) {
     }
     if (prompt) AlertDialog(onDismissRequest = { prompt = false },
         title = { Text("开启互传联盟兼容？") },
-        text = { Text("接收页会向附近设备广播 Hinge 和设备简称，并尝试加入对方的临时直连组。系统互传没有 Hinge 核对码，请当面确认来源。仅部分机型和协议版本可用。") },
+        text = { Text("接收页和互传磁贴会向附近设备广播 Hinge 和设备简称，并尝试加入对方的临时直连组。系统互传没有 Hinge 核对码，请当面确认来源。仅部分机型和协议版本可用。") },
         confirmButton = { TextButton(onClick = { preferences.enableAlliance(true); prompt = false }) { Text("开启") } },
         dismissButton = { TextButton(onClick = { prompt = false }) { Text("取消") } })
 }
@@ -164,15 +167,7 @@ internal class PhonePreferences(context: Context) {
             error = (e as? java.io.IOException)?.message ?: "蓝牙或 Wi-Fi 直连不可用，可使用同一 Wi-Fi"
         }
     }
-    val nearby = rows.filterNot { peer ->
-        when (peer.kind) {
-            RadioKind.Hinge -> share.targets.any { it.pin.startsWith(peer.token) }
-            RadioKind.Alliance -> rows.any {
-                it.kind == RadioKind.Hinge && PhoneRadioFrame.sameAdvertisement(peer.token, peer.label, it.token, it.label)
-            }
-            RadioKind.Wlan -> false
-        }
-    }
+    val nearby = rows.withoutDuplicates(share.targets)
     if (!allowed) {
         Text("允许附近设备权限后，两台手机无需连接同一 Wi-Fi。", style = MaterialTheme.typography.bodyMedium)
         Row {

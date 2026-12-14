@@ -262,7 +262,6 @@ class HingeNativeConnectionBroker(
     private val reconnectAttempts = ConcurrentHashMap<String, Int>()
     private val incomingTransfers = ConcurrentHashMap<String, NativeIncomingTransfer>()
     private val taskDirectory = File(appContext.filesDir, "hinge_transfer_queue")
-    private val transferReceiptLock = Any()
 
     @Volatile
     private var listener: ServerSocket? = null
@@ -730,25 +729,7 @@ class HingeNativeConnectionBroker(
         }
     }
 
-    private fun emitTransferReceipt(event: Map<String, Any?>) {
-        val durableEvent = event + mapOf(
-            "occurredAtMs" to System.currentTimeMillis(),
-            "receiptId" to UUID.randomUUID().toString(),
-        )
-        val receipt = JSONObject()
-        durableEvent.forEach { (key, value) -> receipt.put(key, value) }
-        synchronized(transferReceiptLock) {
-            val raw = preferences.getString(TRANSFER_RECEIPTS_KEY, "[]") ?: "[]"
-            val receipts = runCatching { JSONArray(raw) }.getOrNull() ?: JSONArray()
-            receipts.put(receipt)
-            while (receipts.length() > MAX_TRANSFER_RECEIPTS) receipts.remove(0)
-            // Lifecycle events are rare (enqueue/completion/failure), so a
-            // synchronous commit makes them survive process death without
-            // adding disk work to the per-chunk progress path.
-            preferences.edit().putString(TRANSFER_RECEIPTS_KEY, receipts.toString()).commit()
-        }
-        HingeNativeConnectionEvents.emit(durableEvent)
-    }
+    private fun emitTransferReceipt(event: Map<String, Any?>) = saveReceipt(appContext, event)
 
     /**
      * Returns transfer IDs still owned by this foreground service. The history
@@ -1500,34 +1481,8 @@ class HingeNativeConnectionBroker(
         return File(Environment.getExternalStorageDirectory(), segments.joinToString("/"))
     }
 
-    internal fun receiveDirectory(mimeType: String, fileName: String): File {
-        val settings = appContext.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
-        val defaultRoot = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            "Hinge",
-        )
-        val lower = "${mimeType.lowercase()} ${fileName.lowercase()}"
-        val key = when {
-            lower.contains("image/") || hasExtension(fileName, IMAGE_EXTENSIONS) -> "image_storage_path"
-            lower.contains("video/") || hasExtension(fileName, VIDEO_EXTENSIONS) -> "video_storage_path"
-            else -> "file_storage_path"
-        }
-        val configured = settings.getString(key, "").orEmpty().trim()
-        return if (configured.isNotEmpty()) {
-            File(configured)
-        } else {
-            File(defaultRoot, when (key) {
-                "image_storage_path" -> "图片"
-                "video_storage_path" -> "视频"
-                else -> "文件"
-            })
-        }
-    }
-
-    private fun hasExtension(name: String, extensions: Set<String>): Boolean {
-        val lower = name.lowercase()
-        return extensions.any { lower.endsWith(it) }
-    }
+    internal fun receiveDirectory(mimeType: String, fileName: String): File =
+        receiveDirectory(appContext, mimeType, fileName)
 
     private fun uuidString(bytes: ByteArray): String {
         if (bytes.size != 16) return ""
@@ -1860,9 +1815,60 @@ class HingeNativeConnectionBroker(
     private fun normalizeCode(value: String?): String =
         value?.trim()?.takeIf { it.matches(Regex("\\d{6}")) } ?: ""
 
-    private companion object {
-        const val TRANSFER_RECEIPTS_KEY = "pending_transfer_receipts"
-        const val MAX_TRANSFER_RECEIPTS = 100
+    companion object {
+        private const val TRANSFER_RECEIPTS_KEY = "pending_transfer_receipts"
+        private const val MAX_TRANSFER_RECEIPTS = 100
+        private val transferReceiptLock = Any()
+
+        internal fun saveReceipt(context: Context, event: Map<String, Any?>) {
+            val preferences = context.getSharedPreferences("native_connection_service", Context.MODE_PRIVATE)
+            val durableEvent = event + mapOf(
+                "occurredAtMs" to System.currentTimeMillis(),
+                "receiptId" to UUID.randomUUID().toString(),
+            )
+            val receipt = JSONObject()
+            durableEvent.forEach { (key, value) -> receipt.put(key, value) }
+            synchronized(transferReceiptLock) {
+                val raw = preferences.getString(TRANSFER_RECEIPTS_KEY, "[]") ?: "[]"
+                val receipts = runCatching { JSONArray(raw) }.getOrNull() ?: JSONArray()
+                receipts.put(receipt)
+                while (receipts.length() > MAX_TRANSFER_RECEIPTS) receipts.remove(0)
+                // Lifecycle events are rare (enqueue/completion/failure), so a
+                // synchronous commit makes them survive process death without
+                // adding disk work to the per-chunk progress path.
+                preferences.edit().putString(TRANSFER_RECEIPTS_KEY, receipts.toString()).commit()
+            }
+            HingeNativeConnectionEvents.emit(durableEvent)
+        }
+
+        internal fun receiveDirectory(appContext: Context, mimeType: String, fileName: String): File {
+            val settings = appContext.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+            val defaultRoot = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "Hinge",
+            )
+            val lower = "${mimeType.lowercase()} ${fileName.lowercase()}"
+            val key = when {
+                lower.contains("image/") || hasExtension(fileName, IMAGE_EXTENSIONS) -> "image_storage_path"
+                lower.contains("video/") || hasExtension(fileName, VIDEO_EXTENSIONS) -> "video_storage_path"
+                else -> "file_storage_path"
+            }
+            val configured = settings.getString(key, "").orEmpty().trim()
+            return if (configured.isNotEmpty()) {
+                File(configured)
+            } else {
+                File(defaultRoot, when (key) {
+                    "image_storage_path" -> "图片"
+                    "video_storage_path" -> "视频"
+                    else -> "文件"
+                })
+            }
+        }
+
+        private fun hasExtension(name: String, extensions: Set<String>): Boolean {
+            val lower = name.lowercase()
+            return extensions.any { lower.endsWith(it) }
+        }
     }
 
     private inner class NativeConnection(

@@ -23,14 +23,26 @@ internal fun desktopShareTargets(ready: List<ShareRow>, recent: List<ShareRow>) 
     (ready + recent).filter { it.text("deviceId").isNotBlank() && !it.text("platform").equals("android", true) }
         .distinctBy { it.text("deviceId").lowercase() }
 
-internal class PhoneShare(private val model: HingeModel) {
-    private val sources = PhoneSources(model.activity)
-    val trust = PhoneTrust(model.activity)
-    val shortcuts = PhoneShortcuts(model.activity)
+internal const val PHONE_VISIBLE_MS = 600_000L
+
+internal class PhoneShare(
+    private val context: android.content.Context,
+    private val scope: CoroutineScope,
+    private val model: HingeModel? = null,
+    private val tileName: String = "",
+) {
+    constructor(model: HingeModel) : this(model.activity.applicationContext, model.scope, model)
+    val fromTile get() = model == null
+    private val inForeground get() = model?.foreground ?: PhoneTileSession.isShowing(this)
+    private val canListen get() = if (fromTile) PhoneTileSession.receiver === this else inForeground
+
+    private val sources = PhoneSources(context)
+    val trust = PhoneTrust(context)
+    val shortcuts = PhoneShortcuts(context)
     var shortcut by mutableStateOf<PhoneShortcut?>(null)
         private set
     private var receivingHint = ""
-    val preferences = PhonePreferences(model.activity)
+    val preferences = PhonePreferences(context)
     private val invitation = AtomicReference<PhoneInvitation?>()
     var connection by mutableStateOf("")
         private set
@@ -41,8 +53,8 @@ internal class PhoneShare(private val model: HingeModel) {
     private var trustAfterAccept = false
     private var trustSaveFailed = false
     private var automatic = false
-    private val discovery by lazy { PhoneDiscovery(model.activity) }
-    private val localName get() = model.identity.text("name").ifBlank { android.os.Build.MODEL }.take(64)
+    private val discovery by lazy { PhoneDiscovery(context) }
+    private val localName get() = (model?.identity?.text("name") ?: tileName).ifBlank { android.os.Build.MODEL }.take(64)
     var stage by mutableStateOf(PhoneStage.Idle)
         private set
     var files by mutableStateOf<List<ShareRow>>(emptyList())
@@ -76,7 +88,8 @@ internal class PhoneShare(private val model: HingeModel) {
     private var batch = ""
     private val pending = mutableMapOf<String, ShareRow>()
     private var savedCount = 0
-    private var deadline = 0L
+    var deadline = 0L
+        private set
     @Volatile private var lastActivity = 0L
 
     @RequiresApi(29)
@@ -85,8 +98,8 @@ internal class PhoneShare(private val model: HingeModel) {
         val alliance = preferences.alliance
         withContext(Dispatchers.IO) {
             val job = coroutineContext.job
-            PhoneRadio(model.activity).listen(name, expectedPin, receivingHint, alliance, error) { request ->
-                job.isActive && stage == PhoneStage.Visible && model.foreground && pin == expectedPin &&
+            PhoneRadio(context).listen(name, expectedPin, receivingHint, alliance, error) { request ->
+                job.isActive && stage == PhoneStage.Visible && canListen && pin == expectedPin &&
                     (!request.alliance || preferences.alliance) && invitation.compareAndSet(null, request)
             }
         }
@@ -95,7 +108,7 @@ internal class PhoneShare(private val model: HingeModel) {
     private fun start(action: suspend () -> Unit) {
         val token = ++epoch
         operation?.cancel()
-        operation = model.scope.launch {
+        operation = scope.launch {
             try {
                 action()
             } catch (e: CancellationException) {
@@ -118,7 +131,8 @@ internal class PhoneShare(private val model: HingeModel) {
 
     // A later share must never join a batch already selected or accepted by the other phone.
     fun prepare(uris: List<Uri>, text: String? = null, external: Boolean = true, target: PhoneShortcut? = null) {
-        if (active) {
+        val model = model ?: return
+        if (active || PhoneTileSession.busy) {
             model.message = "请先结束当前分享，再重新选择文件"
             return
         }
@@ -139,7 +153,7 @@ internal class PhoneShare(private val model: HingeModel) {
             withContext(Dispatchers.IO) {
                 val job = coroutineContext.job
                 discovery.scan { rows ->
-                    model.scope.launch {
+                    scope.launch {
                         if (job.isActive && epoch == token && stage == PhoneStage.Choose) targets = rows
                     }
                 }
@@ -154,6 +168,7 @@ internal class PhoneShare(private val model: HingeModel) {
     }
 
     fun desktop(id: String) {
+        val model = model ?: return
         if (shortcut != null) return
         if (stage != PhoneStage.Choose || !model.initialized || id.isBlank()) return
         val row = desktopShareTargets(model.ready, model.recentDevices).firstOrNull { it.text("deviceId") == id } ?: return
@@ -172,8 +187,10 @@ internal class PhoneShare(private val model: HingeModel) {
     }
 
     fun send(target: PhoneTarget) {
+        val model = model ?: return
         if (stage != PhoneStage.Choose || !model.initialized || target !in targets) return
         if (shortcut?.matches(target.pin, target.hint) == false) return
+        if (!PhoneTileSession.makeRoom(model)) return
         val rows = files
         peer = target.name
         pin = target.pin
@@ -226,10 +243,12 @@ internal class PhoneShare(private val model: HingeModel) {
 
     @RequiresApi(29)
     fun sendRadio(target: RadioPeer) {
+        val model = model ?: return
         shortcut?.let { if (target.kind != RadioKind.Hinge || !it.matches(target.token, target.hint)) return }
         if (stage != PhoneStage.Choose || !model.initialized || !model.foreground ||
-            !model.activity.radioGranted(false) || !preferences.direct ||
+            !context.radioGranted(false) || !preferences.direct ||
             (target.kind != RadioKind.Hinge && !preferences.alliance)) return
+        if (!PhoneTileSession.makeRoom(model)) return
         val rows = files
         peer = target.label
         notice = ""
@@ -246,7 +265,7 @@ internal class PhoneShare(private val model: HingeModel) {
                         PhoneTls.create().use { identity ->
                             val endpoint = CompletableDeferred<java.net.InetAddress>()
                             val accepted = async {
-                                PhoneAllianceLan.negotiate(model.activity, target.device, server.localPort,
+                                PhoneAllianceLan.negotiate(context, target.device, server.localPort,
                                     localName, rows.size, rows.first().text("mimeType").ifBlank { "application/octet-stream" }) {
                                     endpoint.complete(it)
                                 }.also { endpoint.complete(it) }
@@ -259,11 +278,11 @@ internal class PhoneShare(private val model: HingeModel) {
                                     onUi(job) { stage = PhoneStage.Waiting }
                                 }) { i, count, saved -> progress(job, i, count, saved, false) }
                         }
-                    } else PhoneDirect(model.activity).use { link ->
+                    } else PhoneDirect(context).use { link ->
                         val group = link.host()
                         onUi(job) { connection = "正在通过蓝牙邀请 $peer" }
                         val mac = link.ownerMac() ?: preferences.mac.takeIf { PhoneRadioFrame.realAddress(it) }
-                        val expected = PhoneRadio(model.activity).invite(target, group, server.localPort, mac, id) { title ->
+                        val expected = PhoneRadio(context).invite(target, group, server.localPort, mac, id) { title ->
                             onUi(job) { peer = title }
                         }
                         onUi(job) { connection = "正在等待 $peer 加入直连" }
@@ -301,11 +320,11 @@ internal class PhoneShare(private val model: HingeModel) {
     @RequiresApi(29)
     private suspend fun receiveDirect(job: Job, identity: PhoneTls, incoming: PhoneInvitation) {
         onUi(job) {
-            check(model.foreground && preferences.direct && (!incoming.alliance || preferences.alliance)) { "接收已关闭" }
+            check(canListen && preferences.direct && (!incoming.alliance || preferences.alliance)) { "接收已关闭" }
             connection = if (incoming.alliance) "正在连接互传联盟设备" else "正在加入 Wi-Fi 直连"
             stage = PhoneStage.Connecting
         }
-        PhoneDirect(model.activity).use { link ->
+        PhoneDirect(context).use { link ->
             val host = link.join(incoming.group)
             if (incoming.alliance) {
                 PhoneAllianceWire.receive(host, incoming.port, null, { sender, first, count, total ->
@@ -321,13 +340,14 @@ internal class PhoneShare(private val model: HingeModel) {
         }
     }
 
-    fun receive(fromTile: Boolean = false) {
+    fun receive() {
         if (active) return
+        if (model != null && PhoneTileSession.showIfRunning(model)) return
         if (fromTile) viaShare = true
         stage = PhoneStage.Visible
-        deadline = SystemClock.elapsedRealtime() + 600_000
-        visibilityTimer = model.scope.launch {
-            delay(600_000)
+        deadline = SystemClock.elapsedRealtime() + PHONE_VISIBLE_MS
+        visibilityTimer = scope.launch {
+            delay(PHONE_VISIBLE_MS)
             if (stage == PhoneStage.Visible) {
                 visibility(false)
                 notice = "10 分钟可见时间已结束"
@@ -402,10 +422,10 @@ internal class PhoneShare(private val model: HingeModel) {
                     else -> ""
                 }
                 stage = PhoneStage.Done
-                if (!model.foreground) {
+                if (!inForeground) {
                     val last = received.last()
                     withContext(Dispatchers.IO) {
-                        runCatching { HingeFileTransferNotifier.show(model.activity, last.path) }
+                        runCatching { HingeFileTransferNotifier.show(context, last.path) }
                     }
                 }
             }
@@ -413,6 +433,7 @@ internal class PhoneShare(private val model: HingeModel) {
     }
 
     private fun directory(item: PhoneItem): File {
+        if (fromTile) return HingeNativeConnectionBroker.receiveDirectory(context, item.mime, item.name)
         val broker = HingeForegroundService.current?.connectionBroker()
         if (broker != null) return broker.receiveDirectory(item.mime, item.name)
         val key = when (receivedFileKind(item.name)) {
@@ -420,21 +441,21 @@ internal class PhoneShare(private val model: HingeModel) {
             ReceivedFileKind.VIDEO -> "videoStoragePath"
             else -> "fileStoragePath"
         }
-        return File(model.settings.text(key).ifBlank { throw IOException("请先设置文件接收目录") })
+        return File(requireNotNull(model).settings.text(key).ifBlank { throw IOException("请先设置文件接收目录") })
     }
 
     private fun ask(job: Job, request: PhoneOffer, verification: String, externalCount: Int = 0): Boolean {
         val trusted = externalCount == 0 && verification.isNotEmpty() && trust.isTrusted(request)
         val answer = CompletableDeferred<Boolean>(job)
         onUi(job) {
-            if (!model.foreground || (stage != PhoneStage.Visible && stage != PhoneStage.Connecting)) answer.complete(false)
+            if (!canListen || (stage != PhoneStage.Visible && stage != PhoneStage.Connecting)) answer.complete(false)
             else {
                 offer = request
                 allianceCount = externalCount
                 batch = UUID.randomUUID().toString()
                 peer = request.sender
                 code = verification
-                if (trusted) {
+                if (trusted && (!fromTile || context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false)) {
                     automatic = true
                     stage = PhoneStage.Receiving
                     answer.complete(true)
@@ -457,7 +478,7 @@ internal class PhoneShare(private val model: HingeModel) {
     }
 
     fun decide(accept: Boolean, remember: Boolean = false) {
-        if (stage == PhoneStage.Confirm && (!accept || model.foreground) && decision?.isActive == true) {
+        if (stage == PhoneStage.Confirm && (!accept || inForeground) && decision?.isActive == true) {
             trustAfterAccept = accept && remember && allianceCount == 0 && code.isNotEmpty()
             decision?.complete(accept)
         }
@@ -499,6 +520,7 @@ internal class PhoneShare(private val model: HingeModel) {
 
     private fun progress(job: Job, i: Int, count: Long, saved: File?, incoming: Boolean, external: PhoneItem? = null) {
         lastActivity = SystemClock.elapsedRealtime()
+        var completed: ShareRow? = null
         onUi(job) {
             if (external != null) allianceItem = external
             val item = external ?: offer?.items?.get(i)
@@ -519,14 +541,19 @@ internal class PhoneShare(private val model: HingeModel) {
                 savedCount++
                 if (incoming) received = received + saved
             }
-            model.recordTransfer(row, live = false)
+            if (fromTile) {
+                if (saved != null) completed = row
+                else if (HingeNativeConnectionEvents.isAttached()) HingeNativeConnectionEvents.emit(row)
+            } else model?.recordTransfer(row, live = false)
         }
+        completed?.let { HingeNativeConnectionBroker.saveReceipt(context, it) }
     }
 
     private fun failCurrent(error: String) {
         pending.values.forEach {
             val prefix = if (it.text("event").startsWith("file_")) "file_transfer_" else "phone_transfer_"
-            model.recordTransfer(it + mapOf("event" to prefix + "failed", "error" to error), live = false)
+            val row = it + mapOf("event" to prefix + "failed", "error" to error)
+            if (fromTile) HingeNativeConnectionEvents.emit(row) else model?.recordTransfer(row, live = false)
         }
         pending.clear()
     }
@@ -541,7 +568,7 @@ internal class PhoneShare(private val model: HingeModel) {
         operation = null
         failCurrent("已取消")
         val unused = files
-        if (unused.isNotEmpty()) model.scope.launch(Dispatchers.IO) { sources.release(unused) }
+        if (unused.isNotEmpty()) scope.launch(Dispatchers.IO) { sources.release(unused) }
         files = emptyList()
         targets = emptyList()
         shortcut = null

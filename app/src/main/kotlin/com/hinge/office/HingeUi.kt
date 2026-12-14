@@ -138,6 +138,14 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     LaunchedEffect(model.receivedLocation) {
         if (model.receivedLocation != null) navigate(RECEIVED_FILE_LOCATION)
     }
+    LaunchedEffect(model.tileSettings) {
+        if (model.tileSettings) {
+            model.tileSettings = false
+            if (model.tilePanel?.stage == PhoneStage.Visible) model.tilePanel = null
+            settingsDialog = ""
+            routes = arrayListOf("手机互传")
+        }
+    }
 
     val floating = model.settings["floatingCapsuleNavigation"] == true
     val reducedMotion = rememberGlassReducedMotion(model.activity)
@@ -269,6 +277,18 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.inverseOnSurface)
             }
         }
+    }
+    val nearby = PhoneTileSession.receiver
+    LaunchedEffect(nearby, nearby?.stage, model.foreground) {
+        if (model.foreground && nearby?.stage == PhoneStage.Confirm) model.tilePanel = nearby
+    }
+    val panel = model.tilePanel
+    LaunchedEffect(panel, panel?.stage) {
+        if (panel?.stage == PhoneStage.Idle) model.tilePanel = null
+    }
+    if (panel != null && panel.active) {
+        PhoneShareSheet(model, panel) { navigate("传输记录") }
+        return
     }
     if (model.phone.active) {
         PhoneShareSheet(model) { navigate("传输记录") }

@@ -157,11 +157,11 @@ internal fun StandbyGuide(
                     Compatibility.READY -> LucentRow("Hinge ${host.version} · 版本兼容",
                         "此版本只支持恢复蓝牙监听和释放空闲多播锁。请按第 3 步确认是否加载。", Icons.Outlined.Info)
                     Compatibility.MISSING -> LucentRow("未找到 Hinge",
-                        "请先在同一用户空间安装原签名 Hinge。建议使用 3.4.0+238。", Icons.Outlined.Info)
+                        "请先在同一用户空间安装原签名 Hinge。建议使用 3.5.0+239。", Icons.Outlined.Info)
                     Compatibility.UNTRUSTED -> LucentRow("无法确认 Hinge 签名",
                         "助手不会查询状态或打开该应用。请核对安装来源。", Icons.Outlined.Warning)
                     Compatibility.UNSUPPORTED -> LucentRow("暂不支持 Hinge ${host.version}",
-                        "仅支持内部版本号 225 至 238。请保持模块关闭，等待适配。", Icons.Outlined.Info)
+                        "仅支持内部版本号 225 至 239。请保持模块关闭，等待适配。", Icons.Outlined.Info)
                 }
             }
             Spacer(Modifier.height(if (host.snapshot != null) 4.dp else 20.dp))
@@ -207,7 +207,7 @@ internal fun StandbyGuide(
                         Icons.Outlined.BatterySaver)
                 } else if (compatible) {
                     LucentRow("旧版的待命范围",
-                        "重新打开蓝牙时尝试恢复监听，空闲时释放多播锁。重连间隔沿用 Hinge 原设置。升级到 3.4.0+238 后可在此查看状态。",
+                        "重新打开蓝牙时尝试恢复监听，空闲时释放多播锁。重连间隔沿用 Hinge 原设置。升级到 3.5.0+239 后可在此查看状态。",
                         Icons.Outlined.BatterySaver)
                 }
                 LucentRow("没有收到文件",

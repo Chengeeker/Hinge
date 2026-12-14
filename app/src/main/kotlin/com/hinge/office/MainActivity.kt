@@ -1,6 +1,9 @@
 package com.hinge.office
 
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
+import kotlinx.coroutines.launch
 import androidx.core.view.WindowCompat
 import android.Manifest
 import android.app.Activity
@@ -251,6 +254,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         HingeForegroundService.current?.setActivityForeground(true)
         model.refreshNativeConnectionStates()
         model.foreground = true
+        PhoneTileSession.attach(model)
         // A share Activity can replace these process-wide sinks while this engine stays alive.
         smsEventSink?.let { SmsRelayBridge.attach(it) }
         notificationHistoryEventSink?.let { NotificationHistoryBridge.attach(it) }
@@ -279,6 +283,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     override fun onDestroy() {
+        PhoneTileSession.detach(model)
         model.close()
         desktopVideoBridge?.close()
         gameProfileBridge?.close()
@@ -324,8 +329,21 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == NEARBY_SETTINGS) {
+            model.tileSettings = true
+            return
+        }
+        if (intent.action == NEARBY_VIEW) {
+            PhoneTileSession.showIfRunning(model)
+            return
+        }
         if (PhoneReceiveTile.consume(intent)) {
-            model.phone.receive(fromTile = true)
+            lifecycleScope.launch {
+                lifecycle.withResumed {
+                    if (!nearbyReady()) model.tileSettings = true
+                    else if (!PhoneReceiveService.begin(this@MainActivity)) model.phone.receive()
+                }
+            }
             return
         }
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return

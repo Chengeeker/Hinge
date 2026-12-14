@@ -87,7 +87,7 @@ internal class PhoneRadio(private val context: Context) {
         return RadioPeer(result.device, RadioKind.Alliance, label, frame.hex(raw.copyOfRange(8, 10)))
     }
 
-    suspend fun scan(alliance: Boolean, show: (List<RadioPeer>) -> Unit) = coroutineScope {
+    suspend fun scan(alliance: Boolean, balanced: Boolean = false, show: (List<RadioPeer>) -> Unit) = coroutineScope {
         require(context.radioGranted(false))
         val scanner = adapter.bluetoothLeScanner ?: throw IOException("蓝牙搜索暂不可用")
         val found = ConcurrentHashMap<Pair<BluetoothDevice, RadioKind>, Pair<RadioPeer, Long>>()
@@ -108,7 +108,8 @@ internal class PhoneRadio(private val context: Context) {
             }
         }
         try {
-            scanner.startScan(filters, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), callback)
+            val mode = if (balanced) ScanSettings.SCAN_MODE_BALANCED else ScanSettings.SCAN_MODE_LOW_LATENCY
+            scanner.startScan(filters, ScanSettings.Builder().setScanMode(mode).build(), callback)
             var shown = emptyList<RadioPeer>()
             while (isActive) {
                 if (failure.isCompleted) throw IOException("蓝牙搜索未启动，请稍后再试")

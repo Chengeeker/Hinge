@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Buffers.Binary;
 using System.Reflection;
 using System.Text.Json;
 using Hinge.Core;
@@ -7,6 +9,59 @@ namespace Hinge.Tests;
 
 public class PendingFileSendTests
 {
+    [Fact]
+    public async Task SleepingAndroidGetsOneEmptyHintAndMustReplyBeforeResuming()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = timeout.Token;
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port, token);
+        using var peer = await listener.AcceptTcpClientAsync(token);
+        var stream = peer.GetStream();
+        using var session = new SessionConnection(client, new DeviceIdentity { DeviceId = "pc" },
+            expectedDeviceId: "phone");
+        async Task<ProtocolFrame> ReadAsync()
+        {
+            var header = new byte[ProtocolFrame.HeaderSize];
+            await stream.ReadExactlyAsync(header, token);
+            var size = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(48, 4));
+            var data = new byte[size];
+            await stream.ReadExactlyAsync(data, token);
+            Assert.True(ProtocolFrame.TryCreate(header, data, out var frame));
+            return frame!;
+        }
+        session.Start();
+        Assert.Equal(MessageType.SessionInit, (await ReadAsync()).Type);
+        Assert.False(await session.TrySendSessionWakeAsync("phone", token));
+        await stream.WriteAsync(new ProtocolFrame {
+            Type = MessageType.SessionAck,
+            Payload = JsonSerializer.SerializeToUtf8Bytes(new { deviceId = "phone", platform = "android" })
+        }.Serialize(), token);
+        while (!session.IsSessionReady) await Task.Delay(10, token);
+        Assert.False(await session.TrySendSessionWakeAsync("phone", token));
+        for (var i = 0; i < 3; i++)
+        {
+            await session.HeartbeatTickAsync(token);
+            Assert.Equal(MessageType.HeartbeatPing, (await ReadAsync()).Type);
+        }
+        await session.HeartbeatTickAsync(token);
+        Assert.Equal(SessionState.Suspended, session.State);
+        await session.HeartbeatTickAsync(token);
+        Assert.False(await session.TrySendSessionWakeAsync("other", token));
+        Assert.True(await session.TrySendSessionWakeAsync("phone", token));
+        var hint = await ReadAsync();
+        Assert.Equal(0x0014, (int)hint.Type);
+        Assert.Empty(hint.Payload);
+        Assert.Equal(SessionState.Suspended, session.State);
+        await stream.WriteAsync(new ProtocolFrame {
+            Type = MessageType.HeartbeatPing, Payload = Array.Empty<byte>()
+        }.Serialize(), token);
+        Assert.Equal(MessageType.HeartbeatPong, (await ReadAsync()).Type);
+        Assert.Equal(SessionState.Connected, session.State);
+    }
+
     [Fact]
     public async Task SameSocketRecoverySignalsOnceWithoutAnotherHandshake()
     {
@@ -31,6 +86,8 @@ public class PendingFileSendTests
         // through the normal protocol reader on the original loopback socket.
         typeof(SessionConnection).GetMethod("UpdateState", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(session, new object[] { SessionState.Suspended });
+        // This peer runs the Windows session protocol, not Android.
+        Assert.False(await session.TrySendSessionWakeAsync("phone", timeout.Token));
         await sender.SendFrameAsync(MessageType.TextMessage, new byte[] { 1 }, timeout.Token);
         await sender.SendFrameAsync(MessageType.TextMessage, new byte[] { 2 }, timeout.Token);
         while (Volatile.Read(ref frames) < 2) await Task.Delay(10, timeout.Token);

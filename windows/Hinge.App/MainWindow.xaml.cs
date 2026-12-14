@@ -8273,6 +8273,22 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async Task AdvertiseFileWakeAsync(string deviceId, CancellationToken token)
+    {
+        // One normal scan opportunity and one bounded retry after a quiet gap.
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            if (attempt == 2) await Task.Delay(2500, token);
+            if (token.IsCancellationRequested || !FileRouteAllowed(deviceId) || FileConnection(deviceId) != null) return;
+            App.LogLifecycle($"ble-file-wake-advertisement requested attempt={attempt}");
+            var finished = await _wakeAdvertiser.PublishAsync(
+                _localIdentity.DeviceId, WakeAdvertisementKind.FileTransfer,
+                TimeSpan.FromSeconds(attempt == 1 ? 15 : 5), token,
+                () => App.LogLifecycle($"ble-file-wake-advertisement started attempt={attempt}"));
+            App.LogLifecycle($"ble-file-wake-advertisement finished attempt={attempt} published={finished}");
+        }
+    }
+
     private async Task<SessionConnection?> TryWakeDeviceAsync(
         string deviceId, CancellationToken cancellationToken = default)
     {
@@ -8281,16 +8297,40 @@ public sealed partial class MainWindow : Window
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         _fileWakeActive = true;
         _bleRecovery?.Cancellation.Cancel();
-        // PublishAsync starts its duration only after the publisher reaches Started.
-        var advertisement = _wakeAdvertiser.PublishAsync(
-            _localIdentity.DeviceId, WakeAdvertisementKind.FileTransfer,
-            TimeSpan.FromSeconds(15), timeout.Token,
-            () => App.LogLifecycle("ble-file-wake-advertisement started"));
+        var advertisement = Task.CompletedTask;
         try
         {
+            if (_sessionManager.ConnectionForDevice(deviceId) is { State: SessionState.Suspended } sleeping)
+            {
+                // Complete the single frame write before racing for a reply. Cancelling
+                // an in-flight NetworkStream write would tear down the original socket.
+                try
+                {
+                    if (await sleeping.TrySendSessionWakeAsync(deviceId, timeout.Token))
+                    {
+                        App.LogLifecycle("file-wake lan-hint-written");
+                        for (var i = 0; i < 7 && FileRouteAllowed(deviceId) && FileConnection(deviceId) == null; i++)
+                            await Task.Delay(100, timeout.Token);
+                    }
+                }
+                catch (Exception error) when (error is IOException or SocketException or ObjectDisposedException)
+                {
+                    App.LogLifecycle("file-wake lan-write-failed");
+                }
+            }
+            if (FileConnection(deviceId) is { } ready)
+            {
+                App.LogLifecycle("file-wake connected-before-ble");
+                return ready;
+            }
+            advertisement = AdvertiseFileWakeAsync(deviceId, timeout.Token);
             while (!timeout.IsCancellationRequested && FileRouteAllowed(deviceId))
             {
-                if (FileConnection(deviceId) is { } connection) return connection;
+                if (FileConnection(deviceId) is { } connection)
+                {
+                    App.LogLifecycle("file-wake connected-during-ble-window");
+                    return connection;
+                }
                 await Task.Delay(250, timeout.Token);
             }
         }
@@ -8304,7 +8344,9 @@ public sealed partial class MainWindow : Window
             finally { _fileWakeActive = false; }
         }
         cancellationToken.ThrowIfCancellationRequested();
-        return FileConnection(deviceId);
+        var recovered = FileConnection(deviceId);
+        if (recovered == null) App.LogLifecycle("file-wake no-ready-session");
+        return recovered;
     }
 
     private sealed record TransferBatchResult(

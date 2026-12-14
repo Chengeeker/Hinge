@@ -11,6 +11,7 @@ public enum MessageType : ushort
     SessionAck      = 0x0011,
     HeartbeatPing   = 0x0012,
     HeartbeatPong   = 0x0013,
+    SessionWake     = 0x0014, // Empty, on-demand hint over an established Android session.
     TextMessage     = 0x0020,
     FileOffer       = 0x0030,
     FileAccept      = 0x0031,

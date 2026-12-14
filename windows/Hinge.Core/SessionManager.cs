@@ -131,8 +131,24 @@ public class SessionConnection : IDisposable
         _ = AuthenticationTimeoutAsync(_cts.Token);
     }
 
-    public async Task SendFrameAsync(MessageType type, byte[] payload, CancellationToken cancellationToken = default)
+    public Task SendFrameAsync(MessageType type, byte[] payload, CancellationToken cancellationToken = default) =>
+        WriteFrameAsync(type, payload, cancellationToken);
+
+    // A successful write is not proof of recovery. Only the read loop can
+    // resume the session. The hint contains neither a transfer nor a path.
+    public Task<bool> TrySendSessionWakeAsync(string deviceId, CancellationToken cancellationToken) =>
+        WriteFrameAsync(MessageType.SessionWake, Array.Empty<byte>(), cancellationToken, deviceId);
+
+    private bool CanWakeAndroid(string? target) =>
+        !string.IsNullOrWhiteSpace(target) && State == SessionState.Suspended &&
+        IsPairingAuthenticated && EstablishedPeer is { } peer &&
+        string.Equals(peer.Platform, "android", StringComparison.OrdinalIgnoreCase) &&
+        peer.DeviceId == target && RemoteDeviceId == target;
+
+    private async Task<bool> WriteFrameAsync(MessageType type, byte[] payload,
+        CancellationToken cancellationToken, string? wakeTarget = null)
     {
+        if (type == MessageType.SessionWake && !CanWakeAndroid(wakeTarget)) return false;
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         var outgoingType = type;
@@ -154,9 +170,15 @@ public class SessionConnection : IDisposable
         byte[] data = frame.Serialize();
 
         if (!cancellationToken.CanBeCanceled) cancellationToken = _cts.Token;
-        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (type == MessageType.SessionWake)
+        {
+            // Never queue a wake behind an active transfer.
+            if (!await _sendLock.WaitAsync(0, cancellationToken).ConfigureAwait(false)) return false;
+        }
+        else await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (type == MessageType.SessionWake && !CanWakeAndroid(wakeTarget)) return false;
             await _stream.WriteAsync(data, cancellationToken).ConfigureAwait(false);
             // NetworkStream writes are not buffered like a file stream. A
             // flush after every 2 MiB FILE_CHUNK only adds an await without
@@ -165,6 +187,7 @@ public class SessionConnection : IDisposable
             {
                 await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
+            return true;
         }
         catch
         {
@@ -491,7 +514,7 @@ public class SessionConnection : IDisposable
 
     private void TryCompleteAuthentication()
     {
-        if (PeerInfo == null || Volatile.Read(ref _disposed) != 0 || State == SessionState.Connected) return;
+        if (PeerInfo == null || Volatile.Read(ref _disposed) != 0 || IsSessionReady) return;
 
         if (_localPairingCode.Length > 0 && !_peerPairingVerified)
         {
@@ -519,7 +542,7 @@ public class SessionConnection : IDisposable
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(8), token);
-            if (State != SessionState.Connected)
+            if (!IsSessionReady)
             {
                 PairingError ??= "设备身份或配对码验证超时。";
                 Dispose();
@@ -547,45 +570,57 @@ public class SessionConnection : IDisposable
             .ToArray();
     }
 
+    private bool IsAndroid => string.Equals(PeerInfo?.Platform, "android", StringComparison.OrdinalIgnoreCase);
+
+    internal async Task HeartbeatTickAsync(CancellationToken token)
+    {
+        if (IsAndroid)
+        {
+            if (State == SessionState.Suspended) return;
+            // Three unanswered pings precede suspension. The sleeping socket
+            // still accepts real data and an explicit file wake.
+            if (Interlocked.Increment(ref _missedHeartbeats) > AndroidSuspendedAfterMissedHeartbeats &&
+                State == SessionState.Connected)
+            {
+                UpdateState(SessionState.Suspended);
+                return;
+            }
+        }
+        else if (Interlocked.Increment(ref _missedHeartbeats) > MaxMissedHeartbeats)
+        {
+            UpdateState(SessionState.Reconnecting);
+            Dispose();
+            return;
+        }
+        await SendFrameAsync(MessageType.HeartbeatPing, Array.Empty<byte>(), token);
+    }
+
+    private async Task WaitForResumeAsync(CancellationToken token)
+    {
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnState(object? sender, SessionState state)
+        {
+            if (state != SessionState.Suspended) ready.TrySetResult();
+        }
+        StateChanged += OnState;
+        try
+        {
+            // Subscribe before checking again so a prompt reply cannot be lost.
+            if (State == SessionState.Suspended) await ready.Task.WaitAsync(token);
+        }
+        finally { StateChanged -= OnState; }
+    }
+
     private async Task HeartbeatLoopAsync(CancellationToken token)
     {
         try
         {
             while (!token.IsCancellationRequested)
             {
-                TimeSpan interval = string.Equals(
-                        PeerInfo?.Platform,
-                        "android",
-                        StringComparison.OrdinalIgnoreCase)
-                    ? AndroidHeartbeatInterval
-                    : DefaultHeartbeatInterval;
-                await Task.Delay(interval, token);
-                int missed = Interlocked.Increment(ref _missedHeartbeats);
-                if (string.Equals(
-                        PeerInfo?.Platform,
-                        "android",
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    // Android may be in Doze while its foreground service and
-                    // TCP socket remain alive. Keep the socket and let a real
-                    // read/write error or FIN/RST decide disconnection.
-                    if (missed >= AndroidSuspendedAfterMissedHeartbeats &&
-                        State == SessionState.Connected)
-                    {
-                        UpdateState(SessionState.Suspended);
-                    }
-
-                    await SendFrameAsync(MessageType.HeartbeatPing, Array.Empty<byte>());
-                    continue;
-                }
-
-                if (missed > MaxMissedHeartbeats)
-                {
-                    UpdateState(SessionState.Reconnecting);
-                    Dispose();
-                    return;
-                }
-                await SendFrameAsync(MessageType.HeartbeatPing, Array.Empty<byte>());
+                if (IsAndroid && State == SessionState.Suspended)
+                    await WaitForResumeAsync(token);
+                await Task.Delay(IsAndroid ? AndroidHeartbeatInterval : DefaultHeartbeatInterval, token);
+                await HeartbeatTickAsync(token);
             }
         }
         catch (OperationCanceledException)

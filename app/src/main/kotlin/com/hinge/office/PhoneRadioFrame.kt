@@ -38,6 +38,10 @@ internal object PhoneRadioFrame {
     }
     fun beacon(pin: String, title: String): ByteArray =
         ByteArray(4) { pin.substring(2 * it, 2 * it + 2).toInt(16).toByte() } + label(title, 9)
+    // Correlate only the two advertisements in this receiving window. Never used for trust.
+    fun allianceId(pin: String) = beacon(pin, "").copyOf(2)
+    fun sameAdvertisement(id: String, title: String, token: String, model: String) =
+        id.length == 4 && token.startsWith(id) && title == "Hinge $model"
     fun allianceName(id: ByteArray, title: String) = ByteArray(27).apply {
         id.copyInto(this, 8, 0, 2)
         label("Hinge $title", 15).copyInto(this, 10)

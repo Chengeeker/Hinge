@@ -15,7 +15,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import org.json.JSONObject
 import java.io.IOException
-import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -266,7 +265,7 @@ internal class PhoneRadio(private val context: Context) {
             val ad = AdvertiseData.Builder().addServiceUuid(ParcelUuid(service))
             val reply = AdvertiseData.Builder()
             if (legacy) {
-                val id = ByteArray(2).also { SecureRandom().nextBytes(it) }
+                val id = frame.allianceId(pin)
                 ad.addServiceData(ParcelUuid(frame.marker), id.copyOf(6))
                 reply.addServiceData(ParcelUuid(frame.name), frame.allianceName(id, name))
             } else reply.addServiceData(ParcelUuid(frame.hinge), frame.beacon(pin, name))

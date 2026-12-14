@@ -25,6 +25,20 @@ class PhoneRadioTest {
 
     private fun json(bytes: ByteArray) = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
 
+    @Test fun mergeOnlyMatchingHingeAndAllianceAdvertisementsFromTheSameWindow() {
+        val name = "小米 15 Ultra"
+        val own = frame.beacon(pin, name)
+        val legacy = frame.allianceName(frame.allianceId(pin), name)
+        val id = frame.hex(legacy.copyOfRange(8, 10))
+        val token = frame.hex(own.copyOf(4))
+        val label = frame.clean(legacy.copyOfRange(10, 26).decodeToString())
+        val model = frame.clean(own.copyOfRange(4, own.size).decodeToString())
+        assertTrue(frame.sameAdvertisement(id, label, token, model))
+        assertFalse(frame.sameAdvertisement("FF11", label, token, model))
+        assertFalse(frame.sameAdvertisement(id, "Hinge 另一台", token, model))
+        assertFalse(frame.sameAdvertisement(id, model, token, model))
+    }
+
     @Test fun hingeInvitationUsesFreshKeysAndNoncesAndProtectsTheGroupParameters() {
         val receiver = PhoneRadioKey()
         val sender = PhoneRadioKey()

@@ -94,12 +94,12 @@ import androidx.compose.ui.unit.dp
     items: List<PhoneItem>, phones: List<PhoneTarget>, ready: List<ShareRow>, recent: List<ShareRow>,
     error: String, relay: Boolean, onPhone: (PhoneTarget) -> Unit, onDesktop: (String) -> Unit,
     retry: () -> Unit, wifi: () -> Unit,
-    radio: (@Composable () -> Unit)? = null,
+    radio: (@Composable () -> Boolean)? = null,
 ) {
     ShareFiles(items)
     OriginalSectionHeading("附近的手机")
-    if (radio != null) radio()
-    if (phones.isEmpty()) {
+    val hasRadioTargets = if (radio != null) radio() else false
+    if (phones.isEmpty() && !hasRadioTargets) {
         Text(error.ifBlank { "请让对方打开「接收文件」。也可连接同一 Wi-Fi 或热点。" },
             color = if (error.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
         if (error.isBlank()) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
@@ -107,7 +107,7 @@ import androidx.compose.ui.unit.dp
             if (error.isNotEmpty()) TextButton(onClick = retry) { Text("重试") }
             TextButton(onClick = wifi) { Text("连接 Wi-Fi 或热点") }
         }
-    } else {
+    } else if (phones.isNotEmpty()) {
         Text("核对对方屏幕上的设备码，点选手机发送。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         OriginalCard {
             phones.forEach { target ->
@@ -195,7 +195,7 @@ import androidx.compose.ui.unit.dp
                         PhoneTitle(model.identity.text("name"))
                         if (share.pin.isNotEmpty()) Text("设备码 ${share.pin.take(8)}", color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleMedium)
-                        Text("请在另一部手机上分享给 Hinge，再选择这台手机。保持此页打开，最多可见 10 分钟。")
+                        Text("在另一部手机的分享面板点选这台手机。首次使用请先选 Hinge。保持此页打开，最多可见 10 分钟。")
                         PhoneRadioPanel(model, true)
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
                     }

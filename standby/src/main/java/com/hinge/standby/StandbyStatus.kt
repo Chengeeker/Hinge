@@ -20,6 +20,7 @@ internal data class StandbyStatus(
     val lastWake: Long,
     val lastReady: Long,
     val lastFile: Long,
+    val loaded: Boolean,
 )
 
 internal fun standbyRequest(): Intent =
@@ -27,26 +28,35 @@ internal fun standbyRequest(): Intent =
         .setPackage(HostIdentity.PACKAGE)
         .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
 
-internal fun standbyResult(code: Int, extras: Bundle?): StandbyStatus? {
-    if (code != Activity.RESULT_OK || extras == null) return null
-    val flags = listOf("active", "bound", "scan", "persistent", "overlay", "idle")
+internal fun standbyResult(code: Int, extras: Bundle?, hostVersion: Long): StandbyStatus? {
+    if (!StandbyPolicy.usesHostBridge(hostVersion) || code != Activity.RESULT_OK || extras == null) return null
+    val hasSwitch = StandbyPolicy.hasModuleSwitch(hostVersion)
+    val flags = mutableListOf("active", "bound", "scan", "persistent", "overlay", "idle")
+    if (hasSwitch) flags.add("loaded")
     // Missing or mistyped flags must never look like confirmed "off" states.
     if (flags.any { extras.getBoolean(it, false) != extras.getBoolean(it, true) }) return null
+    // Build 235 has no user switch. Its active bit reports successful module activation.
+    val active = extras.getBoolean("active")
+    val loaded = if (hasSwitch) extras.getBoolean("loaded") else active
+    if (active && !loaded) return null
     return StandbyStatus(
-        extras.getBoolean("active"), extras.getBoolean("bound"), extras.getBoolean("scan"),
+        active, extras.getBoolean("bound"), extras.getBoolean("scan"),
         extras.getBoolean("persistent"), extras.getBoolean("overlay"), extras.getBoolean("idle"),
-        extras.getLong("lastWake"), extras.getLong("lastReady"), extras.getLong("lastFile"),
+        extras.getLong("lastWake"), extras.getLong("lastReady"), extras.getLong("lastFile"), loaded,
     )
 }
 
 /** Only the signed host's live receiver can answer. A frozen process may never reply. */
-internal suspend fun Context.queryStandbyStatus(): StandbyStatus? = withTimeoutOrNull(3_000L) {
-    if (!HostIdentity.isTrusted(this@queryStandbyStatus)) return@withTimeoutOrNull null
+internal suspend fun Context.queryStandbyStatus(hostVersion: Long): StandbyStatus? = withTimeoutOrNull(3_000L) {
+    if (!StandbyPolicy.usesHostBridge(hostVersion) ||
+        !HostIdentity.isTrusted(this@queryStandbyStatus)) return@withTimeoutOrNull null
     suspendCancellableCoroutine<StandbyStatus?> { result ->
         val reply = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (result.isActive) {
-                    result.resume(runCatching { standbyResult(resultCode, getResultExtras(false)) }.getOrNull())
+                    result.resume(runCatching {
+                        standbyResult(resultCode, getResultExtras(false), hostVersion)
+                    }.getOrNull())
                 }
             }
         }

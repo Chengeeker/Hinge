@@ -43,7 +43,8 @@ internal data class HostStatus(
     val reading: Boolean = false,
     val snapshot: StandbyStatus? = null,
 ) {
-    val hasStatusPanel get() = state == Compatibility.READY && versionCode == 235L
+    val hasStatusPanel get() = state == Compatibility.READY && StandbyPolicy.usesHostBridge(versionCode)
+    val hasModuleSwitch get() = hasStatusPanel && StandbyPolicy.hasModuleSwitch(versionCode)
 }
 
 /** Runs only in the module app. Never requests root or accepts launch parameters. */
@@ -81,7 +82,7 @@ class GuideActivity : ComponentActivity() {
         status = host.copy(reading = host.hasStatusPanel)
         if (!host.hasStatusPanel) return
         request = lifecycleScope.launch {
-            status = host.copy(snapshot = queryStandbyStatus())
+            status = host.copy(snapshot = queryStandbyStatus(host.versionCode))
         }
     }
 
@@ -156,17 +157,17 @@ internal fun StandbyGuide(
                     Compatibility.READY -> LucentRow("Hinge ${host.version} · 版本兼容",
                         "此版本只支持恢复蓝牙监听和释放空闲多播锁。请按第 3 步确认是否加载。", Icons.Outlined.Info)
                     Compatibility.MISSING -> LucentRow("未找到 Hinge",
-                        "请先在同一用户空间安装原签名 Hinge。建议使用 3.2.0+235。", Icons.Outlined.Info)
+                        "请先在同一用户空间安装原签名 Hinge。建议使用 3.2.1+236。", Icons.Outlined.Info)
                     Compatibility.UNTRUSTED -> LucentRow("无法确认 Hinge 签名",
                         "助手不会查询状态或打开该应用。请核对安装来源。", Icons.Outlined.Warning)
                     Compatibility.UNSUPPORTED -> LucentRow("暂不支持 Hinge ${host.version}",
-                        "仅支持内部版本号 225 至 235。请保持模块关闭，等待适配。", Icons.Outlined.Info)
+                        "仅支持内部版本号 225 至 236。请保持模块关闭，等待适配。", Icons.Outlined.Info)
                 }
             }
             Spacer(Modifier.height(if (host.snapshot != null) 4.dp else 20.dp))
             Text("只需重启 Hinge 进程", Modifier.padding(horizontal = 16.dp).semantics { heading() },
                 style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            Text("启用、更新或停用模块后，通常无需软重启或重启手机。重启手机可能使临时 root 失效。",
+            Text("在 LSPosed 启用、更新或停用模块后，通常无需软重启或重启手机。重启手机可能使临时 root 失效。",
                 Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 20.dp),
                 color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 
@@ -176,12 +177,17 @@ internal fun StandbyGuide(
                 LucentRow("2　打开 Hinge 应用信息",
                     "等传输结束后，点「强行停止」，再打开 Hinge。只划掉最近任务可能仍留有后台服务。",
                     onClick = if (compatible) onSettings else null)
-                LucentRow("3　确认模块已加载",
-                    if (host.hasStatusPanel)
-                        "回到这里查看「模块已生效」。也可在 Hinge 的「保活设置」复制连接诊断，查看首行是否有 hinge_standby v2。请勿公开完整诊断。"
-                    else if (compatible)
-                        "在 Hinge 的「保活设置」点「复制连接诊断」，粘贴到本机便签。首行出现 hinge_standby v1 就表示已加载。请勿公开完整诊断。"
-                    else "安装兼容的原签名 Hinge 后，重新打开助手查看启用状态。")
+                if (host.hasModuleSwitch) {
+                    LucentRow("3　在 Hinge 开启「Xposed 模块」",
+                        "进入「保活设置」，等模块加载成功后打开「Xposed 模块」。如果开关不可用，请先检查 LSPosed 作用域并重启 Hinge 进程。")
+                } else {
+                    LucentRow("3　确认模块已加载",
+                        if (host.hasStatusPanel)
+                            "回到这里查看「模块已生效」。也可在 Hinge 的「保活设置」复制连接诊断，查看首行是否有 hinge_standby v2。请勿公开完整诊断。"
+                        else if (compatible)
+                            "在 Hinge 的「保活设置」点「复制连接诊断」，粘贴到本机便签。首行出现 hinge_standby v1 就表示已加载。请勿公开完整诊断。"
+                        else "安装兼容的原签名 Hinge 后，重新打开助手查看启用状态。")
+                }
                 if (compatible) {
                     LucentAction("打开 Hinge", onLaunch, Modifier.padding(horizontal = 16.dp)
                         .padding(top = 4.dp, bottom = 12.dp).fillMaxWidth().heightIn(min = LucentTokens.controlTarget))
@@ -191,13 +197,17 @@ internal fun StandbyGuide(
                 LucentRow("绑定 Windows 电脑",
                     "在电脑端 Hinge 开启「60 秒 BLE 配对广播」。手机进入「保活设置 → Windows 自动唤醒」，绑定电脑并允许附近设备。已绑定可跳过。",
                     Icons.Outlined.Bluetooth)
-                if (host.hasStatusPanel) {
+                if (host.hasModuleSwitch) {
+                    LucentRow("常驻通知和透明悬浮窗",
+                        "开启「Xposed 模块」后，Hinge 会关闭并锁定这两项。关闭模块开关或模块未加载时，原偏好恢复，两项都能手动调整。无需额外添加电池白名单，工作时系统仍可能显示前台服务通知。",
+                        Icons.Outlined.BatterySaver)
+                } else if (host.hasStatusPanel) {
                     LucentRow("两个保活开关都可以关",
                         "模块生效后，可在 Hinge 的「保活设置」关闭「常驻通知」和「透明悬浮窗（实验性）」。助手不会改动你的设置，无需额外添加电池白名单。工作时系统仍可能显示前台服务通知。",
                         Icons.Outlined.BatterySaver)
                 } else if (compatible) {
                     LucentRow("旧版的待命范围",
-                        "重新打开蓝牙时尝试恢复监听，空闲时释放多播锁。重连间隔沿用 Hinge 原设置。升级到 3.2.0+235 后可在此查看状态。",
+                        "重新打开蓝牙时尝试恢复监听，空闲时释放多播锁。重连间隔沿用 Hinge 原设置。升级到 3.2.1+236 后可在此查看状态。",
                         Icons.Outlined.BatterySaver)
                 }
                 LucentRow("没有收到文件",
@@ -205,10 +215,12 @@ internal fun StandbyGuide(
                     Icons.Outlined.FileDownload)
             }
             LucentSection("排查与停用") {
-                LucentRow("诊断首行没有标记",
+                LucentRow(if (host.hasModuleSwitch) "模块开关不可用" else "诊断首行没有标记",
                     "确认框架支持现代 libxposed API 101 或 102。只有临时 root 无法加载模块。检查作用域后重启 Hinge 进程。框架自身若提示未生效，请先核对框架说明。")
                 LucentRow("如何恢复原状",
-                    "等传输结束，在管理器停用模块，再强行停止并重新打开 Hinge。确认诊断标记消失后可卸载助手，不用清除 Hinge 数据。")
+                    if (host.hasModuleSwitch)
+                        "在 Hinge 的「保活设置」关闭「Xposed 模块」即可恢复原偏好。要完全停用，等传输结束，在 LSPosed 停用助手，再强行停止并重新打开 Hinge。无需清除数据。"
+                    else "等传输结束，在管理器停用模块，再强行停止并重新打开 Hinge。确认诊断标记消失后可卸载助手，不用清除 Hinge 数据。")
             }
             LucentSection("助手外观") {
                 LucentToggle("液态玻璃效果", glass.masterEnabled, glass::changeMaster,
@@ -242,21 +254,34 @@ private fun StandbyPanel(host: HostStatus, onRefresh: () -> Unit) {
         host.reading -> "正在读取状态"
         state == null -> "未收到状态"
         state.active -> "模块已生效"
+        host.hasModuleSwitch && state.loaded -> "模块已加载，尚未开启"
         else -> "模块未生效"
+    }
+    val guidance = when {
+        !host.hasModuleSwitch || host.reading || state == null -> ""
+        state.active -> "「Xposed 模块」已开启，常驻通知和透明悬浮窗已关闭。"
+        state.loaded -> "请在 Hinge 的「保活设置」开启「Xposed 模块」。"
+        else -> "当前进程未加载模块。请检查 LSPosed 作用域并重启 Hinge 进程。"
     }
     LucentCard {
         Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
-            LucentRow(title, "Hinge ${host.version}", if (state?.active == true)
+            val description = if (guidance.isEmpty()) "Hinge ${host.version}" else "Hinge ${host.version}\n$guidance"
+            LucentRow(title, description, if (state?.active == true)
                 Icons.Outlined.CheckCircle else Icons.Outlined.Info)
         }
         if (state != null) {
             val binding = if (state.bound) "电脑已绑定" else "电脑未绑定"
             val listening = if (state.scan) "蓝牙监听已登记" else "蓝牙监听未登记"
             LucentRow(binding, listening, Icons.Outlined.Bluetooth)
-            val persistent = if (state.persistent) "开" else "关"
-            val overlay = if (state.overlay) "开" else "关"
+            val detail = if (host.hasModuleSwitch && state.active) {
+                "在 Hinge 关闭「Xposed 模块」可恢复原偏好。"
+            } else {
+                val persistent = if (state.persistent) "开" else "关"
+                val overlay = if (state.overlay) "开" else "关"
+                "已保存的设置　常驻通知 $persistent · 透明悬浮窗 $overlay"
+            }
             LucentRow(if (state.idle) "低功耗待命中" else "当前未进入待命",
-                "已保存的设置　常驻通知 $persistent · 透明悬浮窗 $overlay", Icons.Outlined.BatterySaver)
+                detail, Icons.Outlined.BatterySaver)
         } else if (!host.reading) {
             LucentRow("请先打开 Hinge，再回到这里",
                 "刷新只查询已运行的 Hinge。应用未启动或被冻结时可能无法回应。")

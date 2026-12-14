@@ -33,7 +33,7 @@ public final class StandbyModule extends XposedModule {
             Class<?> config = loader.loadClass(HostIdentity.PACKAGE + ".BuildConfig");
             int version = config.getField("VERSION_CODE").getInt(null);
             if (!StandbyPolicy.supports(version)) return;
-            if (version == 235) {
+            if (StandbyPolicy.usesHostBridge(version)) {
                 // The host owns its lifecycle and all Android API calls. One application-local
                 // callback also covers a process first created by a companion device event.
                 Method create = loader.loadClass(HostIdentity.PACKAGE + ".HingeApplication")

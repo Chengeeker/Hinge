@@ -69,11 +69,11 @@ class GuideTest {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
         compose.setContent {
             LucentTheme {
-                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.2.1+236", 236), glass,
+                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.2.2+237", 237), glass,
                     { error("unexpected settings") }, { error("unexpected launch") })
             }
         }
-        compose.onNodeWithText("暂不支持 Hinge 3.2.1+236").assertIsDisplayed()
+        compose.onNodeWithText("暂不支持 Hinge 3.2.2+237").assertIsDisplayed()
         compose.onNodeWithText("打开 Hinge").assertDoesNotExist()
         compose.onNodeWithText("打开 Hinge 应用信息", substring = true).assertHasNoClickAction()
         compose.onNodeWithText("诊断首行没有标记").performScrollTo().assertIsDisplayed()
@@ -96,18 +96,28 @@ class GuideTest {
             putLong("lastReady", 200L)
             putLong("lastFile", 300L)
         }
-        assertNull(standbyResult(Activity.RESULT_OK, extras))
+        assertNull(standbyResult(Activity.RESULT_OK, extras, 235))
         extras.putBoolean("idle", false)
-        assertNull(standbyResult(Activity.RESULT_CANCELED, extras))
-        assertEquals(StandbyStatus(true, true, false, false, true, false, 100L, 200L, 300L),
-            standbyResult(Activity.RESULT_OK, extras))
+        assertNull(standbyResult(Activity.RESULT_CANCELED, extras, 235))
+        val active = StandbyStatus(true, true, false, false, true, false, 100L, 200L, 300L, loaded = true)
+        assertEquals(active, standbyResult(Activity.RESULT_OK, extras, 235))
+        assertNull(standbyResult(Activity.RESULT_OK, extras, 236))
+        extras.putBoolean("loaded", false)
+        assertNull(standbyResult(Activity.RESULT_OK, extras, 236))
+        extras.putBoolean("loaded", true)
+        assertEquals(active, standbyResult(Activity.RESULT_OK, extras, 236))
+        extras.putBoolean("active", false)
+        assertEquals(active.copy(active = false), standbyResult(Activity.RESULT_OK, extras, 236))
+        extras.putBoolean("loaded", false)
+        assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 236))
+        assertNull(standbyResult(Activity.RESULT_OK, extras, 237))
     }
 
     @Test fun refreshWithoutAReplyDoesNotInferActivationOrLaunchTheHost() {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
         val host = HostStatus(Compatibility.READY, "3.2.0+235", 235)
         val status = mutableStateOf(host)
-        val snapshot = StandbyStatus(true, true, true, false, false, true, 0, 0, 0)
+        val snapshot = StandbyStatus(true, true, true, false, false, true, 0, 0, 0, loaded = true)
         compose.setContent {
             LucentTheme {
                 StandbyGuide(status.value, glass, { error("unexpected settings") },
@@ -125,11 +135,44 @@ class GuideTest {
         compose.onNodeWithText("最近记录").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("hinge_standby v2", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("两个保活开关都可以关").performScrollTo().assertIsDisplayed()
-        compose.runOnIdle { status.value = host.copy(snapshot = snapshot.copy(active = false)) }
+        compose.onNodeWithText("Xposed 模块", substring = true).assertDoesNotExist()
+        compose.runOnIdle { status.value = host.copy(snapshot = snapshot.copy(active = false, loaded = false)) }
         compose.onNodeWithText("模块未生效").performScrollTo().assertIsDisplayed()
         compose.runOnIdle { status.value = host.copy(reading = true) }
         compose.onNodeWithText("刷新状态").assertIsNotEnabled()
         compose.onNodeWithText("最近记录").assertDoesNotExist()
+    }
+
+    @Test fun moduleSwitchShowsLoadedAndActiveSeparatelyFromSavedPreferences() {
+        val glass = GlassStore(RuntimeEnvironment.getApplication())
+        val host = HostStatus(Compatibility.READY, "3.2.1+236", 236)
+        val inactive = StandbyStatus(false, true, false, true, true, false, 0, 0, 0, loaded = false)
+        val status = mutableStateOf(host)
+        compose.setContent {
+            LucentTheme(LucentStyle(mode = "dark", font = 1.5f)) {
+                StandbyGuide(status.value, glass, { error("unexpected settings") },
+                    { error("unexpected launch") })
+            }
+        }
+        compose.onNodeWithText("未收到状态").assertIsDisplayed()
+        compose.onNodeWithText("模块未生效").assertDoesNotExist()
+        compose.runOnIdle { status.value = host.copy(snapshot = inactive) }
+        compose.onNodeWithText("模块未生效").assertIsDisplayed()
+        compose.onNodeWithText("当前进程未加载模块", substring = true).assertExists()
+        compose.onNodeWithText("常驻通知 开 · 透明悬浮窗 开", substring = true).assertExists()
+        val loaded = inactive.copy(loaded = true)
+        compose.runOnIdle { status.value = host.copy(snapshot = loaded) }
+        compose.onNodeWithText("模块已加载，尚未开启").assertIsDisplayed()
+        compose.onNodeWithText("请在 Hinge 的「保活设置」开启「Xposed 模块」", substring = true).assertExists()
+        compose.onNodeWithText("模块已生效").assertDoesNotExist()
+        compose.runOnIdle { status.value = host.copy(snapshot = loaded.copy(active = true)) }
+        compose.onNodeWithText("模块已生效").assertIsDisplayed()
+        compose.onNodeWithText("常驻通知和透明悬浮窗已关闭", substring = true).assertExists()
+        compose.onNodeWithText("常驻通知 开 · 透明悬浮窗 开", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("两个保活开关都可以关").assertDoesNotExist()
+        compose.onNodeWithText("3　在 Hinge 开启「Xposed 模块」").performScrollTo().assertHasNoClickAction()
+        compose.runOnIdle { status.value = host.copy(snapshot = loaded) }
+        compose.onNodeWithText("常驻通知 开 · 透明悬浮窗 开", substring = true).performScrollTo().assertIsDisplayed()
     }
 
     @Test

@@ -1,11 +1,11 @@
 # Hinge 待命助手
 
-面向 Android 14 及以上的可选模块。Hinge 主程序可独立使用，模块没有桌面入口。系统快捷设置的「打开 Hinge」磁贴可单独使用，点击后需按系统要求解锁。磁贴只打开原签名 Hinge，不表示电脑在线。
+面向 Android 14 及以上的可选模块。可从桌面或 LSPosed 的模块设置打开 Lucent UI 使用指南，查看本机 Hinge 兼容性、启用步骤和排查方法。系统快捷设置的「打开 Hinge」磁贴可单独使用，点击后需按系统要求解锁。磁贴只打开原签名 Hinge，不表示电脑在线。
 
 ## 启用和停用
 
 1. 已有支持 [现代 libxposed](https://github.com/libxposed/api) API 101 或 102 的框架时，在管理器里启用模块，作用域仅选 Hinge（`com.hinge.office`）。无需选择系统框架、系统界面或蓝牙应用。临时 root 本身无法加载模块。
-2. 等当前传输结束，完全退出并重新打开 Hinge。打开后台保活设置，检查 Windows 蓝牙绑定及附近设备权限。在「复制连接诊断」的首行查找 `hinge_standby v1`。这个标记只表示模块已接入当前进程。
+2. 启用、更新或停用后通常只需重启 Hinge 进程，无需软重启或重启手机。等传输结束，点助手的第 2 步打开 Hinge 应用信息，手动强行停止，再重新打开 Hinge。只划掉最近任务可能仍留有服务。打开保活设置，检查 Windows 蓝牙绑定及附近设备权限。在「复制连接诊断」的首行查找 `hinge_standby v1`。这个标记只表示模块已接入当前进程。
 3. 停用时在管理器里关闭模块，待传输结束后重新启动 Hinge 进程。也可以卸载待命助手。无需清除 Hinge 数据或解除绑定。
 
 仅对原签名 Hinge 内部版本号 225 至 233 启用策略。未知版本、其他进程、签名或方法不匹配时保留原流程。模块不向系统申请权限，加载后的代码在 Hinge 进程中执行，具有该进程的权限。仅使用可信来源的框架和模块。
@@ -17,4 +17,4 @@
 - 匹配到已绑定电脑且已进入低功耗待命、没有活动或待发任务时，保留前四次自动重试，之后的失败重试延长至 5 分钟。主动连接、前台恢复、网络变化、BLE 唤醒和现有认证流程不变。系统漏投蓝牙事件时，自动恢复可能较慢，点击磁贴或原通知可唤起前台。
 - 诊断中 `discoveryReleases` / `discoveryRestores` 为界面锁操作次数，`slowRetryRequests` / `bleRearmRequests` 为重试降频和扫描补注册请求次数。计数只在进程内保存，不能证明系统成功投递、文件送达或续航改善。
 
-本模块不会阻止系统冻结进程，也不提供互传联盟协议。APK 使用独立包名 `com.hinge.standby`，无原生库。构建和检查由 [GitHub Actions](../.github/workflows/standby-build.yml) 独立运行。
+本模块不会阻止系统冻结进程，也不提供互传联盟协议。APK 使用独立包名 `com.hinge.standby`，仅面向 ARM64。编译时依赖 [Lucent UI](https://github.com/Chengeeker/LucentUI/tree/9ab8b93c91aabd994c6229913227b6e38388e5a1) 的 `:lucent-ui`，可用 `-PlucentDir` 指向该库目录。界面只在助手自身运行，Xposed 入口不初始化 Compose，也没有原生注入入口。[GitHub Actions](../.github/workflows/standby-build.yml) 独立构建和检查。

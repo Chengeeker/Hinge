@@ -1,13 +1,28 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- The guide is entirely local. Do not inherit media or network permissions. -->
+    <uses-permission tools:node="removeAll" />
+    <permission tools:node="removeAll" />
     <queries>
         <package android:name="com.hinge.office" />
     </queries>
     <application
         android:allowBackup="false"
         android:description="@string/module_description"
-        android:icon="@drawable/ic_standby"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:theme="@style/GuideTheme"
         android:usesCleartextTraffic="false">
+        <activity android:name=".GuideActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+            </intent-filter>
+        </activity>
         <service
             android:name=".ReceiveTile"
             android:exported="true"

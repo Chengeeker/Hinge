@@ -1,6 +1,8 @@
 package com.hinge.standby;
 
 import android.content.Context;
+import android.content.ComponentName;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 
 import java.security.MessageDigest;
@@ -18,6 +20,17 @@ final class HostIdentity {
                     .digest(signers[0].toByteArray()));
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    static ComponentName trustedLauncher(Context context) {
+        try {
+            if (!isTrusted(context)) return null;
+            Intent launcher = context.getPackageManager().getLaunchIntentForPackage(PACKAGE);
+            ComponentName main = new ComponentName(PACKAGE, PACKAGE + ".MainActivity");
+            return launcher != null && main.equals(launcher.getComponent()) ? main : null;
+        } catch (SecurityException ignored) {
+            return null;
         }
     }
 

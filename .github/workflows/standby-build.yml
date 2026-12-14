@@ -43,6 +43,9 @@ jobs:
         run: |
           gradle -p standby -PlucentDir=../.lucent/lucent-ui :testDebugUnitTest :lintRelease :assembleRelease --console=plain
           grep '<testsuite ' standby/build/test-results/testDebugUnitTest/TEST-*.xml
+          if [ -f standby/build/reports/lint-results-release.txt ]; then
+            grep 'Warning:' standby/build/reports/lint-results-release.txt || true
+          fi
       - name: Report failed tests
         if: failure()
         run: |

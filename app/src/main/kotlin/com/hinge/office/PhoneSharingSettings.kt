@@ -133,11 +133,11 @@ internal class PhonePreferences(context: Context) {
         dismissButton = { TextButton(onClick = { prompt = false }) { Text("取消") } })
 }
 
-@Composable internal fun PhoneRadioPanel(model: HingeModel, receiving: Boolean, picked: ((RadioPeer?) -> Unit)? = null) {
+@Composable internal fun PhoneRadioPanel(model: HingeModel, receiving: Boolean, picked: ((RadioPeer?) -> Unit)? = null): Boolean {
     val context = model.activity
     val share = model.phone
     val options = share.preferences
-    if (Build.VERSION.SDK_INT < 29 || !options.direct || !remember { context.canDirect() }) return
+    if (Build.VERSION.SDK_INT < 29 || !options.direct || !remember { context.canDirect() }) return false
     val permissions = remember(receiving) { radioPermissions(Build.VERSION.SDK_INT, receiving) }
     var revision by remember { mutableIntStateOf(0) }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { revision++ }
@@ -165,7 +165,13 @@ internal class PhonePreferences(context: Context) {
         }
     }
     val nearby = rows.filterNot { peer ->
-        peer.kind == RadioKind.Hinge && share.targets.any { it.pin.startsWith(peer.token) }
+        when (peer.kind) {
+            RadioKind.Hinge -> share.targets.any { it.pin.startsWith(peer.token) }
+            RadioKind.Alliance -> rows.any {
+                it.kind == RadioKind.Hinge && PhoneRadioFrame.sameAdvertisement(peer.token, peer.label, it.token, it.label)
+            }
+            RadioKind.Wlan -> false
+        }
     }
     if (!allowed) {
         Text("允许附近设备权限后，两台手机无需连接同一 Wi-Fi。", style = MaterialTheme.typography.bodyMedium)
@@ -205,4 +211,5 @@ internal class PhonePreferences(context: Context) {
                 singleLineTitle = true, action = { if (row in rows) share.sendRadio(row) })
         }
     }
+    return direct == null && allowed && nearby.isNotEmpty()
 }

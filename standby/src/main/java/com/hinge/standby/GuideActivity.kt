@@ -266,7 +266,7 @@ private fun SetupGuide(host: HostStatus, onSettings: () -> Unit, onLaunch: () ->
         }
     }
     LucentSection("常见问题") {
-        if (host.versionCode == 240L && compatible) {
+        if (compatible && host.versionCode >= 240L) {
             GuideQuestion("退到后台后由谁收件？",
                 "界面停止主动搜索，收件核心负责监听唤醒、验证电脑和保存文件。无需一直打开界面，也无需 root。模块可进一步缩短空闲时持锁的时间。")
         }

@@ -131,11 +131,11 @@ class GuideTest {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
         compose.setContent {
             LucentTheme {
-                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.5.1+240", 240), glass,
+                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.6.1+241", 241), glass,
                     { error("unexpected settings") }, { error("unexpected launch") })
             }
         }
-        compose.onNodeWithText("暂不支持 Hinge 3.5.1+240").assertIsDisplayed()
+        compose.onNodeWithText("暂不支持 Hinge 3.6.1+241").assertIsDisplayed()
         compose.onNodeWithText("打开 Hinge").assertDoesNotExist()
         compose.onNodeWithText("指南").performClick()
         compose.onNodeWithText("打开 Hinge 应用信息", substring = true).assertHasNoClickAction()
@@ -209,7 +209,8 @@ class GuideTest {
         assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 237))
         assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 238))
         assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 239))
-        assertNull(standbyResult(Activity.RESULT_OK, extras, 240))
+        assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 240))
+        assertNull(standbyResult(Activity.RESULT_OK, extras, 241))
     }
 
     @Test fun refreshWithoutAReplyDoesNotInferActivationOrLaunchTheHost() {
@@ -246,7 +247,7 @@ class GuideTest {
 
     @Test fun moduleSwitchShowsLoadedAndActiveSeparatelyFromSavedPreferences() {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
-        val host = HostStatus(Compatibility.READY, "3.5.0+239", 239)
+        val host = HostStatus(Compatibility.READY, "3.6.0+240", 240)
         val inactive = StandbyStatus(false, true, false, true, true, false, 0, 0, 0, loaded = false)
         val status = mutableStateOf(host)
         compose.setContent {
@@ -275,6 +276,8 @@ class GuideTest {
         compose.onNodeWithText("查看启用步骤").performScrollTo().performClick()
         compose.onNodeWithText("模块开关不可用").assertDoesNotExist()
         compose.onNodeWithText("3　在 Hinge 开启「Xposed 模块」").performScrollTo().assertHasNoClickAction()
+        compose.onNodeWithText("退到后台后由谁收件？").performScrollTo().performClick()
+        compose.onNodeWithText("收件核心负责监听唤醒", substring = true).assertExists()
         compose.runOnIdle { status.value = host.copy(snapshot = loaded) }
         compose.onNodeWithText("状态").performClick()
         compose.onNodeWithText("常驻通知 开 · 透明悬浮窗 开", substring = true).performScrollTo().assertIsDisplayed()

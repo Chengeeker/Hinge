@@ -17,7 +17,6 @@ import java.io.File
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
-import java.net.InetSocketAddress
 import java.net.InetAddress
 import java.security.SecureRandom
 import java.time.Instant
@@ -63,14 +62,17 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     var presetRevision by mutableIntStateOf(0)
     var pairingRequest by mutableStateOf<Map<String,Any?>?>(null)
     private val storage = Dispatchers.IO.limitedParallelism(1)
-    private var discoverySocket: DatagramSocket? = null
+    private val discoverySocket get() = DesktopDiscovery.packets.socket
+    private var discoveryVisible = false
+    private var discoverySweep: Job? = null
+    private val discoveryTimer = PollingLoop(scope, 3_000L, immediate = true) { refreshDiscovery() }
+    private val relayTimer = PollingLoop(scope, 30_000L, immediate = false) { pollRelay() }
     private val suppressedHistory = linkedSetOf<String>()
     private val smsQueue = ArrayDeque<Map<String, Any?>>()
     private val known = mutableMapOf<String, Map<String, Any?>>()
     private val seen = mutableMapOf<String, Long>()
     private val frames = mutableListOf<(String, Int, ByteArray) -> Unit>()
     private var relayBusy = false
-    private var discoveryBusy = false
     private var lastSweep=0L
     private val replies=mutableMapOf<String,Long>()
     private val requests=mutableMapOf<String,Long>()
@@ -163,11 +165,9 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 history = reconciled
                 run { persistHistory() }
             }
-            api.call("acquireDiscoveryMulticastLock")
-            startDiscovery()
-            scope.launch { while(isActive) { if(foreground) refreshDiscovery(); delay(3000) } }
             initialized = true
-            scope.launch { while (isActive) { delay(30000); pollRelay() } }
+            setDiscoveryVisible(discoveryVisible)
+            updateRelayPolling()
         }
     }
     suspend fun saveSetting(key: String, value: Any?) = settingsWrite.withLock {
@@ -177,6 +177,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         val next = settings + (key to value)
         api.call("saveSettings", next)
         settings = next
+        if (key == "cloudRelay") updateRelayPolling()
         if (pairingChanged) {
             api.call("updateNativePairingCode", mapOf(key to value))
             remote?.close()
@@ -392,9 +393,13 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         if(stage in setOf("completed","awaitingPickup","failed"))api.call("finishCloudRelayTransferNotification",mapOf("transferId" to id,"direction" to nativeDirection,"fileName" to name,"succeeded" to (stage!="failed")))
         else api.call("showCloudRelayTransferProgress", mapOf("transferId" to id, "fileName" to name, "bytesTransferred" to bytes, "totalBytes" to total, "stage" to stage, "direction" to nativeDirection,"percentage" to if(total>0)(bytes.toDouble()/total*100).toInt().coerceIn(0,100)else 0))
     }
+    private fun updateRelayPolling() {
+        relayTimer.enable(initialized && relayPollingEnabled(settings["cloudRelay"].asMap()))
+    }
+
     fun pollRelay() = run {
         val config = settings["cloudRelay"].asMap()
-        if (relayBusy || config["enabled"] != true || config.text("deviceToken").isEmpty()) return@run
+        if (relayBusy || !relayPollingEnabled(config)) return@run
         relayBusy = true
         try {
             val trusted = withContext(storage) { readList("trust_store.json").filter { it.text("trustState") == "trusted" }.map { it.text("deviceId") }.toSet() }
@@ -518,74 +523,140 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             smsQueue.removeFirst()
         }
     }
-    private fun startDiscovery() {
-        scope.launch(Dispatchers.IO) {
-            try {
-                fun bind(port:Int)=DatagramSocket(null).apply{try{reuseAddress=true;broadcast=true;bind(InetSocketAddress(port));soTimeout=1000}catch(e:Exception){close();throw e}}
-                val socket=try{bind(52830)}catch(_:java.net.BindException){bind(0)}
-                withContext(Dispatchers.Main){discoveryListening=true;discoveryError=""}
-                discoverySocket = socket
-                val buffer = ByteArray(65507)
-                while (isActive) {
-                    try {
-                        val packet = DatagramPacket(buffer, buffer.size); socket.receive(packet)
-                        val peer = JSONObject(String(packet.data, 0, packet.length, Charsets.UTF_8)).toMap()
-                        if (peer.text("platform").equals("android", true)) continue
-                        if (peer.text("targetDeviceId").isNotEmpty() && !sameDeviceId(peer.text("targetDeviceId"), identity.text("deviceId"))) continue
-                        val id = peer.text("deviceId")
-                        if (id.isBlank() || id.length > 256 || sameDeviceId(id, identity.text("deviceId")) || peer.text("name").length>256) continue
-                        withContext(Dispatchers.Main) {
-                            val now=System.currentTimeMillis()
-                            seen.filterValues{now-it>=180000}.keys.toList().forEach{known.remove(it);seen.remove(it);replies.remove(it);requests.remove(it)}
-                            if(known.size>=256&&id !in known)return@withContext
-                            known[id] = peer + ("address" to packet.address.hostAddress)
-                            seen[id] = now
-
-                            devices = known.values.filter { System.currentTimeMillis() - (seen[it.text("deviceId")] ?: 0) < 180000 }
-                            if(peer["connectionRequested"]==true&&now-(requests[id]?:0)>2000&&ready.none{sameDeviceId(it.text("deviceId"), id)}){
-                                requests[id] = now
-
-                                if(peer["automaticReconnect"]!=true||!isManuallyDisconnected(id)){
-                                    if(peer["pairingRequired"]!=true)connectPeer(known[id].orEmpty(),automatic=peer["automaticReconnect"]==true)
-                                    else if(pairingRequest==null)pairingRequest=known[id]
-                                }
-                            }
-                            if(foreground&&ready.isEmpty()&&connectingDevice.isEmpty()&&!isManuallyDisconnected(id)&&peer["pairingRequired"]!=true&&recentDevices.any{sameDeviceId(it.text("deviceId"), id)}&&now-(automaticAttempts[id]?:0)>=5000){automaticAttempts[id]=now;connectPeer(known[id].orEmpty(),automatic=true)}
-                            if(now-(replies[id]?:0)>5000){replies[id]=now;probePeer(packet.address,peer.number("discoveryPort",52830).toInt().takeIf{it in 1..65535}?:52830)}
-                        }
-                    } catch (_: java.net.SocketTimeoutException) { }
-                    catch (_: org.json.JSONException) { }
-                }
-            } catch (e: Exception) { if (isActive) withContext(Dispatchers.Main) { discoveryListening=false;discoveryError=e.message.orEmpty();message = "设备发现不可用：${e.message}，可使用手动连接" } }
+    internal fun setDiscoveryVisible(visible: Boolean) {
+        discoveryVisible = visible
+        if (!visible) {
+            DesktopDiscovery.packets.detach(discoveryUi)
+        } else if (initialized) {
+            run { api.call("acquireDiscoveryMulticastLock") }
+            DesktopDiscovery.packets.attach(discoveryUi)
         }
     }
-    fun refreshDiscovery() = run {
-        if(!initialized || !foreground || discoveryBusy) return@run
-        discoveryBusy=true
-        val sweep=System.currentTimeMillis()-lastSweep>=10000
-        if(sweep)lastSweep=System.currentTimeMillis()
-        try { withContext(Dispatchers.IO) {
-            val manager=activity.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            val networks=manager.allNetworks.filter { network -> manager.getNetworkCapabilities(network)?.let { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)||it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) } == true }
-            val data=discoveryMessage()
-            for(network in networks) {
-                runCatching { DatagramSocket().use { socket ->
-                    network.bindSocket(socket);socket.broadcast=true
-                    socket.send(DatagramPacket(data,data.size,InetAddress.getByName("255.255.255.255"),52830))
-                    manager.getLinkProperties(network)?.linkAddresses?.filter{it.address is java.net.Inet4Address}?.forEach{link->
-                        val address=link.address.address
-                        val broadcast=address.copyOf();val prefix=link.prefixLength
-                        for(bit in prefix until 32)broadcast[bit/8]=(broadcast[bit/8].toInt() or (1 shl (7-bit%8))).toByte()
-                        socket.send(DatagramPacket(data,data.size,InetAddress.getByAddress(broadcast),52830))
-                        val probePrefix=maxOf(prefix,24)
-                        if(sweep&&probePrefix<=30){
-                            val base=address.fold(0L){value,byte->(value shl 8) or (byte.toLong() and 255)} and (0xffffffffL shl (32-probePrefix))
-                            for(host in 1 until (1 shl (32-probePrefix))-1){val target=base+host;val ip=ByteArray(4){((target ushr (24-it*8)) and 255).toByte()};if(!ip.contentEquals(address))runCatching{socket.send(DatagramPacket(data,data.size,InetAddress.getByAddress(ip),52830))}}
-                        }
-                    }
-                } }
+
+    private val discoveryUi = object : UiDiscovery.Observer {
+        override fun ready() {
+            discoveryListening = true
+            discoveryError = ""
+            discoveryTimer.enable(true)
+        }
+
+        override fun stopped() {
+            discoveryListening = false
+            discoveryTimer.enable(false)
+            discoverySweep?.cancel()
+            discoverySweep = null
+        }
+
+        override fun failed(error: Exception) {
+            stopped()
+            discoveryError = error.message.orEmpty()
+            message = "设备发现不可用：${error.message}，可使用手动连接"
+        }
+
+        override fun packet(peer: Map<String, Any?>, source: InetAddress) {
+            val id = peer.text("deviceId")
+            val local = identity.text("deviceId")
+            val target = peer.text("targetDeviceId")
+            if (peer.text("platform").equals("android", true) ||
+                (target.isNotEmpty() && !sameDeviceId(target, local)) ||
+                id.isBlank() || id.length > 256 || sameDeviceId(id, local) || peer.text("name").length > 256
+            ) return
+            val now = System.currentTimeMillis()
+            seen.filterValues { now - it >= 180_000 }.keys.toList().forEach {
+                known.remove(it)
+                seen.remove(it)
+                replies.remove(it)
+                requests.remove(it)
             }
-        }}finally{discoveryBusy=false}
+            if (known.size >= 256 && id !in known) return
+            val row = peer + ("address" to source.hostAddress)
+            known[id] = row
+            seen[id] = now
+            devices = known.values.toList()
+            if (peer["connectionRequested"] == true && now - (requests[id] ?: 0) > 2_000 &&
+                this@HingeModel.ready.none { sameDeviceId(it.text("deviceId"), id) }
+            ) {
+                requests[id] = now
+                val automatic = peer["automaticReconnect"] == true
+                if (!automatic || !isManuallyDisconnected(id)) {
+                    if (peer["pairingRequired"] != true) connectPeer(row, automatic = automatic)
+                    else if (pairingRequest == null) pairingRequest = row
+                }
+            }
+            if (foreground && this@HingeModel.ready.isEmpty() && connectingDevice.isEmpty() && !isManuallyDisconnected(id) &&
+                peer["pairingRequired"] != true && recentDevices.any { sameDeviceId(it.text("deviceId"), id) } &&
+                now - (automaticAttempts[id] ?: 0) >= 5_000
+            ) {
+                automaticAttempts[id] = now
+                connectPeer(row, automatic = true)
+            }
+            if (now - (replies[id] ?: 0) > 5_000) {
+                replies[id] = now
+                probePeer(source, peer.number("discoveryPort", 52830).toInt().takeIf { it in 1..65535 } ?: 52830)
+            }
+        }
+    }
+
+    fun refreshDiscovery() {
+        if (!initialized || !foreground || !discoveryVisible || discoverySweep?.isActive == true) return
+        if (!discoveryListening) {
+            DesktopDiscovery.packets.attach(discoveryUi)
+            return
+        }
+        val sweep = System.currentTimeMillis() - lastSweep >= 10_000
+        if (sweep) lastSweep = System.currentTimeMillis()
+        discoverySweep = run {
+            val data = discoveryMessage()
+            withContext(Dispatchers.IO) {
+                val manager = activity.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                    as android.net.ConnectivityManager
+                val networks = manager.allNetworks.filter { network ->
+                    manager.getNetworkCapabilities(network)?.let {
+                        it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                            it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+                    } == true
+                }
+                for (network in networks) {
+                    ensureActive()
+                    try {
+                        DatagramSocket().use { socket ->
+                            network.bindSocket(socket)
+                            socket.broadcast = true
+                            fun send(target: InetAddress) {
+                                socket.send(DatagramPacket(data, data.size, target, 52830))
+                            }
+                            send(InetAddress.getByName("255.255.255.255"))
+                            for (link in manager.getLinkProperties(network)?.linkAddresses.orEmpty()) {
+                                ensureActive()
+                                if (link.address !is java.net.Inet4Address) continue
+                                val address = link.address.address
+                                val broadcast = address.copyOf()
+                                val prefix = link.prefixLength
+                                for (bit in prefix until 32) {
+                                    broadcast[bit / 8] = (broadcast[bit / 8].toInt() or (1 shl (7 - bit % 8))).toByte()
+                                }
+                                send(InetAddress.getByAddress(broadcast))
+                                val probePrefix = maxOf(prefix, 24)
+                                if (!sweep || probePrefix > 30) continue
+                                val base = address.fold(0L) { value, byte ->
+                                    (value shl 8) or (byte.toLong() and 255)
+                                } and (0xffffffffL shl (32 - probePrefix))
+                                for (host in 1 until (1 shl (32 - probePrefix)) - 1) {
+                                    ensureActive()
+                                    val target = base + host
+                                    val ip = ByteArray(4) { ((target ushr (24 - it * 8)) and 255).toByte() }
+                                    if (!ip.contentEquals(address)) runCatching { send(InetAddress.getByAddress(ip)) }
+                                }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Continue on any remaining physical LAN interfaces.
+                    }
+                }
+            }
+        }
     }
     private fun discoveryMessage(reverse:Boolean=false,automatic:Boolean=false,targetDeviceId:String="")=JSONObject(identity+mapOf("connectionRequested" to reverse,"targetDeviceId" to targetDeviceId,"automaticReconnect" to automatic,"version" to BuildConfig.VERSION_NAME,"platform" to "android","port" to 52831,"discoveryPort" to (discoverySocket?.localPort?:52830),"protocolVersion" to "1.0","timestamp" to System.currentTimeMillis()/1000,"capabilities" to listOf("file_transfer","remote_control","backup"),"pairingRequired" to settings.text("localPairingCode").isNotEmpty())).toString().toByteArray()
     private fun probePeer(address:InetAddress,port:Int,reverse:Boolean=false,automatic:Boolean=false,targetDeviceId:String="")=scope.launch(Dispatchers.IO){
@@ -601,7 +672,13 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         if (!atomicExists(file)) return emptyList()
         return jsonValue(JSONArray(atomicRead(file))).asRows()
     }
-    override fun close() { phone.close(); remote?.close(); discoverySocket?.close(); subscriptions.forEach { it.close() }; scope.cancel() }
+    override fun close() {
+        setDiscoveryVisible(false)
+        phone.close()
+        remote?.close()
+        subscriptions.forEach { it.close() }
+        scope.cancel()
+    }
 }
 
 fun atomicWrite(file: File, text: String) {

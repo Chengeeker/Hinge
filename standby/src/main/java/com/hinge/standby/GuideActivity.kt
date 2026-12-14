@@ -198,11 +198,11 @@ private fun StatusPage(host: HostStatus, onRefresh: () -> Unit, onLaunch: () -> 
             Compatibility.READY -> LucentRow("Hinge ${host.version} · 版本兼容",
                 "此版本只支持恢复蓝牙监听和释放空闲多播锁。请按指南第 3 步确认是否加载。", Icons.Outlined.Info)
             Compatibility.MISSING -> LucentRow("未找到 Hinge",
-                "请先在同一用户空间安装原签名 Hinge。建议使用 3.5.0+239。", Icons.Outlined.Info)
+                "请先在同一用户空间安装原签名 Hinge。建议使用 3.6.0+240。", Icons.Outlined.Info)
             Compatibility.UNTRUSTED -> LucentRow("无法确认 Hinge 签名",
                 "助手不会查询状态或打开该应用。请核对安装来源。", Icons.Outlined.Warning)
             Compatibility.UNSUPPORTED -> LucentRow("暂不支持 Hinge ${host.version}",
-                "仅支持内部版本号 225 至 239。请保持模块关闭，等待适配。", Icons.Outlined.Info)
+                "仅支持内部版本号 225 至 240。请保持模块关闭，等待适配。", Icons.Outlined.Info)
         }
     }
     if (host.snapshot == null) Spacer(Modifier.height(16.dp))
@@ -261,11 +261,15 @@ private fun SetupGuide(host: HostStatus, onSettings: () -> Unit, onLaunch: () ->
                 Icons.Outlined.BatterySaver)
         } else if (compatible) {
             LucentRow("旧版的待命范围",
-                "重新打开蓝牙时尝试恢复监听，空闲时释放多播锁。重连间隔沿用 Hinge 原设置。升级到 3.5.0+239 后可在助手查看状态。",
+                "重新打开蓝牙时尝试恢复监听，空闲时释放多播锁。重连间隔沿用 Hinge 原设置。升级到 3.6.0+240 后可在助手查看状态。",
                 Icons.Outlined.BatterySaver)
         }
     }
     LucentSection("常见问题") {
+        if (host.versionCode == 240L && compatible) {
+            GuideQuestion("退到后台后由谁收件？",
+                "界面停止主动搜索，收件核心负责监听唤醒、验证电脑和保存文件。无需一直打开界面，也无需 root。模块可进一步缩短空闲时持锁的时间。")
+        }
         GuideQuestion("临时 root 可以用吗？",
             "可以。临时 root 下也能用已运行的 LSPosed 加载模块。框架需支持 libxposed API 101 或 102。重启手机后，临时 root 和框架可能需要重新启用。")
         GuideQuestion("为什么作用域只选 Hinge？",

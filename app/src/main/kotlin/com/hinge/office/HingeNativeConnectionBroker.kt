@@ -254,6 +254,7 @@ class HingeNativeConnectionBroker(
     private val connections = ConcurrentHashMap<String, NativeConnection>()
     private val peerConfigs = ConcurrentHashMap<String, NativePeerConfig>()
     private val manualDisconnects = ConcurrentHashMap<String, Long>()
+    private val reverseRequests = mutableMapOf<String, Long>()
     private val queuedTasks = ConcurrentHashMap<String, PendingTransferTask>()
     private val activeTasks = ConcurrentHashMap.newKeySet<String>()
     private val transferWaiters = ConcurrentHashMap<String, CompletableFuture<TransferResponse>>()
@@ -261,6 +262,8 @@ class HingeNativeConnectionBroker(
     private val reconnectFutures = ConcurrentHashMap<String, ScheduledFuture<*>>()
     private val reconnectAttempts = ConcurrentHashMap<String, Int>()
     private val incomingTransfers = ConcurrentHashMap<String, NativeIncomingTransfer>()
+    // Hash verification and atomic rename can outlive the last network chunk.
+    private val finalizingReceipts = ConcurrentHashMap.newKeySet<String>()
     private val taskDirectory = File(appContext.filesDir, "hinge_transfer_queue")
 
     @Volatile
@@ -356,6 +359,7 @@ class HingeNativeConnectionBroker(
 
     fun hasActiveWork(): Boolean = activeTasks.isNotEmpty() ||
         incomingTransfers.values.any { connections[it.connectionId]?.isReady == true } ||
+        finalizingReceipts.isNotEmpty() ||
         connections.values.any { !it.isClosed && it.state == "authenticating" }
 
     /** Idle background sessions keep their socket opportunistically, without heartbeats or power locks. */
@@ -665,6 +669,10 @@ class HingeNativeConnectionBroker(
             "feature_bridge_snapshot",
             mapOf(
                 "sessionAttached" to HingeNativeConnectionEvents.isAttached(),
+                "uiDiscovery" to DesktopDiscovery.packets.hasUi,
+                "coreUdp" to (DesktopDiscovery.packets.socket?.isClosed == false),
+                "coreTcp" to (listenerStatus()["listening"] == true),
+                "committing" to finalizingReceipts.size,
                 "smsAttached" to SmsRelayBridge.isAttached(),
                 "readySessions" to connections.values.count { it.isReady },
             ),
@@ -684,6 +692,35 @@ class HingeNativeConnectionBroker(
     fun revalidateForegroundSessions() {
         connections.values.forEach { it.probeOnForeground() }
         scheduleHistoricalReconnects(0L)
+    }
+
+    /** Called only by the passive UDP reader on IO. A datagram is never a trust decision.
+     * Only advance a saved retry. Do not change the endpoint, wake other peers or probe a live session.
+     */
+    internal fun requestReverseConnection(localId: String, peerId: String, source: String) {
+        val config = peerConfigs[peerId] ?: return
+        fun eligible() = started.get() && sameDeviceId(identity?.deviceId, localId) &&
+            config.deviceId == peerId && peerId.isNotBlank() && peerConfigs[peerId] === config &&
+            source.isNotBlank() && source == config.address && !isManuallyDisconnected(peerId) &&
+            (!physicalNetworkStateKnown || physicalNetworkAvailable) && !hasMatchingConnection(config)
+        if (!eligible()) return
+        // Windows sends the same request in several bursts. Bound both retries and disk lookups.
+        val now = SystemClock.elapsedRealtime()
+        synchronized(reverseRequests) {
+            reverseRequests.entries.removeIf { now - it.value >= 8_000L }
+            if (peerId in reverseRequests || reverseRequests.size >= 16) return
+            reverseRequests[peerId] = now
+        }
+        // peerConfigs is filled at identification, before authentication can finish. Check the
+        // committed trust store too. A concurrent replacement or malformed file fails closed.
+        val trusted = runCatching {
+            val rows = JSONArray(File(appContext.filesDir, "trust_store.json").readText())
+            (0 until rows.length()).any { i ->
+                val row = rows.optJSONObject(i) ?: return@any false
+                row.optString("trustState") == "trusted" && row.optString("deviceId") == peerId
+            }
+        }.getOrDefault(false)
+        if (trusted && eligible()) scheduleReconnect(config, 0L, resetBackoff = true)
     }
 
     fun acceptsAdbWake(localId: String, peerId: String): Boolean =
@@ -743,6 +780,7 @@ class HingeNativeConnectionBroker(
                 ids.add("lan-${transfer.transferId}")
             }
         }
+        finalizingReceipts.forEach { ids.add("lan-$it") }
         queuedTasks.keys.forEach { ids.add("native-$it") }
         return ids.toList()
     }
@@ -1308,9 +1346,9 @@ class HingeNativeConnectionBroker(
         val json = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return false
         val transferId = json.optString("transferId").trim()
         val transfer = incomingTransfers[transferId] ?: return false
-        if (transfer.connectionId != connection.connectionId ||
-            !incomingTransfers.remove(transferId, transfer)) return false
+        if (transfer.connectionId != connection.connectionId || !finalizingReceipts.add(transferId)) return false
         return try {
+            if (!incomingTransfers.remove(transferId, transfer)) return false
             transfer.output.flush()
             transfer.output.close()
             if (transfer.bytesReceived != transfer.fileSize || transfer.tempFile.length() != transfer.fileSize) {
@@ -1373,6 +1411,8 @@ class HingeNativeConnectionBroker(
             diagnostics.log("incoming_transfer_complete_failed", mapOf("reason" to error.javaClass.simpleName))
             emitIncomingTransferFailed(connection, transfer, "文件保存失败")
             true
+        } finally {
+            finalizingReceipts.remove(transferId)
         }
     }
 

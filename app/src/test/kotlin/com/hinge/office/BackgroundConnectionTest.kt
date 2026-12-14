@@ -153,7 +153,7 @@ class BackgroundConnectionTest {
             assertTrue(HingeStandby.overlayKeepAliveEnabled(service))
             assertTrue(service.inStandby())
             assertNull(get<PowerManager.WakeLock?>(service, "cpuWakeLock"))
-            assertNotNull(get<Any?>(service, "standbyCheckRunnable"))
+            assertNull(get<Any?>(service, "standbyCheckRunnable"))
             assertEquals(before, raw.all)
         } finally {
             HingeStandby.setEnabled(service, false)
@@ -192,6 +192,32 @@ class BackgroundConnectionTest {
             HingeStandby.setEnabled(service, false)
             ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", false)
         }
+    }
+
+    @Test fun receiveCoreGuardsCommitUntilReceiptIsRecorded() {
+        val finishing = get<MutableSet<String>>(broker, "finalizingReceipts")
+        finishing.add("commit")
+        assertTrue(broker.hasActiveWork())
+        assertTrue("lan-commit" in broker.activeTransferHistoryIds())
+        call(service, "evaluateLowPowerStandby")
+        assertFalse(service.inStandby())
+        finishing.clear()
+        assertFalse("lan-commit" in broker.activeTransferHistoryIds())
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(91))
+        call(service, "evaluateLowPowerStandby")
+        assertTrue(service.inStandby())
+    }
+
+    @Test fun receiveCoreSleepsWithoutPollingAndRestartsWhenUiReturns() {
+        HingeForegroundService.current = service
+        assertFalse(HingeStandby.active)
+        call(service, "startStandbyMonitor")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(16))
+        assertTrue(service.inStandby())
+        assertNull(get<Any?>(service, "standbyCheckRunnable"))
+        service.setActivityForeground(true)
+        assertFalse(service.inStandby())
+        assertNotNull(get<Any?>(service, "standbyCheckRunnable"))
     }
 
     @Test fun idleWithoutSessionCanStillSleepButActiveSendCannot() {

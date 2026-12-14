@@ -98,8 +98,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var encodingFrame = false
     private var screenEventSink: NativeEventSink? = null
     private var discoveryMulticastLock: WifiManager.MulticastLock? = null
-    private var pauseDiscovery = false
-    private var restoreDiscovery = false
+    private var discoveryVisible = false
     private var calendarPermissionResult: NativeResult? = null
     private var photosPermissionResult: NativeResult? = null
     private var notificationPermissionResult: NativeResult? = null
@@ -246,14 +245,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
     override fun onResume() {
         super.onResume()
         HingeBleWakeReceiver.start(this)
-        pauseDiscovery = false
-        if (restoreDiscovery) {
-            restoreDiscovery = false
-            acquireDiscoveryMulticastLock()
-        }
+        discoveryVisible = true
         HingeForegroundService.current?.setActivityForeground(true)
         model.refreshNativeConnectionStates()
         model.foreground = true
+        model.setDiscoveryVisible(true)
         PhoneTileSession.attach(model)
         // A share Activity can replace these process-wide sinks while this engine stays alive.
         smsEventSink?.let { SmsRelayBridge.attach(it) }
@@ -272,12 +268,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     override fun onStop() {
         model.phone.visibility(false)
-        if (HingeStandby.armed && HingeForegroundService.current != null) {
-            pauseDiscovery = true
-            if (discoveryMulticastLock?.isHeld == true && releaseDiscoveryMulticastLock()) {
-                restoreDiscovery = true
-            }
-        }
+        discoveryVisible = false
+        model.setDiscoveryVisible(false)
+        releaseDiscoveryMulticastLock()
+        storageDirectoryCache.clear()
+        mediaTotalCache.clear()
+        notificationIconCache.clear()
         model.remote?.close()
         super.onStop()
     }
@@ -568,34 +564,21 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun startNativeSession(call: NativeCall, result: NativeResult) {
         val arguments = call.arguments as? Map<*, *>
-        val service = HingeForegroundService.current
-        if (service != null) {
-            result.success(service.connectionBroker().configure(arguments))
-            return
-        }
-
-        // The Activity starts the foreground service before Flutter finishes
-        // configuring its engine. If Android has not delivered onCreate yet,
-        // carry the configuration in the start Intent and let the service
-        // apply it immediately after creation.
-        val intent = Intent(this, HingeForegroundService::class.java).apply {
-            action = HingeForegroundService.ACTION_CONFIGURE
-            putExtra("deviceId", arguments?.get("deviceId")?.toString())
-            putExtra("name", arguments?.get("name")?.toString())
-            putExtra("manufacturer", arguments?.get("manufacturer")?.toString())
-            putExtra("model", arguments?.get("model")?.toString())
-            putExtra("localPairingCode", arguments?.get("localPairingCode")?.toString())
-            putExtra("listenPort", (arguments?.get("listenPort") as? Number)?.toInt() ?: 52831)
-        }
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
+        // onCreate already requested the foreground service. Do not report success
+        // until its receive core can return pending receipts and active transfers.
+        lifecycleScope.launch {
+            val service = HingeForegroundService.awaitCore()
+            if (service == null || service !== HingeForegroundService.current) {
+                result.error("native_service_unavailable", "收件服务尚未就绪，请重新打开 Hinge", null)
+                return@launch
             }
-            result.success(true)
-        } catch (error: Exception) {
-            result.error("native_service_start_failed", "无法启动原生连接服务：${error.message}", null)
+            try {
+                val configured = service.connectionBroker().configure(arguments)
+                if (model.foreground) service.setActivityForeground(true)
+                result.success(configured)
+            } catch (error: Exception) {
+                result.error("native_service_start_failed", "无法初始化收件服务：${error.message}", null)
+            }
         }
     }
 
@@ -994,10 +977,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun acquireDiscoveryMulticastLock(): Boolean {
-        if (pauseDiscovery && HingeStandby.armed) {
-            restoreDiscovery = true
-            return false
-        }
+        if (!discoveryVisible) return false
         return try {
             if (discoveryMulticastLock?.isHeld != true) {
                 val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager

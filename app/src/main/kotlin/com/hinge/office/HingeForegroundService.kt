@@ -24,6 +24,9 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -78,7 +81,8 @@ class HingeForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        current = this
+        createNotificationChannel()
+        publishForegroundNotification()
         HingeDiagnostics.from(this).log("service_on_create")
         nativeConnectionBroker = HingeNativeConnectionBroker(this) {
             standbyHandler.post {
@@ -89,13 +93,15 @@ class HingeForegroundService : Service() {
         }
         if (ENABLE_NATIVE_CONNECTION_BROKER) {
             nativeConnectionBroker.start()
+            DesktopDiscovery.attachBroker(nativeConnectionBroker)
         } else {
             HingeDiagnostics.from(this).log("native_broker_disabled_using_dart_transport")
         }
-        createNotificationChannel()
         registerPhysicalNetworkCallback()
         smsContentObserver = SmsContentObserver(this)
         startStandbyMonitor()
+        // The UI can only read receipts after the broker has restored its queues.
+        current = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -171,8 +177,11 @@ class HingeForegroundService : Service() {
 
     override fun onDestroy() {
         HingeDiagnostics.from(this).log("service_on_destroy")
-        if (::nativeConnectionBroker.isInitialized) nativeConnectionBroker.stop()
         if (current === this) current = null
+        if (::nativeConnectionBroker.isInitialized) {
+            DesktopDiscovery.detachBroker(nativeConnectionBroker)
+            nativeConnectionBroker.stop()
+        }
         removeKeepAliveOverlay()
         discoveryBeaconRunnable?.let(discoveryHandler::removeCallbacks)
         discoveryBeaconRunnable = null
@@ -242,8 +251,8 @@ class HingeForegroundService : Service() {
         if (!lowPowerStandby) {
             activeWindowUntilElapsed = SystemClock.elapsedRealtime() + HingeStandby.windowMs
         }
-        // Assisted idle stops the periodic monitor. Restore it without waking the phone.
-        if (lowPowerStandby && HingeStandby.active) {
+        // Idle is event driven with or without the optional module.
+        if (lowPowerStandby) {
             standbyCheckRunnable?.let(standbyHandler::removeCallbacks)
             standbyCheckRunnable = null
         } else startStandbyMonitor()
@@ -311,7 +320,7 @@ class HingeForegroundService : Service() {
         val runnable = object : Runnable {
             override fun run() {
                 evaluateLowPowerStandby()
-                if (lowPowerStandby && HingeStandby.active) {
+                if (lowPowerStandby) {
                     // All exit paths rearm this monitor in activateConnectionWindow().
                     standbyCheckRunnable = null
                     return
@@ -1006,11 +1015,15 @@ class HingeForegroundService : Service() {
     }
 
     companion object {
-        // The native broker owns TCP while the foreground service is alive;
-        // Flutter observes and controls the session but does not own its life.
+        // The service owns the receive core. A UI can attach after a headless wake.
         const val ENABLE_NATIVE_CONNECTION_BROKER = true
-        @Volatile
-        var current: HingeForegroundService? = null
+        private val ready = MutableStateFlow<HingeForegroundService?>(null)
+        var current: HingeForegroundService?
+            get() = ready.value
+            set(value) { ready.value = value }
+
+        internal suspend fun awaitCore(): HingeForegroundService? =
+            withTimeoutOrNull(6_000L) { ready.first { it != null } }
 
         const val ACTION_START = "com.hinge.office.START_CONNECTION_SERVICE"
         const val ACTION_STOP = "com.hinge.office.STOP_CONNECTION_SERVICE"

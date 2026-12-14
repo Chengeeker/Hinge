@@ -1,5 +1,8 @@
 package com.hinge.office
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -63,6 +66,44 @@ class KeepAlivePageTest {
         module.performScrollTo().performClick().assertIsOff()
         notification.assertIsEnabled().assertIsOn()
         overlay.assertIsEnabled().assertIsOn()
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w360dp-h1220dp-mdpi")
+    fun renderStandbySettingsForReview() {
+        // Synthetic, local test data only. Never copy a user's device screenshot into CI.
+        var loaded by mutableStateOf(true)
+        var active by mutableStateOf(true)
+        compose.setContent {
+            val colors = originalPalette(0xff6750a4L, dark = loaded)
+            MaterialTheme(colorScheme = colors, typography = hingeTypography(0, colors, 0)) {
+                Surface {
+                    KeepAliveContent(state + mapOf("standbyLoaded" to loaded, "standbyModule" to active,
+                        "standbyArmed" to active, "notificationPermission" to true,
+                        "companionAssociated" to loaded), false, { _, _ -> }, {})
+                }
+            }
+        }
+        for (mode in listOf("active", "manual", "unloaded")) {
+            compose.runOnIdle {
+                loaded = mode != "unloaded"
+                active = mode == "active"
+            }
+            compose.onNodeWithText("Xposed 模块").assertIsDisplayed()
+            compose.onNodeWithText("复制连接诊断").assertIsDisplayed()
+            compose.runOnUiThread {
+                val root = WindowInspector.getGlobalWindowViews().last { it.width > 0 && it.height > 0 }
+                val image = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+                try {
+                    root.draw(Canvas(image))
+                    val file = java.io.File("build/parity/keep-alive-" + mode + ".png")
+                    file.parentFile?.mkdirs()
+                    file.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                } finally {
+                    image.recycle()
+                }
+            }
+        }
     }
 
     @Test fun titlesShareOneColumnOnNarrowScreenAtMaximumFontScale() {

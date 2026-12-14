@@ -39,6 +39,13 @@ jobs:
           grep '<testsuite ' app/build/test-results/testDebugUnitTest/TEST-*.xml
           cd app/build/outputs/apk/release
           sha256sum app-release-unsigned.apk > SHA256SUMS
+      - name: Keep-alive settings previews
+        uses: actions/upload-artifact@v7
+        with:
+          name: hinge-keep-alive-previews
+          path: app/build/parity/keep-alive-*.png
+          retention-days: 7
+          if-no-files-found: error
       - name: Report failed tests
         if: failure()
         run: |

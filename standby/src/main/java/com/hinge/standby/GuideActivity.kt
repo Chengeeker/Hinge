@@ -10,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -169,10 +171,12 @@ internal fun StandbyGuide(
             Modifier.align(Alignment.TopCenter)
                 .padding(start = safe.calculateStartPadding(direction), end = safe.calculateEndPadding(direction))
                 .widthIn(max = 640.dp).fillMaxSize()
+                // Keep scroll-to-focus targets above the navigation touch area.
+                .padding(top = safe.calculateTopPadding() + LucentTokens.headerHeight,
+                    bottom = safe.calculateBottomPadding() + 76.dp)
                 .verticalScroll(scroll)
                 .padding(horizontal = LucentTokens.pageInset)
-                .padding(top = safe.calculateTopPadding() + LucentTokens.headerHeight + 12.dp,
-                    bottom = safe.calculateBottomPadding() + 96.dp)
+                .padding(top = 12.dp, bottom = 20.dp)
         ) {
             when (page) {
                 AssistantPage.STATUS -> StatusPage(host, onRefresh, onLaunch) { page = AssistantPage.GUIDE }
@@ -274,11 +278,22 @@ private fun SetupGuide(host: HostStatus, onSettings: () -> Unit, onLaunch: () ->
 @Composable
 private fun GuideQuestion(question: String, answer: String) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    LucentRow(question, if (expanded) answer else null, onClick = { expanded = !expanded },
-        trailing = {
+    val requester = remember { BringIntoViewRequester() }
+    var reveal by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth().bringIntoViewRequester(requester)) {
+        LucentRow(question, if (expanded) answer else null, onClick = {
+            expanded = !expanded
+            reveal = expanded
+        }, trailing = {
             Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 if (expanded) "收起" else "展开")
         })
+    }
+    if (reveal) LaunchedEffect(Unit) {
+        withFrameNanos { }
+        requester.bringIntoView()
+        reveal = false
+    }
 }
 
 @Composable

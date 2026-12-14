@@ -158,7 +158,10 @@ class GuideTest {
         compose.onNodeWithText("指南").performClick()
         compose.onNodeWithText("刷新状态").assertDoesNotExist()
         compose.onNodeWithText("模块开关不可用").assertDoesNotExist()
-        compose.onNodeWithText("临时 root 可以用吗？").performScrollTo().performClick()
+        val question = compose.onNodeWithText("临时 root 可以用吗？").performScrollTo()
+        val barTop = compose.onNodeWithText("指南").fetchSemanticsNode().boundsInRoot.top
+        org.junit.Assert.assertTrue(question.fetchSemanticsNode().boundsInRoot.bottom <= barTop)
+        question.performClick()
         compose.onNodeWithText("临时 root 下也能", substring = true).assertExists()
         compose.onNodeWithText("为什么作用域只选 Hinge？").performScrollTo().performClick()
         compose.onNodeWithText("只在 Hinge 主进程工作", substring = true).assertExists()

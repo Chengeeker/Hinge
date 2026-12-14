@@ -1,0 +1,354 @@
+package com.hinge.office
+
+import android.net.Uri
+import android.os.SystemClock
+import androidx.compose.runtime.*
+import kotlinx.coroutines.*
+import java.io.File
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.UUID
+import javax.net.ssl.SSLException
+import kotlin.coroutines.coroutineContext
+
+internal enum class PhoneStage { Idle, Preparing, Choose, Visible, Confirm, Waiting, Sending, Receiving, Desktop, Done, Failed }
+
+internal fun desktopShareTargets(ready: List<ShareRow>, recent: List<ShareRow>) =
+    (ready + recent).filter { it.text("deviceId").isNotBlank() && !it.text("platform").equals("android", true) }
+        .distinctBy { it.text("deviceId").lowercase() }
+
+internal class PhoneShare(private val model: HingeModel) {
+    private val sources = PhoneSources(model.activity)
+    private val discovery by lazy { PhoneDiscovery(model.activity) }
+    private val localName get() = model.identity.text("name").ifBlank { android.os.Build.MODEL }.take(64)
+    var stage by mutableStateOf(PhoneStage.Idle)
+        private set
+    var files by mutableStateOf<List<ShareRow>>(emptyList())
+        private set
+    var targets by mutableStateOf<List<PhoneTarget>>(emptyList())
+        private set
+    var offer by mutableStateOf<PhoneOffer?>(null)
+        private set
+    var peer by mutableStateOf("")
+        private set
+    var pin by mutableStateOf("")
+        private set
+    var code by mutableStateOf("")
+        private set
+    var notice by mutableStateOf("")
+        private set
+    var index by mutableIntStateOf(0)
+        private set
+    var bytes by mutableLongStateOf(0L)
+        private set
+    var received by mutableStateOf<List<File>>(emptyList())
+        private set
+    var viaShare by mutableStateOf(false)
+        private set
+    val active get() = stage != PhoneStage.Idle
+    val receiving get() = stage in setOf(PhoneStage.Visible, PhoneStage.Confirm, PhoneStage.Receiving)
+    private var operation: Job? = null
+    private var decision: CompletableDeferred<Boolean>? = null
+    private var epoch = 0
+    private var batch = ""
+    private var current: ShareRow? = null
+    private var savedCount = 0
+    private var deadline = 0L
+    @Volatile private var lastActivity = 0L
+
+    private fun start(action: suspend () -> Unit) {
+        val token = ++epoch
+        operation?.cancel()
+        operation = model.scope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (token != epoch) return@launch
+                notice = when (e) {
+                    is SSLException -> "连接校验失败，请重新选择接收手机"
+                    is SocketTimeoutException -> "等待超时，请检查两部手机的网络"
+                    is SecurityException -> "无法访问文件或网络，请检查权限后重试"
+                    else -> e.message?.takeIf { it.firstOrNull()?.code?.let { c -> c > 127 } == true }
+                        ?: "连接中断或文件不可读，请检查网络和保存空间"
+                }
+                if (savedCount > 0) notice += "。已完成 $savedCount 个文件"
+                failCurrent(notice)
+                stage = PhoneStage.Failed
+            }
+        }
+    }
+
+    // A later share must never join a batch already selected or accepted by the other phone.
+    fun prepare(uris: List<Uri>, text: String? = null, external: Boolean = true) {
+        if (active) {
+            model.message = "请先结束当前分享，再重新选择文件"
+            return
+        }
+        viaShare = external
+        stage = PhoneStage.Preparing
+        start {
+            files = withContext(Dispatchers.IO) { sources.prepare(uris.distinct(), text) }
+            stage = PhoneStage.Choose
+        }
+    }
+
+    suspend fun scan() {
+        if (stage != PhoneStage.Choose) return
+        val token = epoch
+        notice = ""
+        try {
+            withContext(Dispatchers.IO) {
+                val job = coroutineContext.job
+                discovery.scan { rows ->
+                    model.scope.launch {
+                        if (job.isActive && epoch == token && stage == PhoneStage.Choose) targets = rows
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (epoch == token) notice = "无法搜索手机，请检查 Wi-Fi 或热点后重试"
+        } finally {
+            if (epoch == token) targets = emptyList()
+        }
+    }
+
+    fun desktop(id: String) {
+        if (stage != PhoneStage.Choose || !model.initialized || id.isBlank()) return
+        val row = desktopShareTargets(model.ready, model.recentDevices).firstOrNull { it.text("deviceId") == id } ?: return
+        peer = row.text("name")
+        stage = PhoneStage.Desktop
+        start {
+            while (files.isNotEmpty()) {
+                val file = withContext(Dispatchers.IO) { sources.materialize(files.first()) }
+                model.sendFile(file, id)
+                files = files.drop(1)
+                savedCount++
+            }
+            notice = "已交给 $peer 的发送队列，可在传输记录中查看"
+            stage = PhoneStage.Done
+        }
+    }
+
+    fun send(target: PhoneTarget) {
+        if (stage != PhoneStage.Choose || !model.initialized || target !in targets) return
+        val rows = files
+        peer = target.name
+        pin = target.pin
+        batch = UUID.randomUUID().toString()
+        stage = PhoneStage.Waiting
+        notice = ""
+        start {
+            val job = coroutineContext.job
+            withContext(Dispatchers.IO) {
+                check(discovery.isLocalPeer(target.address)) { "网络已切换，请重新选择设备" }
+                val socket = target.network?.socketFactory?.createSocket() ?: Socket()
+                connected(socket) {
+                    socket.connect(InetSocketAddress(target.address, target.port), 6_000)
+                    PhoneTls.connect(socket, target.pin).use { tls ->
+                        val verification = PhoneTls.checkCode(tls, target.pin)
+                        onUi(job) { code = verification }
+                        PhoneWire.send(tls, localName, rows, sources::open) { i, count, saved ->
+                            progress(job, i, count, saved, false)
+                        }
+                    }
+                }
+            }
+            notice = "$peer 已保存 $savedCount 个文件"
+            stage = PhoneStage.Done
+        }
+    }
+
+    fun receive(fromTile: Boolean = false) {
+        if (active) return
+        if (fromTile) viaShare = true
+        stage = PhoneStage.Visible
+        deadline = SystemClock.elapsedRealtime() + 600_000
+    }
+
+    /** Called on the main thread. Stop advertising when the receive screen goes away.
+     * A transfer already accepted can continue while this Activity is in the background. */
+    fun visibility(visible: Boolean) {
+        if (stage != PhoneStage.Visible) return
+        if (!visible) {
+            ++epoch
+            operation?.cancel()
+            pin = ""
+            return
+        }
+        if (operation?.isActive == true) return
+        start {
+            val job = coroutineContext.job
+            val name = localName
+            withContext(Dispatchers.IO) {
+                PhoneTls.create().use { identity ->
+                    ServerSocket().use { listener ->
+                        listener.receiveBufferSize = 4 * 1024 * 1024
+                        listener.bind(InetSocketAddress(0), 4)
+                        listener.soTimeout = 350
+                        onUi(job) { pin = identity.pin }
+                        val beacon = launch { discovery.advertise(name, identity.pin, listener.localPort) }
+                        try {
+                            while (isActive) {
+                                check(SystemClock.elapsedRealtime() < deadline) { "10 分钟可见时间已结束" }
+                                val socket = try { listener.accept() } catch (_: SocketTimeoutException) { continue }
+                                socket.use {
+                                    if (!discovery.isLocalPeer(socket.inetAddress)) return@use
+                                    var offered = false
+                                    try {
+                                        connected(socket) {
+                                            PhoneTls.accept(socket).use { tls ->
+                                                val verification = PhoneTls.checkCode(tls, identity.pin)
+                                                PhoneWire.receive(tls, { request ->
+                                                    offered = true
+                                                    beacon.cancel()
+                                                    listener.close()
+                                                    ask(job, request, verification)
+                                                }, ::directory) { i, count, saved -> progress(job, i, count, saved, true) }
+                                            }
+                                        }
+                                    } catch (e: IOException) {
+                                        if (offered) throw e
+                                        // A stray connect without a valid offer cannot dismiss the receiver.
+                                    }
+                                    if (offered) return@withContext
+                                }
+                            }
+                        } finally { beacon.cancel() }
+                    }
+                }
+            }
+            if (received.isEmpty()) close() else {
+                notice = "已收到 $savedCount 个文件"
+                stage = PhoneStage.Done
+                if (!model.foreground) {
+                    val last = received.last()
+                    withContext(Dispatchers.IO) {
+                        runCatching { HingeFileTransferNotifier.show(model.activity, last.path) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun directory(item: PhoneItem): File {
+        val broker = HingeForegroundService.current?.connectionBroker()
+        if (broker != null) return broker.receiveDirectory(item.mime, item.name)
+        val key = when (receivedFileKind(item.name)) {
+            ReceivedFileKind.IMAGE -> "imageStoragePath"
+            ReceivedFileKind.VIDEO -> "videoStoragePath"
+            else -> "fileStoragePath"
+        }
+        return File(model.settings.text(key).ifBlank { throw IOException("请先设置文件接收目录") })
+    }
+
+    private fun ask(job: Job, request: PhoneOffer, verification: String): Boolean {
+        val answer = CompletableDeferred<Boolean>(job)
+        onUi(job) {
+            if (!model.foreground || stage != PhoneStage.Visible) answer.complete(false)
+            else {
+                offer = request
+                batch = UUID.randomUUID().toString()
+                peer = request.sender
+                code = verification
+                decision = answer
+                stage = PhoneStage.Confirm
+            }
+        }
+        val accepted = runBlocking { withTimeoutOrNull(60_000) { answer.await() } } == true
+        answer.complete(false)
+        onUi(job) {
+            decision = null
+            if (accepted) stage = PhoneStage.Receiving
+        }
+        return accepted
+    }
+
+    fun decide(accept: Boolean) {
+        if (stage == PhoneStage.Confirm && (!accept || model.foreground)) decision?.complete(accept)
+    }
+
+    // SO_TIMEOUT only bounds reads. Also close a blocked write, or an active stream on cancellation.
+    private suspend fun connected(socket: Socket, action: () -> Unit) = coroutineScope {
+        socket.use {
+            socket.tcpNoDelay = true
+            lastActivity = SystemClock.elapsedRealtime()
+            val watchdog = launch(Dispatchers.IO) {
+                try {
+                    while (SystemClock.elapsedRealtime() - lastActivity < 90_000) delay(1000)
+                } finally { socket.close() }
+            }
+            try {
+                ensureActive()
+                action()
+            } finally { watchdog.cancel() }
+        }
+    }
+
+    private fun onUi(job: Job, action: () -> Unit) = runBlocking(Dispatchers.Main.immediate) {
+        job.ensureActive()
+        action()
+    }
+
+    private fun progress(job: Job, i: Int, count: Long, saved: File?, incoming: Boolean) {
+        lastActivity = SystemClock.elapsedRealtime()
+        onUi(job) {
+            val item = offer?.items?.get(i)
+            val name = item?.name ?: files[i].text("name")
+            val size = item?.size ?: files[i].number("sizeBytes")
+            val id = "phone-$batch-$i"
+            val prefix = if (incoming) "file_transfer_" else "phone_transfer_"
+            index = i
+            bytes = count
+            stage = if (incoming) PhoneStage.Receiving else PhoneStage.Sending
+            val row = mapOf("taskId" to id, "transferId" to id, "deviceName" to peer,
+                "name" to if (incoming && saved != null) saved.name else name,
+                "bytesTransferred" to count, "totalBytes" to size,
+                "localFilePath" to if (incoming && saved != null) saved.path else "",
+                "event" to prefix + if (saved == null) "progress" else "completed")
+            current = row.takeIf { saved == null }
+            if (saved != null) {
+                savedCount++
+                if (incoming) received = received + saved
+            }
+            model.recordTransfer(row, live = false)
+        }
+    }
+
+    private fun failCurrent(error: String) {
+        current?.let {
+            val prefix = if (it.text("event").startsWith("file_")) "file_transfer_" else "phone_transfer_"
+            model.recordTransfer(it + mapOf("event" to prefix + "failed", "error" to error), live = false)
+        }
+        current = null
+    }
+
+    fun close() {
+        ++epoch
+        decision?.complete(false)
+        decision = null
+        operation?.cancel()
+        operation = null
+        failCurrent("已取消")
+        val unused = files
+        if (unused.isNotEmpty()) model.scope.launch(Dispatchers.IO) { sources.release(unused) }
+        files = emptyList()
+        targets = emptyList()
+        offer = null
+        peer = ""
+        pin = ""
+        code = ""
+        received = emptyList()
+        notice = ""
+        index = 0
+        savedCount = 0
+        bytes = 0L
+        stage = PhoneStage.Idle
+    }
+}

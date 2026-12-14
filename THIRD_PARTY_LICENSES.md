@@ -13,6 +13,8 @@
 
 | 依赖名称 | 适用平台 | 类型 | 版本 | 许可证 | 引入用途 | 合规状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [ZXing Core](https://github.com/zxing/zxing/tree/zxing-3.5.3) | Android | 运行时 | 3.5.3 | Apache-2.0 | 在本机生成临时热点二维码 | 仅使用编码器 |
+| [OkHttp TLS](https://github.com/square/okhttp/tree/parent-4.12.0/okhttp-tls) | JVM | 测试 | 4.12.0 | Apache-2.0 | 回环测试生成临时证书 | 不打入 APK |
 | **.NET 8 BCL** | Windows | 运行时 | 8.0+ | MIT | 核心协议栈、Socket 网络、多线程、SHA-256、PDF 生成 | **已核验 (合规)** |
 | **Win32 Platform API** | Windows | 系统原生 | System | N/A (Windows OS) | user32/gdi32/shell32 模拟键鼠输入、托盘管理、系统通知 | **已核验 (合规)** |
 | **Microsoft.WindowsAppSDK** | Windows | 运行时 NuGet | 2.4.0 | MIT | WinUI 3、窗口、默认应用和 Windows App SDK 平台能力 | **已核验 (合规)** |

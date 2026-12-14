@@ -1500,7 +1500,7 @@ class HingeNativeConnectionBroker(
         return File(Environment.getExternalStorageDirectory(), segments.joinToString("/"))
     }
 
-    private fun receiveDirectory(mimeType: String, fileName: String): File {
+    internal fun receiveDirectory(mimeType: String, fileName: String): File {
         val settings = appContext.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
         val defaultRoot = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -2199,6 +2199,7 @@ class HingeNativeConnectionBroker(
             when (frame.type) {
                 HingeProtocol.sessionInit, HingeProtocol.sessionAck -> {
                     acceptPeerIdentity(frame.payload)
+                    if (closed) return
                     if (frame.type == HingeProtocol.sessionInit) {
                         sendJson(HingeProtocol.sessionAck, identityPayload(true))
                     }
@@ -2208,12 +2209,17 @@ class HingeNativeConnectionBroker(
                     sendFrame(HingeProtocol.heartbeatPong, ByteArray(0))
                 }
                 HingeProtocol.heartbeatPong -> Unit
-                else -> onFrame(this, frame)
+                else -> if (isReady && !closed) onFrame(this, frame)
             }
         }
 
         private fun acceptPeerIdentity(payload: ByteArray) {
             val json = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return
+            // Phones share files through their own short-lived listener, never a workspace session.
+            if (json.optString("platform").trim().equals("android", true)) {
+                close(false, "use_phone_share", reconnect = false)
+                return
+            }
             val deviceId = json.optString("deviceId").trim()
             val targetId = json.optString("targetDeviceId").takeUnless { it == "null" }.orEmpty()
             val mismatchField = identityMismatchField(

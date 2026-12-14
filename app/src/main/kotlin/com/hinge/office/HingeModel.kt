@@ -30,7 +30,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     var devices by mutableStateOf<List<Map<String, Any?>>>(emptyList())
     var connections by mutableStateOf<Map<String, Map<String, Any?>>>(emptyMap())
     var history by mutableStateOf<List<Map<String, Any?>>>(emptyList())
-    var shares by mutableStateOf<List<Map<String, Any?>>>(emptyList())
+    internal val phone = PhoneShare(this)
     var message by mutableStateOf("")
     var desktop by mutableStateOf<Map<String, Any?>>(emptyMap())
     var initialized by mutableStateOf(false)
@@ -68,7 +68,6 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     private val seen = mutableMapOf<String, Long>()
     private val frames = mutableListOf<(String, Int, ByteArray) -> Unit>()
     private var relayBusy = false
-    private var shareBusy = false
     private var discoveryBusy = false
     private var lastSweep=0L
     private val replies=mutableMapOf<String,Long>()
@@ -129,7 +128,6 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             }
         }
         subscriptions += api.listen("hinge/native_connection/events") { onNative(it.asMap()) }
-        subscriptions += api.listen("hinge/share/events") { shares = (shares + it.asMap()["files"].asRows()).distinctBy{it.text("path")}; dispatchShares() }
         subscriptions += api.listen("hinge/desktop_video/events") { desktop = desktop + it.asMap() }
         subscriptions += api.listen("hinge/sms/events") { onSms(it.asMap()) }
         run {
@@ -166,7 +164,6 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             startDiscovery()
             scope.launch { while(isActive) { if(foreground) refreshDiscovery(); delay(3000) } }
             initialized = true
-            dispatchShares()
             scope.launch { while (isActive) { delay(30000); pollRelay() } }
         }
     }
@@ -225,25 +222,6 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         val address=withContext(Dispatchers.IO){InetAddress.getByName(host.trim())}
         probePeer(address,52830).join();message="已向 ${host.trim()} 发送定向探测"
     }
-    fun dispatchShares()=run {
-        if(!initialized||shareBusy||shares.isEmpty())return@run
-        shareBusy=true
-        try{
-            val peer=ready.firstOrNull()?:recentDevices.firstOrNull()
-            while(shares.isNotEmpty()){
-                val file = shares.first()
-                try {
-                    sendFile(file, peer?.text("deviceId").orEmpty())
-                }
-                catch(e:Exception){
-                    if(e is CancellationException)throw e
-                    val result=api.call("nativeEnqueueFile",file+mapOf("targetDeviceId" to peer?.text("deviceId").orEmpty(),"deleteAfter" to true)).asMap()
-                    if(result["accepted"]==true)shares=shares.filterNot{it.text("path")==file.text("path")} else throw e
-                }
-            }
-            message=if(ready.isEmpty())"已加入原生发送队列，连接恢复后自动发送" else "连接已就绪，正在发送分享文件"
-        }finally{shareBusy=false}
-    }
     suspend fun sendFrame(connection: String, type: Int, bytes: ByteArray) {
         api.call("nativeSendFrame", mapOf("connectionId" to connection, "type" to type, "payload" to bytes))
     }
@@ -257,7 +235,6 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                     withContext(Dispatchers.Main) { relayProgress(id, file.text("name"), bytes, total, stage, "send", source.path) }
                 }
                 relayProgress(id, file.text("name"), source.length(), source.length(), "awaitingPickup", "send", source.path)
-                shares = shares.filterNot { it.text("path") == file.text("path") }
                 return
             }
         }
@@ -265,7 +242,6 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         val args = file + mapOf("targetDeviceId" to deviceId, "deleteAfter" to cached)
         val result = api.call("nativeEnqueueFile", args).asMap()
         check(result["accepted"] == true) { "文件不存在或无法加入发送队列" }
-        shares = shares.filterNot { it.text("path") == file.text("path") }
     }
     fun sendUri(uri: String, name: String, mime: String, deviceId: String) = run {
         enqueueUri(uri, name, mime, deviceId)
@@ -329,7 +305,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                     if (foreground && remote?.let { it.isClosed && it.peer.text("connectionId") == id } == true) {
                         remoteRevision++
                     }
-                    run { connections[id]?.let { saveTrusted(it) }; flushSms();dispatchShares() }
+                    run { connections[id]?.let { saveTrusted(it) }; flushSms() }
                 }
             }
             "frame" -> {
@@ -551,6 +527,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                     try {
                         val packet = DatagramPacket(buffer, buffer.size); socket.receive(packet)
                         val peer = JSONObject(String(packet.data, 0, packet.length, Charsets.UTF_8)).toMap()
+                        if (peer.text("platform").equals("android", true)) continue
                         if (peer.text("targetDeviceId").isNotEmpty() && !sameDeviceId(peer.text("targetDeviceId"), identity.text("deviceId"))) continue
                         val id = peer.text("deviceId")
                         if (id.isBlank() || id.length > 256 || sameDeviceId(id, identity.text("deviceId")) || peer.text("name").length>256) continue
@@ -621,7 +598,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         if (!atomicExists(file)) return emptyList()
         return jsonValue(JSONArray(atomicRead(file))).asRows()
     }
-    override fun close() { remote?.close(); discoverySocket?.close(); subscriptions.forEach { it.close() }; scope.cancel() }
+    override fun close() { phone.close(); remote?.close(); discoverySocket?.close(); subscriptions.forEach { it.close() }; scope.cancel() }
 }
 
 fun atomicWrite(file: File, text: String) {

@@ -152,23 +152,23 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
 }
 
 @Composable fun OriginalHome(model: HingeModel, open: (String)->Unit) = OriginalPage(model.settings["floatingCapsuleNavigation"] == true) {
-    val selected=model.ready.firstOrNull() ?: model.devices.firstOrNull{peer->model.recentDevices.any{it.text("deviceId")==peer.text("deviceId")}} ?: model.devices.firstOrNull{it.text("platform").contains("android",true)} ?: model.devices.firstOrNull() ?: model.recentDevices.firstOrNull()
+    val selected=model.ready.firstOrNull() ?: model.devices.firstOrNull{peer->model.recentDevices.any{it.text("deviceId")==peer.text("deviceId")}} ?: model.devices.firstOrNull() ?: model.recentDevices.firstOrNull()
     Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.primaryContainer) {
         Row(Modifier.padding(16.dp)) { Column(Modifier.weight(1f)) {
             Text("Hinge Work",style=MaterialTheme.typography.titleLarge,color=MaterialTheme.colorScheme.onPrimaryContainer)
-            Spacer(Modifier.height(8.dp)); Text(if(selected==null) "连接手机后，在一处查看文件、日程和工作内容。" else "当前设备 · ${selected.text("name")}",
+            Spacer(Modifier.height(8.dp)); Text(if(selected==null) "与附近手机互传文件，或连接电脑使用工作区。" else "当前设备 · ${selected.text("name")}",
                 style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onPrimaryContainer,
                 maxLines = if (selected == null) Int.MAX_VALUE else 1, overflow = TextOverflow.MiddleEllipsis)
         }; BrandIcon(model) }
     }
-    Spacer(Modifier.height(16.dp)); OriginalSection("设备","管理当前会话，或在局域网中连接新设备"); Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(16.dp))
+    PhoneActions(model) { open("传输记录") }
+    Spacer(Modifier.height(24.dp)); OriginalSectionHeading("设备"); Spacer(Modifier.height(12.dp))
     val connectionSummary = if (model.ready.isEmpty() && model.connections.values.any { it.text("state") == "suspended" }) {
         "正在确认连接…"
     } else "${model.ready.size} 台设备已连接"
-    OriginalCard { OriginalRow("已连接的机型",connectionSummary,"Symbols.devices_rounded",action={open("已连接的机型")},titleStyle=MaterialTheme.typography.bodyLarge); OriginalRow("连接设备","发现同一局域网中的手机或电脑","Symbols.add_link_rounded",action={open("连接设备")},titleStyle=MaterialTheme.typography.bodyLarge) }
+    OriginalCard { OriginalRow("已连接的机型",connectionSummary,"Symbols.devices_rounded",action={open("已连接的机型")},titleStyle=MaterialTheme.typography.bodyLarge); OriginalRow("连接设备","发现同一局域网中的电脑","Symbols.add_link_rounded",action={open("连接设备")},titleStyle=MaterialTheme.typography.bodyLarge) }
     if(selected!=null) { Spacer(Modifier.height(16.dp)); DeviceSummary(model,selected,open) }
-    Spacer(Modifier.height(24.dp)); OriginalSection("设备操作",if(selected==null) "查看最近的文件收发记录" else "查看文件传输进度和历史记录"); Spacer(Modifier.height(12.dp))
-    OriginalCard { Row(Modifier.padding(16.dp)) { AssistChip(onClick={open("传输记录")},label={Text("文件传输记录")},leadingIcon={HIcon("Icons.history_rounded",size=20.dp)}) } }
 }
 @Composable private fun BrandIcon(model:HingeModel){
     val name="${model.identity.text("manufacturer")} ${model.identity.text("model")}".lowercase()

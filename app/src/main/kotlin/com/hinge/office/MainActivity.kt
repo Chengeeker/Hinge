@@ -45,7 +45,6 @@ import android.util.Base64
 import android.util.Size
 import android.provider.CalendarContract
 import android.provider.MediaStore
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.media.ImageReader
 import android.media.MediaMetadataRetriever
@@ -57,7 +56,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.LinkedHashMap
 import java.util.Locale
-import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -106,9 +104,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var smsPermissionResult: NativeResult? = null
     private var companionAssociationResult: NativeResult? = null
     private var companionScanPermissionResult: NativeResult? = null
-    private val shareLock = Any()
-    private val pendingShareBatches = ArrayDeque<List<Map<String, Any?>>>()
-    private var shareEventSink: NativeEventSink? = null
     private data class StorageCacheEntry(
         val expiresAt: Long,
         val entries: List<Map<String, Any?>>,
@@ -202,13 +197,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
         smsEventSink = api.sink("hinge/sms/events")
         notificationHistoryEventSink = api.sink("hinge/notification_history/events")
         nativeConnectionEventSink = api.sink("hinge/native_connection/events")
-        shareEventSink = api.sink("hinge/share/events")
         model = HingeModel(this, api)
         model.start()
         SmsRelayBridge.attach(smsEventSink)
         NotificationHistoryBridge.attach(notificationHistoryEventSink)
         HingeNativeConnectionEvents.attach(nativeConnectionEventSink)
-        shareEventSink?.let { drainPendingShareBatches(it) }
         setComposeContent()
     }
 
@@ -274,6 +267,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     override fun onStop() {
+        model.phone.visibility(false)
         if (HingeStandby.armed && HingeForegroundService.current != null) {
             pauseDiscovery = true
             if (discoveryMulticastLock?.isHeld == true && releaseDiscoveryMulticastLock()) {
@@ -290,9 +284,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         gameProfileBridge?.close()
         stopScreenCapture()
         releaseDiscoveryMulticastLock()
-        synchronized(shareLock) {
-            shareEventSink = null
-        }
         HingeNativeConnectionEvents.detach(nativeConnectionEventSink)
         SmsRelayBridge.detach(smsEventSink)
         NotificationHistoryBridge.detach(notificationHistoryEventSink)
@@ -331,29 +322,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
         handleShareIntent(intent)
     }
 
-    /**
-     * Android share targets deliver content:// URIs, not filesystem paths.
-     * Copy them to an app-owned cache before handing them to Dart so the
-     * existing streaming FILE_OFFER/FILE_CHUNK implementation can be reused.
-     */
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
-        val action = intent.action
-        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) {
+        if (PhoneReceiveTile.consume(intent)) {
+            model.phone.receive(fromTile = true)
             return
         }
-        val uris = extractSharedUris(intent)
-        if (uris.isEmpty()) return
-        val requestedMimeType = intent.type.orEmpty()
-        try {
-            contentExecutor.execute {
-                val files = copySharedUris(uris, requestedMimeType)
-                publishSharedFiles(files)
-            }
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
-            // The activity is already being destroyed; there is no receiver
-            // left that could process this share request.
-        }
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        val uris = runCatching { extractSharedUris(intent) }.getOrDefault(emptyList())
+        val text = if (uris.isEmpty()) intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() else null
+        model.phone.prepare(uris, text)
     }
 
     private fun extractSharedUris(intent: Intent): List<Uri> {
@@ -395,131 +373,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun copySharedUris(
-        uris: List<Uri>,
-        requestedMimeType: String,
-    ): List<Map<String, Any?>> {
-        val directory = File(cacheDir, "hinge_share")
-        if (!directory.exists() && !directory.mkdirs() && !directory.isDirectory) {
-            return emptyList()
-        }
-
-        return uris.mapIndexedNotNull { index, uri ->
-            var target: File? = null
-            try {
-                val fallbackName = if (uris.size == 1) {
-                    "分享文件"
-                } else {
-                    "分享文件_${index + 1}"
-                }
-                val displayName = sanitizeSharedFileName(
-                    querySharedDisplayName(uri),
-                    fallbackName,
-                )
-                target = File(
-                    directory,
-                    "${System.currentTimeMillis()}_${UUID.randomUUID()}_$displayName",
-                )
-                val input = if (uri.scheme.equals("file", ignoreCase = true)) {
-                    val source = File(uri.path.orEmpty())
-                    if (!source.isFile) return@mapIndexedNotNull null
-                    source.inputStream()
-                } else {
-                    contentResolver.openInputStream(uri)
-                        ?: return@mapIndexedNotNull null
-                }
-                input.use { inputStream ->
-                    target!!.outputStream().use { output ->
-                        inputStream.copyTo(output)
-                    }
-                }
-                val mimeType = contentResolver.getType(uri)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: requestedMimeType.takeIf {
-                        it.isNotBlank() && it != "*/*"
-                    }
-                    ?: "application/octet-stream"
-                mapOf(
-                    "path" to target!!.absolutePath,
-                    "name" to displayName,
-                    "mimeType" to mimeType,
-                    "sizeBytes" to target!!.length(),
-                )
-            } catch (_: Exception) {
-                target?.delete()
-                null
-            }
-        }
-    }
-
-    private fun querySharedDisplayName(uri: Uri): String {
-        if (uri.scheme.equals("file", ignoreCase = true)) {
-            return File(uri.path.orEmpty()).name
-        }
-        return try {
-            contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (!cursor.moveToFirst()) return@use ""
-                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (index < 0) "" else cursor.getString(index).orEmpty()
-            }.orEmpty().ifBlank {
-                uri.lastPathSegment?.substringAfterLast('/').orEmpty()
-            }
-        } catch (_: Exception) {
-            uri.lastPathSegment?.substringAfterLast('/').orEmpty()
-        }
-    }
-
-    private fun sanitizeSharedFileName(rawName: String, fallback: String): String {
-        val sanitized = rawName.trim()
-            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
-            .trimEnd('.', ' ')
-            .take(180)
-        return sanitized.ifBlank { fallback }
-    }
-
-    private fun publishSharedFiles(files: List<Map<String, Any?>>) {
-        if (files.isEmpty()) return
-        runOnUiThread {
-            var sink: NativeEventSink? = null
-            synchronized(shareLock) {
-                sink = shareEventSink
-                if (sink == null) pendingShareBatches.addLast(files)
-            }
-            if (sink != null) {
-                try {
-                    sink!!.success(mapOf("files" to files))
-                } catch (_: Exception) {
-                    synchronized(shareLock) {
-                        pendingShareBatches.addFirst(files)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun drainPendingShareBatches(events: NativeEventSink) {
-        val batches: List<List<Map<String, Any?>>> = synchronized(shareLock) {
-            shareEventSink = events
-            val copy = pendingShareBatches.toList()
-            pendingShareBatches.clear()
-            copy
-        }
-        for (batch in batches) {
-            try {
-                events.success(mapOf("files" to batch))
-            } catch (_: Exception) {
-                synchronized(shareLock) {
-                    pendingShareBatches.addLast(batch)
-                }
-            }
-        }
-    }
 
     private fun cleanupSharedFileCache() {
         val directory = File(cacheDir, "hinge_share")

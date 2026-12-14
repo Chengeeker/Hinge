@@ -18,9 +18,9 @@ public class StandbyPolicyTest {
     }
 
     @Test public void denyUntestedVersions() {
-        for (int version = 225; version <= 236; version++)
+        for (int version = 225; version <= 237; version++)
             assertTrue(StandbyPolicy.supports(version));
-        for (int version : new int[]{0, 224, 237, Integer.MAX_VALUE})
+        for (int version : new int[]{0, 224, 238, Integer.MAX_VALUE})
             assertFalse(StandbyPolicy.supports(version));
     }
 
@@ -29,7 +29,9 @@ public class StandbyPolicyTest {
         assertFalse(StandbyPolicy.hasModuleSwitch(235));
         assertTrue(StandbyPolicy.usesHostBridge(236));
         assertTrue(StandbyPolicy.hasModuleSwitch(236));
-        for (long version : new long[]{225, 234, 237, (1L << 32) + 236, Long.MAX_VALUE}) {
+        assertTrue(StandbyPolicy.usesHostBridge(237));
+        assertTrue(StandbyPolicy.hasModuleSwitch(237));
+        for (long version : new long[]{225, 234, 238, (1L << 32) + 236, Long.MAX_VALUE}) {
             assertFalse(StandbyPolicy.usesHostBridge(version));
             assertFalse(StandbyPolicy.hasModuleSwitch(version));
         }

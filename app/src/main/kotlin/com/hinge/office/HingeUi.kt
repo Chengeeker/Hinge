@@ -270,6 +270,10 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             }
         }
     }
+    if (model.phone.active) {
+        PhoneShareSheet(model) { navigate("传输记录") }
+        return
+    }
     model.pairingRequest?.let{peer->var code by remember(peer){mutableStateOf("")};var error by remember(peer){mutableStateOf(false)}
         HingeAlertDialog(onDismissRequest={model.pairingRequest=null},title={Text("连接设备")},text={Column{
             PairingTargetText(peer)
@@ -280,7 +284,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     if (model.foreground && model.pairingRequest == null && settingsDialog.isEmpty()) {
         model.receivedFile?.let { file -> ReceivedFileDialog(model, file) }
     }
-    OriginalPermissionPrompts(model){navigate("短信同步")}
+    if (!model.phone.viaShare) OriginalPermissionPrompts(model){navigate("短信同步")}
     when(settingsDialog){
         "连接安全"->PairingSettings(model){settingsDialog=""}
         "存储路径"->StorageDialog(model){settingsDialog=""}

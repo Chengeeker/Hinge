@@ -69,11 +69,11 @@ class GuideTest {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
         compose.setContent {
             LucentTheme {
-                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.2.2+237", 237), glass,
+                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.3.1+238", 238), glass,
                     { error("unexpected settings") }, { error("unexpected launch") })
             }
         }
-        compose.onNodeWithText("暂不支持 Hinge 3.2.2+237").assertIsDisplayed()
+        compose.onNodeWithText("暂不支持 Hinge 3.3.1+238").assertIsDisplayed()
         compose.onNodeWithText("打开 Hinge").assertDoesNotExist()
         compose.onNodeWithText("打开 Hinge 应用信息", substring = true).assertHasNoClickAction()
         compose.onNodeWithText("诊断首行没有标记").performScrollTo().assertIsDisplayed()
@@ -110,7 +110,8 @@ class GuideTest {
         assertEquals(active.copy(active = false), standbyResult(Activity.RESULT_OK, extras, 236))
         extras.putBoolean("loaded", false)
         assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 236))
-        assertNull(standbyResult(Activity.RESULT_OK, extras, 237))
+        assertEquals(active.copy(active = false, loaded = false), standbyResult(Activity.RESULT_OK, extras, 237))
+        assertNull(standbyResult(Activity.RESULT_OK, extras, 238))
     }
 
     @Test fun refreshWithoutAReplyDoesNotInferActivationOrLaunchTheHost() {

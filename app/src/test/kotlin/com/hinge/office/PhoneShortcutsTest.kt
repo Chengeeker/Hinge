@@ -49,7 +49,7 @@ class PhoneShortcutsTest {
                     "category" -> "name"
                     else -> continue
                 }
-                values[field] = xml.getAttributeValue(android, field)
+                values[field] = checkNotNull(xml.getAttributeValue(android, field))
             }
         }
         assertEquals(MainActivity::class.java.name, values["targetClass"])

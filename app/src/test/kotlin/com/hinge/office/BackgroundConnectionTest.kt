@@ -79,6 +79,37 @@ class BackgroundConnectionTest {
         assertNull(get<PowerManager.WakeLock?>(service, "cpuWakeLock"))
     }
 
+    @Test @Config(sdk = [35])
+    fun standbyWithBothSwitchesOffReleasesLocksAndResumesWithoutOverlay() {
+        val settings = service.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+        settings.edit().putBoolean("persistent_notification_enabled", false)
+            .putBoolean("overlay_keep_alive_enabled", false).commit()
+        val before = settings.all.toMap()
+        ReflectionHelpers.setStaticField(HingeStandby::class.java, "active", true)
+        try {
+            HingeStandby.registered(HingeWakeProtocol.FILTER_DATA + byteArrayOf(1,1,2,3,4,5,6,7,8))
+            assertEquals(30_000L, HingeStandby.windowMs)
+            shadowOf(power).setIsInteractive(false)
+            acquireCpuWakeLock(0L)
+            service.setActivityForeground(false)
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+            call(service, "evaluateLowPowerStandby")
+            assertTrue(service.inStandby())
+            assertNull(get<PowerManager.WakeLock?>(service, "cpuWakeLock"))
+            assertNull(get<Any?>(service, "keepAliveOverlay"))
+            assertEquals(false, call(service, "persistentNotificationEnabled"))
+            HingeForegroundService.current = service
+            assertFalse(service.receiveCompanionWake("untrusted"))
+            assertTrue(service.inStandby())
+            service.setActivityForeground(true)
+            assertFalse(service.inStandby())
+            assertEquals(before, settings.all)
+        } finally {
+            HingeStandby.registered(null)
+            ReflectionHelpers.setStaticField(HingeStandby::class.java, "active", false)
+        }
+    }
+
     @Test fun idleWithoutSessionCanStillSleepButActiveSendCannot() {
         shadowOf(power).setIsInteractive(false)
         val tasks = get<MutableSet<String>>(broker, "activeTasks")

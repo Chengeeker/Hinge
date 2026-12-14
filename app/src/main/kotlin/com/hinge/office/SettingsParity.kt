@@ -91,7 +91,15 @@ import androidx.compose.ui.unit.sp
     }
     OriginalPage{
         HingeSettingsCard {Column(Modifier.padding(16.dp)){
-            Text("让 Hinge 在后台保持待命",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(6.dp));Text("Hinge 使用 Android 前台服务提供局域网发现、连接恢复和唤醒入口。无操作时会进入低功耗待命；不同厂商还可能需要额外允许后台运行。",style=MaterialTheme.typography.bodyMedium);Spacer(Modifier.height(8.dp))
+            val assisted = status["standbyModule"] == true
+            Text(if (assisted) "待命助手已接入" else "让 Hinge 在后台保持待命", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
+            Text(when {
+                !assisted -> "Hinge 使用 Android 前台服务提供局域网发现、连接恢复和唤醒入口。无操作时会进入低功耗待命。"
+                status["standbyArmed"] == true -> "已登记蓝牙唤醒。下方两个开关均可关闭，无需开启悬浮窗或电池豁免。连接服务运行时，系统仍可能显示通知。"
+                else -> "两个开关均可关闭。按需唤醒尚未就绪，请检查下方的电脑绑定、附近设备权限和蓝牙状态。"
+            }, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(8.dp))
             OriginalRow("常驻通知",icon="Symbols.notifications_active_rounded",startPadding=0.dp,endPadding=0.dp,iconColor=MaterialTheme.colorScheme.primary,trailing={Switch(status["persistentNotification"]!=false,{enabled->model.run{
                 if(enabled&&status["notificationPermission"]!=true&&model.api.call("requestNotificationPermission")!=true){model.message="请先允许通知，常驻通知才能显示"}else model.api.call("setPersistentNotificationEnabled",mapOf("enabled" to enabled));revision++
             }})})
@@ -118,7 +126,7 @@ import androidx.compose.ui.unit.sp
                 Text("重新绑定可在电脑蓝牙地址变化后继续识别同一台电脑。", style = MaterialTheme.typography.bodySmall)
             }
             Spacer(Modifier.height(6.dp));Text("绑定时请先在 Windows Hinge 托盘菜单或设置页开启“60 秒 BLE 配对广播”。",style=MaterialTheme.typography.bodySmall)
-        }};Spacer(Modifier.height(16.dp));Text("保活清单",Modifier.padding(horizontal=26.dp),style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp))
+        }};Spacer(Modifier.height(16.dp));Text(if (status["standbyModule"] == true) "可选设置与诊断" else "保活清单",Modifier.padding(horizontal=26.dp),style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp))
         HingeSettingsCard {
             val notification=status["notificationPermission"]==true;val battery=status["batteryOptimizationIgnored"]==true
             checklist("通知设置",if(notification)"已允许接收文件和连接状态通知" else "未允许，常驻通知和文件接收提醒无法显示","notifications",if(notification)"已开启" else "未开启",if(notification)null else "去开启"){invoke("openNotificationSettings")}
@@ -126,7 +134,7 @@ import androidx.compose.ui.unit.sp
             checklist("锁定后台 / 自启动","打开厂商的后台保护页面，将 Hinge 加入允许后台运行的清单","lock_clock","按设备提供","去设置"){invoke("openBackgroundProtectionSettings")}
             checklist("应用详情","手动检查通知、电池、后台数据和权限状态","settings_applications","系统页面","打开"){invoke("openAppSettings")}
             checklist("复制连接诊断","导出服务、网络、心跳和重连记录，不包含文件内容、验证码或配对码","content_copy","本机日志","复制"){model.run{copyText(model,model.api.call("readConnectionDiagnostics")?.toString().orEmpty())}}
-        };Spacer(Modifier.height(16.dp));HingeSettingsCard {Text("自动唤醒需要手机系统允许后台接收蓝牙信号。未能自动恢复时，可以点常驻通知手动重连。",Modifier.padding(16.dp))}
+        };Spacer(Modifier.height(16.dp));HingeSettingsCard {Text("锁屏后可从已绑定的电脑发送小文件测试。若系统未投递唤醒，打开 Hinge 可恢复连接。",Modifier.padding(16.dp))}
     }
 }
 

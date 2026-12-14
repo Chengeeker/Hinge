@@ -138,6 +138,7 @@
     </application>
     
     <queries>
+        <package android:name="com.hinge.standby" />
         <package android:name="com.android.settings" />
         <package android:name="com.vivo.settings" />
         

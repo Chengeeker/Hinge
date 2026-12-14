@@ -45,7 +45,7 @@ object HingeWakeProtocol {
         boundPayload.takeIf(::isWakePayload)?.clone()?.apply { this[KIND_INDEX] = kind.toByte() }
 
     internal fun isActionableWakePayload(payload: ByteArray): Boolean =
-        isWakePayload(payload) && payload[KIND_INDEX].toInt() != KIND_PRESENCE
+        isWakePayload(payload) && payload[KIND_INDEX].toInt() in KIND_FILE_TRANSFER..KIND_RECONNECT
 
     internal fun matchesHost(boundPayload: ByteArray, received: ByteArray): Boolean =
         isWakePayload(boundPayload) && isWakePayload(received) && boundPayload.indices.all { index ->

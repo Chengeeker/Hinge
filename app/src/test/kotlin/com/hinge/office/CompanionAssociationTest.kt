@@ -68,9 +68,9 @@ class CompanionAssociationTest {
         assertTrue(HingeCompanionManager.saveAssociation(context, address))
         val app = shadowOf(context as android.app.Application)
 
-        HingeCompanionManager.requestBleWake(context, other)
+        HingeCompanionManager.requestBleWakeForAddress(context, other)
         assertNull(app.nextStartedService)
-        HingeCompanionManager.requestBleWake(context, address.lowercase())
+        HingeCompanionManager.requestBleWakeForAddress(context, address.lowercase())
         val started = app.nextStartedService
         assertEquals(HingeForegroundService.ACTION_WAKE, started?.action)
         assertEquals(HingeCompanionManager.BLE_WAKE_REASON,

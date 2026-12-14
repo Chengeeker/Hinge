@@ -97,6 +97,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var encodingFrame = false
     private var screenEventSink: NativeEventSink? = null
     private var discoveryMulticastLock: WifiManager.MulticastLock? = null
+    private var pauseDiscovery = false
+    private var restoreDiscovery = false
     private var calendarPermissionResult: NativeResult? = null
     private var photosPermissionResult: NativeResult? = null
     private var notificationPermissionResult: NativeResult? = null
@@ -248,6 +250,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
     override fun onResume() {
         super.onResume()
         HingeBleWakeReceiver.start(this)
+        pauseDiscovery = false
+        if (restoreDiscovery) {
+            restoreDiscovery = false
+            acquireDiscoveryMulticastLock()
+        }
         HingeForegroundService.current?.setActivityForeground(true)
         model.refreshNativeConnectionStates()
         model.foreground = true
@@ -267,6 +274,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     override fun onStop() {
+        if (HingeStandby.armed && HingeForegroundService.current != null) {
+            pauseDiscovery = true
+            if (discoveryMulticastLock?.isHeld == true && releaseDiscoveryMulticastLock()) {
+                restoreDiscovery = true
+            }
+        }
         model.remote?.close()
         super.onStop()
     }
@@ -809,6 +822,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
         return mapOf(
             "notificationPermission" to hasNotificationPermission(),
             "persistentNotification" to persistentNotificationEnabled(),
+            "standbyModule" to HingeStandby.active,
+            "standbyArmed" to HingeStandby.armed,
             "batteryOptimizationIgnored" to batteryOptimizationIgnored,
             "overlayPermission" to Settings.canDrawOverlays(this),
             "overlayKeepAliveEnabled" to getSharedPreferences("app_settings", MODE_PRIVATE)
@@ -1103,6 +1118,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun acquireDiscoveryMulticastLock(): Boolean {
+        if (pauseDiscovery && HingeStandby.armed) {
+            restoreDiscovery = true
+            return false
+        }
         return try {
             if (discoveryMulticastLock?.isHeld != true) {
                 val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -1697,7 +1716,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun persistentNotificationEnabled(): Boolean {
         return getSharedPreferences("app_settings", MODE_PRIVATE)
-            .getBoolean("persistent_notification_enabled", true)
+            .getBoolean("persistent_notification_enabled", !HingeStandby.active)
     }
 
     private fun setPersistentNotificationEnabled(call: NativeCall, result: NativeResult) {

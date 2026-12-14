@@ -100,6 +100,9 @@ class HingeForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        if (HingeStandby.active && (intent == null || action == ACTION_WAKE) && !HingeStandby.armed) {
+            HingeBleWakeReceiver.start(this)
+        }
         if (action == ACTION_STOP) {
             HingeDiagnostics.from(this).log("service_stop_requested")
             nativeConnectionBroker.stop()
@@ -190,6 +193,20 @@ class HingeForegroundService : Service() {
 
     fun connectionBroker(): HingeNativeConnectionBroker = nativeConnectionBroker
 
+    internal fun inStandby() = lowPowerStandby
+
+    internal fun receiveCompanionWake(reason: String): Boolean {
+        if (current !== this || !::nativeConnectionBroker.isInitialized ||
+            (reason != HingeCompanionManager.BLE_WAKE_REASON && reason != HingeCompanionManager.BT_WAKE_REASON)
+        ) return false
+        return runCatching {
+            activateConnectionWindow(reason, BLE_CPU_WAKE_MS)
+            nativeConnectionBroker.requestWake(reason)
+            HingeDiagnostics.from(this).log("companion_wake_in_process")
+            true
+        }.getOrDefault(false)
+    }
+
     fun requestAdbWake(localId: String, peerId: String): String {
         if (!nativeConnectionBroker.acceptsAdbWake(localId, peerId)) return "rejected"
         standbyHandler.post {
@@ -207,10 +224,9 @@ class HingeForegroundService : Service() {
             activateConnectionWindow("activity_foreground")
             if (returningToForeground) nativeConnectionBroker.revalidateForegroundSessions()
         } else {
-            activeWindowUntilElapsed = maxOf(
-                activeWindowUntilElapsed,
-                SystemClock.elapsedRealtime() + ACTIVE_WINDOW_MS,
-            )
+            val deadline = SystemClock.elapsedRealtime() + HingeStandby.windowMs
+            activeWindowUntilElapsed = if (HingeStandby.armed) deadline
+                else maxOf(activeWindowUntilElapsed, deadline)
         }
         updateKeepAliveOverlay()
     }
@@ -252,7 +268,8 @@ class HingeForegroundService : Service() {
     }
 
     private fun activateConnectionWindow(reason: String, cpuWakeTimeoutMs: Long = 0L) {
-        activeWindowUntilElapsed = SystemClock.elapsedRealtime() + ACTIVE_WINDOW_MS
+        activeWindowUntilElapsed = SystemClock.elapsedRealtime() + HingeStandby.windowMs
+        startStandbyMonitor()
         acquireCpuWakeLock(cpuWakeTimeoutMs)
         acquireMulticastLock()
         acquireWifiLock()
@@ -275,6 +292,11 @@ class HingeForegroundService : Service() {
         val runnable = object : Runnable {
             override fun run() {
                 evaluateLowPowerStandby()
+                if (lowPowerStandby && HingeStandby.active) {
+                    // All exit paths rearm this monitor in activateConnectionWindow().
+                    standbyCheckRunnable = null
+                    return
+                }
                 standbyHandler.postDelayed(this, STANDBY_CHECK_INTERVAL_MS)
             }
         }
@@ -285,7 +307,7 @@ class HingeForegroundService : Service() {
     private fun evaluateLowPowerStandby() {
         if (nativeConnectionBroker.hasActiveWork()) {
             // Leave a reconnect window after the last responsive session disappears.
-            activeWindowUntilElapsed = SystemClock.elapsedRealtime() + ACTIVE_WINDOW_MS
+            activeWindowUntilElapsed = SystemClock.elapsedRealtime() + HingeStandby.windowMs
             return
         }
         if (lowPowerStandby || activityForeground) return
@@ -957,7 +979,7 @@ class HingeForegroundService : Service() {
 
     private fun persistentNotificationEnabled(): Boolean =
         getSharedPreferences("app_settings", MODE_PRIVATE)
-            .getBoolean("persistent_notification_enabled", true)
+            .getBoolean("persistent_notification_enabled", !HingeStandby.active)
 
     private fun refreshSmsContentObserver() {
         val observer = smsContentObserver ?: return
@@ -985,7 +1007,7 @@ class HingeForegroundService : Service() {
         private const val SESSION_PORT = 52831
         private const val PROTOCOL_VERSION = "0.1"
         private const val DISCOVERY_BEACON_INTERVAL_MS = 5_000L
-        private const val ACTIVE_WINDOW_MS = 90_000L
+
         private const val BLE_CPU_WAKE_MS = 30_000L
         private const val STANDBY_CHECK_INTERVAL_MS = 15_000L
     }

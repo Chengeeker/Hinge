@@ -20,6 +20,7 @@ class HingeBleWakeReceiver : BroadcastReceiver() {
         if (Build.VERSION.SDK_INT < 34 || intent.action != ACTION_SCAN) return
         val error = intent.getIntExtra(BluetoothLeScanner.EXTRA_ERROR_CODE, 0)
         if (error != 0) {
+            HingeStandby.registered(null)
             HingeDiagnostics.from(context).log("companion_scan_failed", mapOf("code" to error))
             return
         }
@@ -28,19 +29,28 @@ class HingeBleWakeReceiver : BroadcastReceiver() {
         )
         val bound = HingeCompanionManager.boundPayload(context)
         if (bound == null) {
+            HingeStandby.registered(null)
             HingeDiagnostics.from(context).log("ble_wake_scan_without_binding")
             return
         }
-        val matched = results.orEmpty().any { result ->
-            val received = result.scanRecord?.getManufacturerSpecificData(HingeWakeProtocol.COMPANY_ID)
-            received != null && HingeWakeProtocol.isActionableWakePayload(received) &&
+        val payload = results.orEmpty().mapNotNull { result ->
+            result.scanRecord?.getManufacturerSpecificData(HingeWakeProtocol.COMPANY_ID)
+        }.filter { received ->
+            HingeWakeProtocol.isActionableWakePayload(received) &&
                 HingeWakeProtocol.matchesHost(bound, received)
-        }
+        }.minByOrNull { it[4].toInt() }
+        val matched = payload != null
+
         HingeDiagnostics.from(context).log(
             "ble_wake_scan_callback",
             mapOf("resultCount" to results.orEmpty().size, "matched" to matched),
         )
-        if (matched) HingeCompanionManager.requestBleWake(context)
+        if (payload != null) {
+            HingeStandby.registered(bound)
+            val file = payload[4].toInt() == HingeWakeProtocol.KIND_FILE_TRANSFER
+            if (file) HingeStandby.fileHint(payload)
+            HingeCompanionManager.requestBleWake(context, file = file)
+        }
     }
 
     companion object {
@@ -52,10 +62,13 @@ class HingeBleWakeReceiver : BroadcastReceiver() {
 
         fun start(context: Context) {
             if (Build.VERSION.SDK_INT < 34) return
-            val bound = HingeCompanionManager.boundPayload(context) ?: return
-            if (!hasScanPermission(context)) return
             try {
-                val scanner = scanner(context) ?: return
+                val bound = HingeCompanionManager.boundPayload(context)
+                val scanner = if (hasScanPermission(context)) scanner(context) else null
+                if (bound == null || scanner == null) {
+                    HingeStandby.registered(null)
+                    return
+                }
                 val filters = listOf(HingeWakeProtocol.KIND_FILE_TRANSFER, HingeWakeProtocol.KIND_RECONNECT)
                     .mapNotNull { kind ->
                         HingeWakeProtocol.kindFilterData(bound, kind)?.let { payload ->
@@ -75,6 +88,9 @@ class HingeBleWakeReceiver : BroadcastReceiver() {
                     .build()
                 val callback = callback(context, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
                 val code = scanner.startScan(filters, settings, callback)
+                HingeStandby.registered(
+                    if (code == 0 || code == ScanCallback.SCAN_FAILED_ALREADY_STARTED) bound else null,
+                )
                 if (code != ScanCallback.SCAN_FAILED_ALREADY_STARTED) {
                     HingeDiagnostics.from(context).log(
                         if (code == 0) "companion_scan_registered" else "companion_scan_failed",
@@ -82,6 +98,7 @@ class HingeBleWakeReceiver : BroadcastReceiver() {
                     )
                 }
             } catch (error: Exception) {
+                HingeStandby.registered(null)
                 HingeDiagnostics.from(context).log("companion_scan_failed",
                     mapOf("reason" to error.javaClass.simpleName))
             }
@@ -89,6 +106,7 @@ class HingeBleWakeReceiver : BroadcastReceiver() {
 
         @androidx.annotation.RequiresApi(34)
         fun stop(context: Context) {
+            HingeStandby.registered(null)
             val callback = callback(context, PendingIntent.FLAG_NO_CREATE) ?: return
             try {
                 if (hasScanPermission(context)) scanner(context)?.stopScan(callback)

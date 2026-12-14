@@ -20,6 +20,7 @@ object HingeCompanionManager {
     private const val PAYLOAD_KEY = "windows_ble_payload"
     private const val PAYLOAD_ASSOCIATION_KEY = "windows_ble_payload_association"
     private var lastBleWakeAt: Long? = null
+    private var lastFileWakeAt: Long? = null
 
     fun isSupported(context: Context): Boolean {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -211,10 +212,21 @@ object HingeCompanionManager {
         requestBleWake(context, reason)
     }
 
-    internal fun requestBleWake(context: Context, reason: String = BLE_WAKE_REASON) {
+    internal fun requestBleWake(context: Context, reason: String = BLE_WAKE_REASON, file: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
-        if (lastBleWakeAt?.let { now - it < 8_000L } == true) return
-        if (requestWake(context, reason)) lastBleWakeAt = now
+        // A presence or reconnect hint must not consume the user's next file request.
+        val priority = file && HingeStandby.active
+        val previous = if (priority) lastFileWakeAt else lastBleWakeAt
+        if (previous != null && now - previous in 0L until 8_000L) return
+        HingeStandby.record(context, "lastWake")
+        val service = HingeForegroundService.current
+        val handled = HingeStandby.active && service != null &&
+            android.os.Looper.myLooper() == android.os.Looper.getMainLooper() &&
+            service.receiveCompanionWake(reason)
+        if (handled || requestWake(context, reason)) {
+            lastBleWakeAt = now
+            if (priority) lastFileWakeAt = now
+        }
     }
 
     /** Starts the existing native service; it will immediately retry saved LAN peers. */

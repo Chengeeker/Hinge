@@ -392,7 +392,8 @@ class HingeNativeConnectionBroker(
         exitLowPowerStandby(reason)
         ensureListener()
         diagnostics.log("connection_wake_requested", mapOf("reason" to reason))
-        if (reason == HingeCompanionManager.BLE_WAKE_REASON) {
+        if (reason == HingeCompanionManager.BLE_WAKE_REASON ||
+            (HingeStandby.active && reason == HingeCompanionManager.BT_WAKE_REASON)) {
             connections.values.forEach { connection ->
                 val peerId = connection.peer?.deviceId
                 if (peerId != null && !isManuallyDisconnected(peerId)) {
@@ -669,7 +670,10 @@ class HingeNativeConnectionBroker(
                 "readySessions" to connections.values.count { it.isReady },
             ),
         )
-        return diagnostics.read()
+        val original = diagnostics.read()
+        return if (HingeStandby.active) {
+            "hinge_standby v2 armed=" + HingeStandby.armed + " idle=" + lowPowerStandby + "\n" + original
+        } else original
     }
 
     fun listenerStatus(): Map<String, Any?> = synchronized(listenerLock) { mapOf("listening" to (listener != null), "error" to listenerError) }
@@ -904,6 +908,7 @@ class HingeNativeConnectionBroker(
             peerConfigs[deviceId]?.let(::cancelReconnect)
         }
         if (connection.isClosed) return
+        HingeStandby.record(appContext, "lastReady")
         connection.resumeFromLowPowerStandby()
         onSessionActive()
         diagnostics.log(
@@ -992,6 +997,17 @@ class HingeNativeConnectionBroker(
         }
     }
 
+    internal fun restoreNormalRetries() {
+        // Only replace unusually long waits. Do not start new work or disturb fast retries.
+        for ((key, timer) in reconnectFutures.entries) {
+            val peer = peerConfigs[key] ?: continue
+            if (timer.getDelay(TimeUnit.MILLISECONDS) > RECONNECT_BACKOFF_MS.last() &&
+                timer.cancel(false) && reconnectFutures.remove(key, timer)) {
+                scheduleReconnect(peer, RECONNECT_BACKOFF_MS.last())
+            }
+        }
+    }
+
     private fun scheduleHistoricalReconnects(delayMs: Long = 1500L) {
         peerConfigs.values
             .filter { it.deviceId.isNotEmpty() }
@@ -1021,9 +1037,11 @@ class HingeNativeConnectionBroker(
         val pending = reconnectFutures[key]
         if (pending != null && !pending.isDone && !pending.isCancelled) return
         val attempt = reconnectAttempts.merge(key, 1) { current, _ -> current + 1 } ?: 1
-        val effectiveDelayMs = delayMs ?: RECONNECT_BACKOFF_MS[
-            (attempt - 1).coerceAtMost(RECONNECT_BACKOFF_MS.lastIndex)
-        ]
+        val normal = RECONNECT_BACKOFF_MS[(attempt - 1).coerceAtMost(RECONNECT_BACKOFF_MS.lastIndex)]
+        val effectiveDelayMs = delayMs ?: if (lowPowerStandby && attempt >= 5 && HingeStandby.armed) {
+            standbyDelay(normal, attempt, lowPowerStandby, hasActiveWork(), queuedTasks.isNotEmpty(),
+                HingeStandby.canEase(appContext, config.deviceId))
+        } else normal
         diagnostics.log(
             "reconnect_scheduled",
             mapOf(
@@ -1329,6 +1347,7 @@ class HingeNativeConnectionBroker(
                 return true
             }
             android.system.Os.rename(transfer.tempFile.absolutePath, transfer.finalFile.absolutePath)
+            HingeStandby.saved(appContext, connection.peer?.deviceId.orEmpty())
             sendIncomingSaveResult(connection, transfer)
             logIncomingTransferTiming(transfer, "completed")
             diagnostics.log(
@@ -2167,6 +2186,7 @@ class HingeNativeConnectionBroker(
                     foregroundProbe = null
                     interactiveRecoveryStartedAt = 0L
                     updateState("connected")
+                    HingeStandby.record(appContext, "lastReady")
                     diagnostics.log("heartbeat_resumed")
                     if (lowPowerStandby) onSessionActive()
                 }

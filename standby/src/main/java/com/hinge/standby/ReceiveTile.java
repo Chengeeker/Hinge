@@ -14,7 +14,7 @@ public final class ReceiveTile extends TileService {
         Tile tile = getQsTile();
         if (tile == null) return;
 
-        boolean available = trustedLauncher() != null;
+        boolean available = HostIdentity.trustedLauncher(this) != null;
         tile.setLabel(getString(R.string.tile_name));
         tile.setSubtitle(available ? null : getString(R.string.tile_missing));
         tile.setState(available ? Tile.STATE_INACTIVE : Tile.STATE_UNAVAILABLE);
@@ -33,7 +33,7 @@ public final class ReceiveTile extends TileService {
 
     private void openHinge() {
         // The app can be replaced or disabled while the panel or unlock prompt is open.
-        ComponentName target = trustedLauncher();
+        ComponentName target = HostIdentity.trustedLauncher(this);
         if (target == null) return;
         Intent launch = Intent.makeMainActivity(target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
@@ -45,16 +45,4 @@ public final class ReceiveTile extends TileService {
         }
     }
 
-    private ComponentName trustedLauncher() {
-        try {
-            if (!HostIdentity.isTrusted(this)) return null;
-            Intent launcher = getPackageManager().getLaunchIntentForPackage(HostIdentity.PACKAGE);
-            if (launcher == null) return null;
-            ComponentName main = new ComponentName(HostIdentity.PACKAGE,
-                    HostIdentity.PACKAGE + ".MainActivity");
-            return main.equals(launcher.getComponent()) ? main : null;
-        } catch (SecurityException ignored) {
-            return null;
-        }
-    }
 }

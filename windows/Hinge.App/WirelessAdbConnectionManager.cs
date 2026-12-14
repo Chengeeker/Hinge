@@ -144,7 +144,7 @@ internal sealed class WirelessAdbConnectionManager : IAsyncDisposable
             var delay = CurrentTransport == null
                 ? RetryDelays[Math.Min(failures++, RetryDelays.Length - 1)]
                 : RetryDelays[^1];
-            try { await _wake.WaitAsync(delay, cancellationToken); }
+            try { if (await _wake.WaitAsync(delay, cancellationToken)) failures = 0; }
             catch (OperationCanceledException) { break; }
         }
 

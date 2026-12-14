@@ -41,16 +41,8 @@ internal static partial class WirelessAdbClient
     internal static async Task<WirelessAdbPairingResult> PairUsingQrAsync(
         string instance, string secret, CancellationToken cancellationToken)
     {
-        while (true)
-        {
-            var services = await ReadMdnsServicesAsync(cancellationToken);
-            var endpoints = ParseQrPairingEndpoints(services, instance);
-            if (endpoints.Length > 1)
-                throw new InvalidOperationException("发现多个相同的扫码配对服务，请重新生成二维码后再试。");
-            if (endpoints.Length == 1 && TryParseEndpoint(endpoints[0], out var host, out var port))
-                return await PairEndpointAsync(host, port, secret, resetConnectionEndpoint: true, cancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
-        }
+        var target = await ResolvePairingEndpointAsync("", "", cancellationToken, qrInstance: instance);
+        return await PairEndpointAsync(target.Host, target.Port, secret, resetConnectionEndpoint: true, cancellationToken);
     }
 
     internal static string[] BuildPairCommand(string host, int port, string secret) =>
@@ -385,8 +377,12 @@ internal static partial class WirelessAdbClient
             if (identity == null && pairingGuid != null && !pairingGuidCandidates.Contains(candidate) && candidate != endpoint) continue;
             var actualIdentity = await ReadIdentityAsync(matchedDevice.Value.Transport, cancellationToken);
             if (actualIdentity.Length == 0 || (identity != null && actualIdentity != identity)) continue;
-            RememberIdentity(candidate, actualIdentity);
-            RememberLastEndpoint(candidate);
+            RememberIdentity(matchedDevice.Value.Transport, actualIdentity);
+            // A stale IP can still be listed as offline when the same phone
+            // is already online under a newly advertised TLS service.
+            if (matchedDevice.Value.Transport == candidate) RememberLastEndpoint(candidate);
+            else await RememberAdvertisedEndpointAsync(matchedDevice.Value.Transport,
+                actualIdentity, pairingGuid, cancellationToken);
             return matchedDevice.Value.Transport;
         }
 
@@ -458,9 +454,11 @@ internal static partial class WirelessAdbClient
         var devices = ParseDeviceStates(output);
         var exact = devices.FirstOrDefault(device =>
             string.Equals(device.Transport, candidate, StringComparison.OrdinalIgnoreCase));
-        if (exact.Transport != null) return exact;
-        var identified = devices.FirstOrDefault(device =>
-            MatchesServiceIdentity(device.Transport, identity) || MatchesServiceIdentity(device.Transport, pairingGuid));
+        if (exact.Transport != null && exact.State != "offline") return exact;
+        var identified = devices.Where(device =>
+                MatchesServiceIdentity(device.Transport, identity) || MatchesServiceIdentity(device.Transport, pairingGuid))
+            .OrderByDescending(device => device.State == "device").FirstOrDefault();
+        if (exact.Transport != null && identified.State != "device") return exact;
         return identified.Transport == null ? null : identified;
     }
 
@@ -511,10 +509,11 @@ internal static partial class WirelessAdbClient
         foreach (var line in output.Split('\n'))
         {
             var parts = line.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length != 3 || !TryParseEndpoint(parts[2], out var host, out var port)) continue;
-            var service = parts[1].TrimEnd('.');
+            if (parts.Length < 3 || !TryParseEndpoint(parts[^1], out var host, out var port)) continue;
+            var service = parts[^2].TrimEnd('.');
             if (service is not ("_adb-tls-connect._tcp" or "_adb-tls-pairing._tcp")) continue;
-            entries.Add(new MdnsEndpoint(parts[0].TrimEnd('.'), service, Endpoint(host, port.ToString()), string.Empty));
+            var instance = string.Join(" ", parts[..^2]).TrimEnd('.');
+            entries.Add(new MdnsEndpoint(instance, service, Endpoint(host, port.ToString()), string.Empty));
         }
         return entries.ToArray();
     }
@@ -640,30 +639,80 @@ internal static partial class WirelessAdbClient
         key?.SetValue("WirelessAdbConnectPort", port.ToString());
     }
 
-    private static async Task<(string Host, int Port)> ResolvePairingEndpointAsync(
-        string host, string pairingPort, CancellationToken cancellationToken)
+    internal static async Task<(string Host, int Port)> ResolvePairingEndpointAsync(
+        string host, string pairingPort, CancellationToken cancellationToken,
+        string? qrInstance = null, Func<bool, CancellationToken, Task<string>>? readServices = null,
+        TimeSpan? discoveryTimeout = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         host = host.Trim();
         pairingPort = pairingPort.Trim();
-        if (TryEndpoint(host, pairingPort) != null && IPAddress.TryParse(host, out _))
+        if (qrInstance == null && TryEndpoint(host, pairingPort) != null && IPAddress.TryParse(host, out _))
             return (host, int.Parse(pairingPort));
 
-        var services = await ReadMdnsServicesAsync(cancellationToken);
-        var matches = ParsePairingEndpoints(services, host, pairingPort);
-        if (matches.Length != 1)
+        // Only repeat discovery. A pairing code/QR secret must be submitted once,
+        // outside this loop. The QR dialog owns its two-minute deadline.
+        using var discovery = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (qrInstance == null) discovery.CancelAfter(discoveryTimeout ?? TimeSpan.FromSeconds(9));
+        readServices ??= ReadMdnsServicesAsync;
+        Exception? lastFailure = null;
+        try
         {
-            var message = matches.Length == 0
-                ? "没有发现可配对的 Android 无线调试服务；请确认手机已开启无线调试，并与电脑处于可互通网络。"
-                : "发现多台可配对手机；请在高级设置中填写目标手机 IP，避免把配对码用于错误设备。";
-            throw new InvalidOperationException(message);
+            for (var attempt = 1; ; attempt++)
+            {
+                discovery.Token.ThrowIfCancellationRequested();
+                string services;
+                try
+                {
+                    services = await readServices(attempt % 4 == 0, discovery.Token);
+                    lastFailure = null;
+                }
+                catch (Exception error) when (error is InvalidOperationException or IOException or TimeoutException)
+                {
+                    lastFailure = error;
+                    services = string.Empty;
+                }
+                discovery.Token.ThrowIfCancellationRequested();
+                var matches = qrInstance == null
+                    ? ParsePairingEndpoints(services, host, pairingPort)
+                    : ParseQrPairingEndpoints(services, qrInstance);
+                if (matches.Length > 1)
+                    throw new InvalidOperationException(qrInstance == null
+                        ? "发现多个配对服务，请填写目标手机当前的 IP 和配对端口。"
+                        : "发现多个相同的扫码配对服务，请重新生成二维码后再试。");
+                if (matches.Length == 1)
+                {
+                    if (!TryParseEndpoint(matches[0], out var resolvedHost, out var resolvedPort))
+                        throw new InvalidOperationException("无法解析手机公布的无线 ADB 配对服务地址。");
+                    return (resolvedHost, resolvedPort);
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(750), discovery.Token);
+            }
         }
-        if (!TryParseEndpoint(matches[0], out var resolvedHost, out var resolvedPort))
-            throw new InvalidOperationException("无法解析手机公布的无线 ADB 配对服务地址。");
-        return (resolvedHost, resolvedPort);
+        catch (OperationCanceledException) when (discovery.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidOperationException(lastFailure == null
+                ? "未发现匹配的无线调试配对服务。请保持配对弹窗开启，核对手机当前的 IP 和配对端口。"
+                : "读取无线调试配对服务失败，请填写手机当前的 IP 和配对端口后重试。", lastFailure);
+        }
     }
 
-    private static async Task<string> ReadMdnsServicesAsync(CancellationToken cancellationToken)
+    private static async Task<string> ReadMdnsServicesAsync(bool tryTracking, CancellationToken cancellationToken)
     {
+        // Keep ordinary snapshots available on older tools and during startup.
+        // Do not block a pairing code on an additional runtime/version probe.
+        if (tryTracking)
+        {
+            Task<WirelessAdbRuntimeInfo>? runtime;
+            lock (RuntimeInfoLock) runtime = _runtimeInfoTask;
+            if (runtime is { IsCompletedSuccessfully: true } &&
+                Version.TryParse((await runtime).PlatformToolsVersion, out var version) && version >= new Version(37, 0, 0))
+            {
+                var tracked = await RunForDurationAsync(TimeSpan.FromSeconds(1), cancellationToken,
+                    "mdns", "track-services", "--proto-text");
+                if (!string.IsNullOrWhiteSpace(tracked.Output)) return tracked.Output;
+            }
+        }
         var result = await RunAsync(cancellationToken, "mdns", "services");
         EnsureSuccess(result);
         return result.Output;

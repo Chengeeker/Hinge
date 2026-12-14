@@ -4,7 +4,7 @@ using System.Net;
 namespace Hinge.App;
 
 internal sealed record WirelessAdbPairingConnectionResult(
-    bool Connected, string? Transport, string Message);
+    bool Connected, string? Transport, string Message, string? Endpoint = null);
 
 internal static partial class WirelessAdbClient
 {
@@ -31,80 +31,115 @@ internal static partial class WirelessAdbClient
     }
 
     internal static async Task<WirelessAdbPairingConnectionResult> ConnectNewlyPairedDeviceAsync(
-        WirelessAdbPairingResult pairing, CancellationToken cancellationToken)
+        WirelessAdbPairingResult pairing, string connectPort, CancellationToken cancellationToken)
     {
-        // A background reconnect must not race with the new-device handshake.
-        await ConnectionGate.WaitAsync(cancellationToken);
-        try { return await ConnectNewlyPairedCoreAsync(pairing, cancellationToken); }
-        finally { ConnectionGate.Release(); }
-    }
-
-    private static async Task<WirelessAdbPairingConnectionResult> ConnectNewlyPairedCoreAsync(
-        WirelessAdbPairingResult pairing, CancellationToken cancellationToken)
-    {
-        var candidates = new List<string>();
+        // adb pair already saved the key. A slow publication or "offline" transport
+        // must never cause another pairing attempt or a replay of the code.
+        using var window = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        window.CancelAfter(TimeSpan.FromSeconds(24));
         try
         {
-            var servicesResult = await RunAsync(cancellationToken, "mdns", "services");
-            if (servicesResult.ExitCode == 0)
-            {
-                var services = ParseMdnsEndpointEntries(servicesResult.Output)
-                    .Where(service => service.ServiceType == "_adb-tls-connect._tcp").ToArray();
-                // Prefer the exact pairing GUID. Never connect to an unrelated
-                // phone merely because another device was the last selection.
-                if (!string.IsNullOrWhiteSpace(pairing.PairingGuid))
-                    candidates.AddRange(services.Where(service =>
-                        MatchesServiceIdentity(service.Instance, pairing.PairingGuid))
-                        .Select(service => service.Endpoint));
-                if (candidates.Count == 0)
-                {
-                    var sameHost = services.Where(service =>
-                        TryParseEndpoint(service.Endpoint, out var address, out _) &&
-                        string.Equals(address, pairing.Host, StringComparison.OrdinalIgnoreCase))
-                        .ToArray();
-                    if (sameHost.Length == 1) candidates.Add(sameHost[0].Endpoint);
-                }
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch { /* Report missing mDNS below instead of invalidating successful pairing. */ }
-
-        if (candidates.Count == 0)
-            return new WirelessAdbPairingConnectionResult(false, null,
-                "配对密钥已保存，但未发现该设备的无线调试连接服务。请保持设备无线调试开启，稍后刷新列表。");
-
-        var errors = new List<string>();
-        foreach (var endpoint in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
+            await ConnectionGate.WaitAsync(window.Token);
             try
             {
-                var result = await RunAsync(cancellationToken, "connect", endpoint);
-                if (result.ExitCode != 0 || IsAdbConnectionFailure(result.Output, result.Error))
-                {
-                    errors.Add(string.Join(" ", result.Output, result.Error).Trim());
-                    continue;
-                }
-                var devices = await RunAsync(cancellationToken, "devices", "-l");
-                EnsureSuccess(devices);
-                var match = FindDeviceForCandidate(devices.Output, endpoint, null, pairing.PairingGuid);
-                if (match is { State: "device" })
-                {
-                    var identity = await ReadIdentityAsync(match.Value.Transport, cancellationToken);
-                    if (identity.Length > 0)
-                    {
-                        // Never overwrite the previously selected phone's global record.
-                        return new WirelessAdbPairingConnectionResult(true, match.Value.Transport,
-                            "设备已成功通过安全无线 ADB 连接");
-                    }
-                }
-                errors.Add("配对后尚未返回已授权的 device 状态");
+                return await WaitForPairedDeviceAsync(pairing, connectPort, RunAsync, ReadIdentityAsync,
+                    Task.Delay, window.Token);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (Exception exception) { errors.Add(exception.Message); }
+            finally { ConnectionGate.Release(); }
         }
-        var reason = errors.LastOrDefault(value => !string.IsNullOrWhiteSpace(value))
-            ?? "尚未建立安全无线调试连接";
-        return new WirelessAdbPairingConnectionResult(false, null,
-            "配对密钥已保存，但连接阶段失败：" + reason);
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && window.IsCancellationRequested)
+        {
+            return PairingPending();
+        }
+    }
+
+    private static WirelessAdbPairingConnectionResult PairingPending() => new(false, null,
+        "配对已保存，暂未连接。请保持手机无线调试开启并点「刷新」。仍未发现时，填写无线调试主页的 IP 和连接端口再连接，无需重新配对。");
+
+    internal static string[] PairedConnectionEndpoints(WirelessAdbPairingResult pairing,
+        string services, string connectPort)
+    {
+        var advertised = ParseMdnsEndpointEntries(services)
+            .Where(s => s.ServiceType == "_adb-tls-connect._tcp" &&
+                TryParseEndpoint(s.Endpoint, out _, out var port) && port != pairing.Port)
+            .ToArray();
+        var matching = advertised.Where(s => MatchesServiceIdentity(s.Instance, pairing.PairingGuid))
+            .Select(s => s.Endpoint).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (matching.Length != 0) return matching;
+
+        // OEMs can use different suffixes for the two advertisements. A unique
+        // same-host candidate must still pass the serial/GUID check below.
+        var sameHost = advertised.Where(s =>
+                TryParseEndpoint(s.Endpoint, out var host, out _) &&
+                string.Equals(host, pairing.Host, StringComparison.OrdinalIgnoreCase))
+            .Select(s => s.Endpoint).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (sameHost.Length == 1) return sameHost;
+        if (sameHost.Length == 0 && TryEndpoint(pairing.Host, connectPort) is { } manual &&
+            TryParseEndpoint(manual, out _, out var manualPort) && manualPort != pairing.Port)
+            return [manual];
+        return [];
+    }
+
+    internal static async Task<WirelessAdbPairingConnectionResult> WaitForPairedDeviceAsync(
+        WirelessAdbPairingResult pairing, string connectPort,
+        Func<CancellationToken, string[], Task<AdbResult>> run,
+        Func<string, CancellationToken, Task<string>> readIdentity,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        CancellationToken token)
+    {
+        var attempted = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var pass = 0; pass < 15; pass++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (pass > 0) await delay(TimeSpan.FromMilliseconds(Math.Min(2000, 500 * pass)), token);
+            try
+            {
+                // ADB may have connected automatically before the first mDNS
+                // snapshot. A snapshot can also disappear after a connect.
+                var devices = await run(token, ["devices", "-l"]);
+                EnsureSuccess(devices);
+                var states = ParseDeviceStates(devices.Output);
+                foreach (var (transport, state) in states)
+                {
+                    if (state != "device" || !IsWirelessTransport(transport)) continue;
+                    var named = MatchesServiceIdentity(transport, pairing.PairingGuid);
+                    var numeric = TryParseEndpoint(transport, out var host, out var port);
+                    var sameHost = numeric && port != pairing.Port &&
+                        string.Equals(host, pairing.Host, StringComparison.OrdinalIgnoreCase);
+                    if (!named && !attempted.ContainsKey(transport) &&
+                        !(sameHost && !string.IsNullOrWhiteSpace(pairing.PairingGuid))) continue;
+
+                    var identity = await readIdentity(transport, token);
+                    if (identity.Length == 0) continue;
+                    // A matching IP alone is insufficient, especially after DHCP
+                    // reassignment or when multiple phones are connected.
+                    if (!named && !string.IsNullOrWhiteSpace(pairing.PairingGuid) &&
+                        !MatchesServiceIdentity(pairing.PairingGuid, identity)) continue;
+                    return new(true, transport, "设备已成功通过无线 ADB 连接", numeric ? transport : null);
+                }
+
+                var mdns = await run(token, ["mdns", "services"]);
+                var candidates = PairedConnectionEndpoints(pairing,
+                    mdns.ExitCode == 0 ? mdns.Output : string.Empty, connectPort);
+                foreach (var endpoint in candidates)
+                {
+                    if (states.Any(d => d.Transport == endpoint && d.State == "unauthorized"))
+                        return new(false, null, "配对已保存，手机尚未授权此连接。请在手机无线调试页面确认授权。");
+                    // Give the transport time to become ready. A new port is
+                    // tried immediately, even if the old one was still offline.
+                    if (attempted.TryGetValue(endpoint, out var previous) && pass - previous < 4) continue;
+                    attempted[endpoint] = pass;
+                    var result = await run(token, ["connect", endpoint]);
+                    if (IsAdbAuthorizationFailure(result.Output, result.Error))
+                        return new(false, null, "配对已保存，连接认证失败。请在手机无线调试页面确认授权。");
+                    if (result.ExitCode == 0 && !IsAdbConnectionFailure(result.Output, result.Error)) break;
+                }
+            }
+            catch (Exception error) when (error is InvalidOperationException or IOException or TimeoutException)
+            {
+                // ADB may still be starting. Keep the saved key.
+            }
+        }
+        return PairingPending();
     }
 }

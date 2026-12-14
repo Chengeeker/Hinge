@@ -8,7 +8,14 @@ public sealed partial class MainWindow
 
     private void ConfigureWirelessAdbInventory(TransferSettingsPage page)
     {
-        page.WirelessAdbRefreshDevices.Click += (_, _) => _ = RefreshWirelessAdbInventoryAsync();
+        page.WirelessAdbRefreshDevices.Click += (_, _) =>
+        {
+            // Only an explicit refresh bypasses backoff. The inventory timer
+            // must not keep disconnected phones awake or restart live transports.
+            if (!AdbProcessGate.Shared.SessionEnding && !_wirelessAdbBusy)
+                _wirelessAdbConnectionManager?.NotifyNetworkChanged();
+            _ = RefreshWirelessAdbInventoryAsync();
+        };
         page.Loaded += (_, _) => StartWirelessAdbInventory();
         page.Unloaded += (_, _) => StopWirelessAdbInventory();
         if (ReferenceEquals(ContentFrame.Content, page)) StartWirelessAdbInventory();

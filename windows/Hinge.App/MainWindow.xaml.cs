@@ -1463,25 +1463,27 @@ public sealed partial class MainWindow : Window
 
     private async void WirelessAdbPair_Click(object sender, RoutedEventArgs e)
     {
-        if (_transferSettingsPage == null) return;
-        var page = _transferSettingsPage;
+        if (_transferSettingsPage is not { } page || _wirelessAdbBusy || AdbProcessGate.Shared.SessionEnding) return;
+        var token = _adbInventoryCancellation?.Token ?? CancellationToken.None;
         var host = page.WirelessAdbHost.Text.Trim();
         var connectPort = page.WirelessAdbConnectPort.Text.Trim();
+        var pairingPort = page.WirelessAdbPairingPort.Text.Trim();
+        page.WirelessAdbPairingPort.Text = string.Empty;
         var code = page.WirelessAdbPairingCode.Password;
         page.WirelessAdbPairingCode.Password = string.Empty;
-        page.SetWirelessAdbPairResult("正在验证六位配对码，请保持平板上的配对弹窗开启…");
+        page.SetWirelessAdbPairResult("正在查找配对服务，请保持手机上的配对弹窗开启…");
         SetWirelessAdbBusy(page, true);
         try
         {
-            var pairing = await WirelessAdbClient.PairAsync(
-                host,
-                page.WirelessAdbPairingPort.Text,
-                code);
-            page.WirelessAdbPairingPort.Text = pairing.Port.ToString();
-            await CompleteWirelessAdbPairingAsync(page, pairing, connectPort);
+            App.LogLifecycle("adb-pair start method=code");
+            var pairing = await WirelessAdbClient.PairAsync(host, pairingPort, code, token);
+            await CompleteWirelessAdbPairingAsync(page, pairing,
+                host.Equals(pairing.Host, StringComparison.OrdinalIgnoreCase) ? connectPort : string.Empty, token);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || AdbProcessGate.Shared.SessionEnding) { }
         catch (Exception exception)
         {
+            App.LogLifecycle("adb-pair failed method=code");
             SetWirelessAdbConnectionStatus($"无线 ADB 配对失败：{exception.Message}");
             page.SetWirelessAdbPairResult($"配对阶段失败：{exception.Message}");
         }
@@ -1496,7 +1498,9 @@ public sealed partial class MainWindow : Window
         if (_transferSettingsPage is not { } page || _wirelessAdbBusy || AdbProcessGate.Shared.SessionEnding) return;
         using var cancellation = new CancellationTokenSource();
         _wirelessAdbQrCancellation = cancellation;
-        page.SetWirelessAdbPairResult("正在等待平板扫码及广播配对服务…");
+        // Closing the QR dialog cancels discovery, not the subsequent connection.
+        var pageToken = _adbInventoryCancellation?.Token ?? CancellationToken.None;
+        page.SetWirelessAdbPairResult("正在等待手机扫码及广播配对服务…");
         SetWirelessAdbBusy(page, true);
         Task? pairingTask = null;
         try
@@ -1552,16 +1556,18 @@ public sealed partial class MainWindow : Window
                 timeout.CancelAfter(TimeSpan.FromMinutes(2));
                 try
                 {
+                    App.LogLifecycle("adb-pair start method=qr");
                     var pairing = await WirelessAdbClient.PairUsingQrAsync(instance, secret, timeout.Token);
                     if (!cancellation.IsCancellationRequested) dialog.Hide();
                     page.WirelessAdbPairingCode.Password = string.Empty;
                     page.WirelessAdbPairingPort.Text = string.Empty;
                     page.WirelessAdbConnectPort.Text = string.Empty;
-                    await CompleteWirelessAdbPairingAsync(page, pairing, string.Empty);
+                    await CompleteWirelessAdbPairingAsync(page, pairing, string.Empty, pageToken);
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested || AdbProcessGate.Shared.SessionEnding) { }
                 catch (Exception exception)
                 {
+                    App.LogLifecycle("adb-pair failed method=qr");
                     var message = exception is OperationCanceledException
                         ? "二维码已过期。请关闭窗口重新生成，或使用手机上的六位配对码。"
                         : $"扫码配对失败：{exception.Message}";
@@ -1587,19 +1593,43 @@ public sealed partial class MainWindow : Window
     }
 
     private async Task CompleteWirelessAdbPairingAsync(
-        TransferSettingsPage page, WirelessAdbPairingResult pairing, string connectPort)
+        TransferSettingsPage page, WirelessAdbPairingResult pairing, string connectPort, CancellationToken token)
     {
         // Pairing saves a key; it does not guarantee that ADB connected.
         // Verify the new target independently, leaving the previous phone's
         // background connection and clipboard session untouched.
         page.WirelessAdbHost.Text = pairing.Host;
-        var result = await WirelessAdbClient.ConnectNewlyPairedDeviceAsync(
-            pairing, CancellationToken.None);
+        App.LogLifecycle("adb-pair key-saved");
+        page.SetWirelessAdbPairResult("配对已保存，正在等待无线调试连接就绪，无需重复配对…");
+        WirelessAdbPairingConnectionResult result;
+        try
+        {
+            result = await WirelessAdbClient.ConnectNewlyPairedDeviceAsync(pairing, connectPort, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || AdbProcessGate.Shared.SessionEnding)
+        {
+            if (!AdbProcessGate.Shared.SessionEnding) StartWirelessAdbConnectionManager();
+            return;
+        }
+        catch (Exception exception)
+        {
+            result = new(false, null, $"配对已保存，连接检查失败：{exception.Message}");
+        }
+        App.LogLifecycle($"adb-pair connected={result.Connected}");
         if (result.Connected)
         {
-            if (FindTrustedAndroidDeviceId(pairing.Host) is { } hingeDeviceId)
+            var host = pairing.Host;
+            var port = string.Empty;
+            if (result.Endpoint is { } endpoint && Uri.TryCreate("tcp://" + endpoint, UriKind.Absolute, out var address))
             {
-                RememberDeviceAdbEndpoint(pairing.Host, string.Empty);
+                host = address.Host.Trim('[', ']');
+                port = address.Port.ToString();
+                page.WirelessAdbHost.Text = host;
+            }
+            page.WirelessAdbConnectPort.Text = port;
+            if (FindTrustedAndroidDeviceId(host) is { } hingeDeviceId)
+            {
+                if (port.Length > 0) RememberDeviceAdbEndpoint(host, port);
                 if (_deviceWorkspace.IsSelected(hingeDeviceId) &&
                     page.WirelessAdbClipboardSync.IsOn &&
                     !AdbProcessGate.Shared.SessionEnding)
@@ -1611,7 +1641,8 @@ public sealed partial class MainWindow : Window
         {
             page.SetWirelessAdbPairResult(result.Message);
         }
-        StartWirelessAdbConnectionManager();
+        if (_wirelessAdbConnectionManager is { } manager) manager.NotifyNetworkChanged();
+        else StartWirelessAdbConnectionManager();
         SetWirelessAdbConnectionStatus(result.Connected
             ? "无线 ADB 配对和连接成功。" : "无线 ADB 配对成功；设备尚未建立连接。");
         _ = RefreshWirelessAdbInventoryAsync();
@@ -1637,7 +1668,8 @@ public sealed partial class MainWindow : Window
             _wirelessAdbConnectionManager?.NotifyNetworkChanged();
             if (page.WirelessAdbClipboardSync.IsOn)
             {
-                await ConfigureWirelessAdbClipboardSyncAsync(true, host, port);
+                await ConfigureWirelessAdbClipboardSyncAsync(true,
+                    page.WirelessAdbHost.Text.Trim(), page.WirelessAdbConnectPort.Text.Trim());
             }
         }
         catch (Exception exception)
@@ -1938,7 +1970,16 @@ public sealed partial class MainWindow : Window
             return await WirelessAdbClient.ConnectAsync(host, port, cancellationToken,
                 GetWirelessAdbTrustedHosts(), WirelessAdbClient.LoadHingeDeviceId());
         });
-        manager.StatusChanged += status => SetWirelessAdbConnectionStatus(status.Message);
+        WirelessAdbConnectionState? lastResult = null;
+        manager.StatusChanged += status =>
+        {
+            SetWirelessAdbConnectionStatus(status.Message);
+            if (status.State == WirelessAdbConnectionState.WaitingForDevice || lastResult == status.State) return;
+            lastResult = status.State;
+            App.LogLifecycle($"adb-recovery state={status.State}");
+            if (status.State == WirelessAdbConnectionState.Connected)
+                DispatcherQueue.TryEnqueue(() => _ = RefreshWirelessAdbInventoryAsync());
+        };
         _wirelessAdbConnectionManager = manager;
         manager.Start();
     }

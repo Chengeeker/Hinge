@@ -51,6 +51,7 @@ internal class PhoneShare(private val model: HingeModel) {
     val active get() = stage != PhoneStage.Idle
     val receiving get() = stage in setOf(PhoneStage.Visible, PhoneStage.Confirm, PhoneStage.Receiving)
     private var operation: Job? = null
+    private var visibilityTimer: Job? = null
     private var decision: CompletableDeferred<Boolean>? = null
     private var epoch = 0
     private var batch = ""
@@ -170,6 +171,14 @@ internal class PhoneShare(private val model: HingeModel) {
         if (fromTile) viaShare = true
         stage = PhoneStage.Visible
         deadline = SystemClock.elapsedRealtime() + 600_000
+        visibilityTimer = model.scope.launch {
+            delay(600_000)
+            if (stage == PhoneStage.Visible) {
+                visibility(false)
+                notice = "10 分钟可见时间已结束"
+                stage = PhoneStage.Failed
+            }
+        }
     }
 
     /** Called on the main thread. Stop advertising when the receive screen goes away.
@@ -203,7 +212,7 @@ internal class PhoneShare(private val model: HingeModel) {
                                     var offered = false
                                     try {
                                         connected(socket) {
-                                            PhoneTls.accept(socket).use { tls ->
+                                            identity.accept(socket).use { tls ->
                                                 val verification = PhoneTls.checkCode(tls, identity.pin)
                                                 PhoneWire.receive(tls, { request ->
                                                     offered = true
@@ -331,6 +340,8 @@ internal class PhoneShare(private val model: HingeModel) {
 
     fun close() {
         ++epoch
+        visibilityTimer?.cancel()
+        visibilityTimer = null
         decision?.complete(false)
         decision = null
         operation?.cancel()

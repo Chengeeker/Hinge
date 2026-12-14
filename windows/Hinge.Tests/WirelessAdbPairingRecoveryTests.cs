@@ -88,6 +88,28 @@ public class WirelessAdbPairingRecoveryTests
     }
 
     [Fact]
+    public async Task FailedConnectCannotAdoptCachedTransportWhenGuidIsMissing()
+    {
+        var result = await Probe(args => args[0] switch
+        {
+            "devices" => $"{Endpoint} device",
+            "mdns" => "",
+            "connect" => "failed to connect",
+            _ => throw new Exception("Unexpected command")
+        }, port: "42200", target: Phone with { PairingGuid = null });
+        Assert.False(result.Connected);
+        Assert.Null(result.Endpoint);
+    }
+
+    [Fact]
+    public async Task MatchingServiceNameCannotOverrideConflictingSerial()
+    {
+        var result = await Probe(args => args[0] == "devices"
+            ? "adb-phone-key._adb-tls-connect._tcp device" : "", identity: "serial:other");
+        Assert.False(result.Connected);
+    }
+
+    [Fact]
     public async Task UnauthorizedStopsWithoutResendingAnySecret()
     {
         var result = await Probe(args => args[0] switch

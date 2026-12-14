@@ -88,6 +88,7 @@ internal static partial class WirelessAdbClient
         CancellationToken token)
     {
         var attempted = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var connected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var pass = 0; pass < 15; pass++)
         {
             token.ThrowIfCancellationRequested();
@@ -106,14 +107,15 @@ internal static partial class WirelessAdbClient
                     var numeric = TryParseEndpoint(transport, out var host, out var port);
                     var sameHost = numeric && port != pairing.Port &&
                         string.Equals(host, pairing.Host, StringComparison.OrdinalIgnoreCase);
-                    if (!named && !attempted.ContainsKey(transport) &&
+                    if (!named && !connected.Contains(transport) &&
                         !(sameHost && !string.IsNullOrWhiteSpace(pairing.PairingGuid))) continue;
 
                     var identity = await readIdentity(transport, token);
                     if (identity.Length == 0) continue;
                     // A matching IP alone is insufficient, especially after DHCP
                     // reassignment or when multiple phones are connected.
-                    if (!named && !string.IsNullOrWhiteSpace(pairing.PairingGuid) &&
+                    if (!string.IsNullOrWhiteSpace(pairing.PairingGuid) &&
+                        (!named || pairing.PairingGuid.StartsWith("adb-", StringComparison.OrdinalIgnoreCase)) &&
                         !MatchesServiceIdentity(pairing.PairingGuid, identity)) continue;
                     return new(true, transport, "设备已成功通过无线 ADB 连接", numeric ? transport : null);
                 }
@@ -129,10 +131,17 @@ internal static partial class WirelessAdbClient
                     // tried immediately, even if the old one was still offline.
                     if (attempted.TryGetValue(endpoint, out var previous) && pass - previous < 4) continue;
                     attempted[endpoint] = pass;
+                    connected.Remove(endpoint);
                     var result = await run(token, ["connect", endpoint]);
                     if (IsAdbAuthorizationFailure(result.Output, result.Error))
                         return new(false, null, "配对已保存，连接认证失败。请在手机无线调试页面确认授权。");
-                    if (result.ExitCode == 0 && !IsAdbConnectionFailure(result.Output, result.Error)) break;
+                    if (result.ExitCode == 0 && !IsAdbConnectionFailure(result.Output, result.Error))
+                    {
+                        // A failed attempt is only a throttle entry. It must never
+                        // make an unrelated cached transport eligible without a GUID.
+                        connected.Add(endpoint);
+                        break;
+                    }
                 }
             }
             catch (Exception error) when (error is InvalidOperationException or IOException or TimeoutException)

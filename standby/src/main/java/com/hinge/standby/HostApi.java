@@ -79,6 +79,10 @@ final class HostApi {
         return available(host) ? (byte[]) bound.invoke(companion.get(null), host) : null;
     }
 
+    boolean hasWakeBinding(Context host) throws ReflectiveOperationException {
+        return binding(host) != null;
+    }
+
     boolean shouldBackOff(Object broker, Object peer) throws Exception {
         if (!standby.getBoolean(broker)) return false;
         String id = (String) peerId.invoke(peer);
@@ -92,7 +96,7 @@ final class HostApi {
     }
 
     boolean rearm(Context host) throws ReflectiveOperationException {
-        if (binding(host) == null) return false;
+        if (!hasWakeBinding(host)) return false;
         scan.invoke(scanner.get(null), host);
         return true;
     }

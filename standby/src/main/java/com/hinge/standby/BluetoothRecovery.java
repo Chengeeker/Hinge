@@ -17,6 +17,10 @@ final class BluetoothRecovery extends BroadcastReceiver {
         this.api = api;
     }
 
+    boolean attached() {
+        return owner != null;
+    }
+
     void attach(Service service, boolean stickyRestart) throws ReflectiveOperationException {
         if (owner == service) return;
         if (owner != null) detach(owner);

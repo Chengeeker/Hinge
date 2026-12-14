@@ -28,10 +28,12 @@ jobs:
           gradle-version: '9.8.2'
       - uses: android-actions/setup-android@v4
         with:
-          packages: 'platforms;android-37.2 build-tools;36.0.0'
+          packages: 'platforms;android-36 build-tools;36.0.0'
           log-accepted-android-sdk-licenses: false
       - name: Test, lint and build the independent module
-        run: gradle -p standby testDebugUnitTest lintRelease assembleRelease --console=plain
+        run: |
+          gradle -p standby testDebugUnitTest lintRelease assembleRelease --console=plain
+          grep '<testsuite ' standby/build/test-results/testDebugUnitTest/TEST-*.xml
       - name: Check packaged scope, permissions and entry
         run: |
           set -euo pipefail

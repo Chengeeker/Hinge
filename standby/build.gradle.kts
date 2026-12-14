@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "com.hinge.standby"
-    compileSdk { version = release(37) { minorApiLevel = 2 } }
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.hinge.standby"
         minSdk = 34

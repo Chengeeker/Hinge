@@ -19,6 +19,8 @@ final class DiscoveryLocks {
 
     void stopped(Activity activity) throws ReflectiveOperationException {
         if (Looper.myLooper() != Looper.getMainLooper()) return;
+        // Without a working adapter and an existing binding, preserve LAN discovery.
+        if (!api.hasWakeBinding(activity.getApplicationContext())) return;
         stopped.putIfAbsent(activity, false);
         acquired(activity);
     }

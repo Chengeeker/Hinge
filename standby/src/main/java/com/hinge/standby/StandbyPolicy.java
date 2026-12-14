@@ -9,10 +9,7 @@ final class StandbyPolicy {
     static final long IDLE_RETRY_MS = 5 * 60_000L;
 
     static boolean supports(int version) {
-        return switch (version) {
-            case 225, 226, 227, 228, 233 -> true;
-            default -> false;
-        };
+        return version >= 225 && version <= 233;
     }
 
     static boolean inScope(boolean system, String process, String pkg, boolean first) {

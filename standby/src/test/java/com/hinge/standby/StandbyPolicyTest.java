@@ -18,9 +18,9 @@ public class StandbyPolicyTest {
     }
 
     @Test public void denyUntestedVersions() {
-        for (int version : new int[]{225, 226, 227, 228, 233})
+        for (int version = 225; version <= 233; version++)
             assertTrue(StandbyPolicy.supports(version));
-        for (int version : new int[]{0, 224, 229, 230, 231, 232, 234, Integer.MAX_VALUE})
+        for (int version : new int[]{0, 224, 234, Integer.MAX_VALUE})
             assertFalse(StandbyPolicy.supports(version));
     }
 

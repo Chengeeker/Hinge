@@ -54,7 +54,7 @@ public final class StandbyModule extends XposedModule {
             });
             after(api.destroy, target -> recovery.detach((Service) target));
             after(api.stop, target -> {
-                if (trusted) locks.stopped((Activity) target);
+                if (trusted && recovery.attached()) locks.stopped((Activity) target);
             });
             after(api.resume, target -> {
                 if (trusted) locks.resumed((Activity) target);

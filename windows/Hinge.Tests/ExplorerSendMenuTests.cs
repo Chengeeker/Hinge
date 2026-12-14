@@ -1,0 +1,85 @@
+using Hinge.App;
+using Microsoft.Win32;
+
+namespace Hinge.Tests;
+
+public sealed class ExplorerSendMenuTests : IDisposable
+{
+    // Never register a real shell verb or touch the user's device snapshot.
+    private readonly string _path = @"Software\Hinge.Tests\" + Guid.NewGuid().ToString("N");
+    private const string Exe = @"C:\Program Files\Hinge\Hinge.exe";
+    private const string Shell = @"ExtendedSubCommandsKey\Shell";
+
+    [Fact]
+    public void UpgradesLeafToCascadeAndRepairsObsoleteCommands()
+    {
+        using var menu = Registry.CurrentUser.CreateSubKey(_path);
+        ExplorerSendDevice[] devices = [new("abc", "手机"), new("def", "平板（离线）")];
+        using (menu.CreateSubKey(Shell + @"\old\command")) { }
+        menu.SetValue(string.Empty, "old");
+        ExplorerSendMenu.WriteLegacyMenu(menu, Exe, devices);
+
+        Assert.Null(menu.GetValue(string.Empty));
+        Assert.Equal("Player", menu.GetValue("MultiSelectModel"));
+        Assert.Equal(RegistryValueKind.String, menu.GetValueKind("ExtendedSubCommandsKey"));
+        Assert.Equal(@"*\shell\HingeSend\ExtendedSubCommandsKey", menu.GetValue("ExtendedSubCommandsKey"));
+        Assert.True(ExplorerSendMenu.IsLegacyMenuRegistered(menu, Exe));
+        Assert.True(ExplorerSendMenu.HasCurrentCommands(menu, Exe, devices));
+        using var shell = menu.OpenSubKey(Shell);
+        Assert.NotNull(shell);
+        Assert.Equal(2, shell.SubKeyCount);
+        Assert.Null(shell.OpenSubKey("old"));
+        using var child = shell.OpenSubKey(shell.GetSubKeyNames().Single(key => key.StartsWith("device_1_")));
+        Assert.NotNull(child);
+        Assert.Equal("平板（离线）", child.GetValue("MUIVerb"));
+        using var command = child.OpenSubKey("command", writable: true);
+        Assert.NotNull(command);
+        var template = Assert.IsType<string>(command.GetValue(string.Empty));
+        Assert.EndsWith("\"%1\"", template);
+        Assert.DoesNotContain("%*", template);
+        const string path = @"C:\测试 文件\第一份 & 100%.zip";
+        Assert.True(ShellSendRequest.TryParse(template.Replace("%1", path), out var request));
+        Assert.NotNull(request);
+        Assert.Equal("def", request.DeviceId);
+        Assert.Equal(path, Assert.Single(request.FilePaths));
+
+        menu.DeleteValue("ExtendedSubCommandsKey");
+        command.SetValue(string.Empty, template.Replace("\"%1\"", "%*"));
+        Assert.False(ExplorerSendMenu.IsLegacyMenuRegistered(menu, Exe));
+        Assert.False(ExplorerSendMenu.HasCurrentCommands(menu, Exe, devices));
+        ExplorerSendMenu.WriteLegacyMenu(menu, Exe, devices);
+        Assert.True(ExplorerSendMenu.IsLegacyMenuRegistered(menu, Exe));
+        Assert.True(ExplorerSendMenu.HasCurrentCommands(menu, Exe, devices));
+    }
+
+    [Fact]
+    public void LastDeviceDisappearingLeavesOnlyAnOpenAppCommand()
+    {
+        using var menu = Registry.CurrentUser.CreateSubKey(_path);
+        ExplorerSendDevice[] devices = [new("abc", "手机")];
+        ExplorerSendMenu.WriteLegacyMenu(menu, Exe, devices);
+        ExplorerSendMenu.WriteLegacyMenu(menu, Exe, []);
+        using var shell = menu.OpenSubKey(Shell);
+        Assert.NotNull(shell);
+        Assert.Equal("connect", Assert.Single(shell.GetSubKeyNames()));
+        using (var connect = shell.OpenSubKey(@"connect\command"))
+            Assert.Equal($"\"{Exe}\"", connect?.GetValue(string.Empty));
+
+        ExplorerSendMenu.WriteLegacyMenu(menu, Exe, devices);
+        Assert.Null(shell.OpenSubKey("connect"));
+        Assert.True(ExplorerSendMenu.HasCurrentCommands(menu, Exe, devices));
+    }
+
+    [Fact]
+    public void NativeMultiSelectKeepsPathsAndRejectsMissingSelections()
+    {
+        const string prefix = "--silent --shell-send --device-id \"phone\"";
+        Assert.False(ShellSendRequest.TryParse(prefix, out _));
+        Assert.True(ShellSendRequest.TryParse(
+            prefix + " \"C:\\a b.zip\" \"C:\\二.txt\" \"C:\\A B.zip\"", out var request));
+        Assert.NotNull(request);
+        Assert.Equal(new[] { @"C:\a b.zip", @"C:\二.txt" }, request.FilePaths);
+    }
+
+    public void Dispose() => Registry.CurrentUser.DeleteSubKeyTree(_path, throwOnMissingSubKey: false);
+}

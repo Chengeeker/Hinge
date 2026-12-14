@@ -29,7 +29,8 @@ public partial class App : Application
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         var launchArguments = ResolveLaunchArguments(args.Arguments);
-        LogLifecycle(ShellSendRequest.IsMarked(launchArguments)
+        var isShellSend = ShellSendRequest.IsMarked(launchArguments);
+        LogLifecycle(isShellSend
             ? "launch-received mode=shell-send"
             : string.IsNullOrWhiteSpace(launchArguments) ||
               !launchArguments.Contains("--", StringComparison.Ordinal)
@@ -38,8 +39,15 @@ public partial class App : Application
         var instance = AppInstance.FindOrRegisterForKey("Hinge.Main");
         if (!instance.IsCurrent)
         {
+            var forwarded = false;
             try
             {
+                // Classic shell verbs start a process for each selected file.
+                // Redirected WinUI activations can lose the original command line.
+                forwarded = isShellSend && launchArguments != null &&
+                    await ShellSendPipeServer.TryForwardAsync(launchArguments);
+                if (forwarded) return;
+
                 var activationArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
                 if (activationArgs != null)
                 {
@@ -48,7 +56,9 @@ public partial class App : Application
             }
             finally
             {
-                LogLifecycle("secondary-instance-exit after activation redirect");
+                LogLifecycle(forwarded
+                    ? "secondary-instance-exit after shell pipe"
+                    : "secondary-instance-exit after activation redirect");
                 Environment.Exit(0);
             }
 

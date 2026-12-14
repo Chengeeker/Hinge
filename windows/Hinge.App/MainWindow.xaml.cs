@@ -9060,7 +9060,7 @@ public sealed partial class MainWindow : Window
             .ThenByDescending(device => device.PairedAt)
             .Select(device => device.DeviceId).FirstOrDefault();
         ExplorerSendMenu.Refresh(Environment.ProcessPath, PhoneDeviceTarget.ForSendMenu(GetPhoneTargets(), lastDeviceId)
-            .Select(device => new ExplorerSendDevice(device.DeviceId, device.DisplayName)));
+            .Select(device => new ExplorerSendDevice(device.DeviceId, device.DisplayName)), App.LogLifecycle);
     }
 
     private string? GetPreferredTrustedDeviceId()

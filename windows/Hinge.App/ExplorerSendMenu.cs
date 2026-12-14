@@ -167,6 +167,8 @@ internal static class ExplorerSendMenu
     private const string SnapshotDevicesKey = "Devices";
     private const string SnapshotFileName = "explorer-send.txt";
     private const string MenuKeyName = "HingeSend";
+    private const string CascadePath = @"*\shell\" + MenuKeyName + @"\ExtendedSubCommandsKey";
+    private const string ChildPath = @"ExtendedSubCommandsKey\Shell";
     private const string MenuTitle = "通过 Hinge 发送到";
     private static readonly object Sync = new();
     private static string? _lastSignature;
@@ -178,7 +180,10 @@ internal static class ExplorerSendMenu
         IntPtr item1,
         IntPtr item2);
 
-    public static void Refresh(string? executablePath, IEnumerable<ExplorerSendDevice> devices)
+    public static void Refresh(
+        string? executablePath,
+        IEnumerable<ExplorerSendDevice> devices,
+        Action<string> log)
     {
         var executable = NormalizeExecutablePath(executablePath);
         var deviceList = devices
@@ -192,21 +197,29 @@ internal static class ExplorerSendMenu
 
         lock (Sync)
         {
-            if (string.Equals(_lastSignature, signature, StringComparison.Ordinal) &&
-                IsLegacyMenuHealthy(executable, deviceList))
-            {
-                return;
-            }
-
             try
             {
+                bool shellWasRegistered;
+                using (var current = Registry.CurrentUser.OpenSubKey(ShellParentPath + "\\" + MenuKeyName))
+                {
+                    shellWasRegistered = executable == null
+                        ? current != null
+                        : IsLegacyMenuRegistered(current, executable);
+                    if (string.Equals(_lastSignature, signature, StringComparison.Ordinal) &&
+                        (executable == null
+                            ? current == null
+                            : shellWasRegistered && current != null && HasCurrentCommands(current, executable, deviceList)))
+                    {
+                        return;
+                    }
+                }
+
                 // The packaged shell extension reads the device snapshot when
                 // Explorer expands the submenu. Keep the broad association
                 // notification only for registering the menu root itself;
                 // changing connected devices must not invalidate Explorer's
                 // global file-association and desktop-icon caches.
-                var shellWasRegistered = IsLegacyMenuRegistered(executable);
-                WriteSnapshot(executable, deviceList);
+                WriteSnapshot(executable, deviceList, log);
                 using var parent = Registry.CurrentUser.CreateSubKey(ShellParentPath, writable: true);
                 if (parent == null) return;
 
@@ -224,58 +237,7 @@ internal static class ExplorerSendMenu
                 // the command disappears from the context menu.
                 using var menu = parent.CreateSubKey(MenuKeyName);
                 if (menu == null) return;
-                // Leave the default value unset. This is the documented
-                // ExtendedSubCommandsKey shape; writing an empty REG_SZ here
-                // can make Explorer treat the parent as a normal verb and
-                // fall back to the selected file's default association.
-                menu.DeleteValue(string.Empty, throwOnMissingValue: false);
-                menu.SetValue("MUIVerb", MenuTitle, RegistryValueKind.String);
-                menu.SetValue("Icon", $"{executable},0", RegistryValueKind.String);
-
-                // ExtendedSubCommandsKey is the registry-supported cascading
-                // menu shape for unpackaged desktop applications. Keeping the
-                // device entries under HKCU avoids elevation and machine-wide
-                // registry changes. Keep this compatibility entry even when
-                // the sparse package is registered: Explorer caches packaged
-                // COM extensions per shell process, and an install/update can
-                // leave the current Explorer process unable to see the
-                // first-layer command until it is restarted. Removing this
-                // fallback based only on a registry flag would make both menu
-                // locations disappear during that window.
-                //
-                // ExtendedSubCommandsKey is a subkey, not a REG_SZ value. The
-                // child Shell/command keys belong below that subkey. Putting
-                // them directly under the menu key makes Explorer treat the
-                // parent as a normal file verb; invoking it then falls through
-                // to the selected file association instead of sending it.
-                using var extended = menu.CreateSubKey("ExtendedSubCommandsKey");
-                using var shell = extended?.CreateSubKey("Shell");
-                if (shell == null) return;
-
-                var existingChildNames = shell.GetSubKeyNames();
-                var currentChildNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var (device, index) in deviceList.Select((device, index) => (device, index)))
-                {
-                    var keyName = $"device_{index}_{ShortHash(device.DeviceId)}";
-                    currentChildNames.Add(keyName);
-                    using var child = shell.CreateSubKey(keyName);
-                    if (child == null) continue;
-
-                    child.SetValue("MUIVerb", DisplayName(device, deviceList), RegistryValueKind.String);
-                    child.SetValue("Icon", $"{executable},0", RegistryValueKind.String);
-                    child.SetValue("MultiSelectModel", "Player", RegistryValueKind.String);
-                    using var command = child.CreateSubKey("command");
-                    command?.SetValue(
-                        string.Empty,
-                        $"{Quote(executable)} --silent --shell-send --device-id {Quote(device.DeviceId)} %*",
-                        RegistryValueKind.String);
-                }
-
-                foreach (var staleName in existingChildNames.Where(name => !currentChildNames.Contains(name)))
-                {
-                    shell.DeleteSubKeyTree(staleName, throwOnMissingSubKey: false);
-                }
-
+                WriteLegacyMenu(menu, executable, deviceList);
                 _lastSignature = signature;
                 if (!shellWasRegistered)
                 {
@@ -287,74 +249,87 @@ internal static class ExplorerSendMenu
                 // The context menu is an optional integration. A locked-down
                 // profile or a registry policy must not affect connectivity or
                 // the main Hinge process.
-                App.LogLifecycle(
-                    $"explorer-menu-refresh-failed error={exception.GetType().Name}");
+                log($"explorer-menu-refresh-failed error={exception.GetType().Name}");
             }
         }
     }
 
-    private static bool IsLegacyMenuHealthy(
-        string? executablePath,
-        IReadOnlyList<ExplorerSendDevice> devices)
+    internal static void WriteLegacyMenu(
+        RegistryKey menu, string executable, IReadOnlyList<ExplorerSendDevice> devices)
     {
-        try
+        // Build the children before publishing the pointer. A subkey alone is
+        // returned as a leaf by IContextMenu, even when the packaged Windows
+        // 11 command can enumerate the same devices. Arke also resolves this
+        // HKCR-relative string directly when loading a pinned command.
+        using var shell = menu.CreateSubKey(ChildPath);
+        var stale = shell.GetSubKeyNames().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, title, commandLine) in Commands(executable, devices))
         {
-            using var parent = Registry.CurrentUser.OpenSubKey(ShellParentPath, writable: false);
-            using var menu = parent?.OpenSubKey(MenuKeyName, writable: false);
-            if (executablePath == null)
-            {
-                return menu == null;
-            }
-
-            if (menu == null ||
-                !string.Equals(menu.GetValue("MUIVerb") as string, MenuTitle, StringComparison.Ordinal) ||
-                !string.Equals(
-                    menu.GetValue("Icon") as string,
-                    $"{executablePath},0",
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            using var shell = menu.OpenSubKey("ExtendedSubCommandsKey\\Shell", writable: false);
-            if (shell == null) return false;
-
-            var expected = devices
-                .Select((device, index) => $"device_{index}_{ShortHash(device.DeviceId)}")
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return expected.SetEquals(shell.GetSubKeyNames());
+            stale.Remove(key);
+            using var child = shell.CreateSubKey(key);
+            child.SetValue("MUIVerb", title);
+            child.SetValue("Icon", $"{executable},0");
+            child.SetValue("MultiSelectModel", "Player");
+            using var command = child.CreateSubKey("command");
+            command.SetValue(string.Empty, commandLine);
         }
-        catch
+
+        foreach (var name in stale)
+            shell.DeleteSubKeyTree(name, throwOnMissingSubKey: false);
+
+        menu.DeleteValue(string.Empty, throwOnMissingValue: false);
+        menu.SetValue("MUIVerb", MenuTitle);
+        menu.SetValue("Icon", $"{executable},0");
+        menu.SetValue("MultiSelectModel", "Player");
+        menu.SetValue("ExtendedSubCommandsKey", CascadePath);
+    }
+
+    private static IEnumerable<(string Key, string Title, string Command)> Commands(
+        string executable, IReadOnlyList<ExplorerSendDevice> devices)
+    {
+        if (devices.Count == 0)
         {
-            return false;
+            // Keep the cascade usable without forwarding a file to an unknown target.
+            yield return ("connect", "请先连接设备", Quote(executable));
+            yield break;
+        }
+
+        for (var index = 0; index < devices.Count; index++)
+        {
+            var device = devices[index];
+            // Classic Shell invokes the verb per file. %* is the extra
+            // parameter list and can be empty even for a nonempty selection.
+            yield return ($"device_{index}_{ShortHash(device.DeviceId)}",
+                DisplayName(device, devices),
+                $"{Quote(executable)} --silent --shell-send --device-id {Quote(device.DeviceId)} \"%1\"");
         }
     }
 
-    private static bool IsLegacyMenuRegistered(string? executablePath)
-    {
-        if (executablePath == null) return false;
+    internal static bool IsLegacyMenuRegistered(RegistryKey? menu, string executable) =>
+        menu != null &&
+        menu.GetValue(string.Empty) == null &&
+        menu.GetValue("MUIVerb") as string == MenuTitle &&
+        menu.GetValue("MultiSelectModel") as string == "Player" &&
+        string.Equals(menu.GetValue("Icon") as string, $"{executable},0", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(menu.GetValue("ExtendedSubCommandsKey") as string, CascadePath, StringComparison.OrdinalIgnoreCase);
 
-        try
+    internal static bool HasCurrentCommands(
+        RegistryKey menu, string executable, IReadOnlyList<ExplorerSendDevice> devices)
+    {
+        using var shell = menu.OpenSubKey(ChildPath);
+        if (shell == null || shell.SubKeyCount != Math.Max(1, devices.Count)) return false;
+        foreach (var (key, title, commandLine) in Commands(executable, devices))
         {
-            using var parent = Registry.CurrentUser.OpenSubKey(ShellParentPath, writable: false);
-            using var menu = parent?.OpenSubKey(MenuKeyName, writable: false);
-            if (menu == null ||
-                !string.Equals(menu.GetValue("MUIVerb") as string, MenuTitle, StringComparison.Ordinal) ||
-                !string.Equals(
-                    menu.GetValue("Icon") as string,
-                    $"{executablePath},0",
-                    StringComparison.OrdinalIgnoreCase))
+            using var child = shell.OpenSubKey(key);
+            using var command = child?.OpenSubKey("command");
+            if (child == null || child.GetValue("MUIVerb") as string != title ||
+                child.GetValue("MultiSelectModel") as string != "Player" ||
+                command?.GetValue(string.Empty) as string != commandLine)
             {
                 return false;
             }
-
-            using var shell = menu.OpenSubKey("ExtendedSubCommandsKey\\Shell", writable: false);
-            return shell != null;
         }
-        catch
-        {
-            return false;
-        }
+        return true;
     }
 
     public static void Clear()
@@ -384,7 +359,8 @@ internal static class ExplorerSendMenu
 
     private static void WriteSnapshot(
         string? executablePath,
-        IReadOnlyList<ExplorerSendDevice> devices)
+        IReadOnlyList<ExplorerSendDevice> devices,
+        Action<string> log)
     {
         // The text snapshot is a compatibility/debugging aid. It must not
         // prevent the registry-backed shell menu from being refreshed when
@@ -395,8 +371,7 @@ internal static class ExplorerSendMenu
         }
         catch (Exception exception)
         {
-            App.LogLifecycle(
-                $"explorer-menu-file-snapshot-failed error={exception.GetType().Name}");
+            log($"explorer-menu-file-snapshot-failed error={exception.GetType().Name}");
         }
 
         using var snapshot = Registry.CurrentUser.CreateSubKey(SnapshotPath, writable: true);

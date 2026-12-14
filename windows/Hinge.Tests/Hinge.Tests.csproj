@@ -18,6 +18,8 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="..\Hinge.App\ExplorerSendMenu.cs" Link="ExplorerSendMenu.cs" />
+    <Compile Include="..\Hinge.App\ShellSendPipeServer.cs" Link="ShellSendPipeServer.cs" />
     <Compile Include="..\Hinge.App\WebDavSettingsStore.cs" Link="WebDavSettingsStore.cs" />
     <Compile Include="..\Hinge.App\RecentFileFilterRules.cs" Link="RecentFileFilterRules.cs" />
     <Compile Include="..\Hinge.App\WinUiPopupCursor.cs" Link="WinUiPopupCursor.cs" />

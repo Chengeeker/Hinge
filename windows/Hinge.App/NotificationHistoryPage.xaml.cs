@@ -24,17 +24,22 @@ public sealed partial class NotificationHistoryPage : Page
     private readonly HashSet<string> _itemIds = new(StringComparer.Ordinal);
     private ScrollViewer? _historyScroll;
     private int _nextOffset;
-    private bool _pendingReset;
+    private readonly NotificationHistoryRefresh _refresh;
     private int _total;
-    private int _loadVersion;
-    private bool _loading;
     private bool _ascending;
     private bool _suppressFilterEvents;
     private string? _packageName;
 
     public NotificationHistoryPage()
     {
+        _refresh = new NotificationHistoryRefresh(
+            () => DeviceFilter.IsDropDownOpen || ApplicationFilter.IsDropDownOpen || SortOptions.IsDropDownOpen,
+            callback => DispatcherQueue.TryEnqueue(() => callback()),
+            LoadPageCoreAsync);
         InitializeComponent();
+        DeviceFilter.DropDownClosed += Filter_DropDownClosed;
+        ApplicationFilter.DropDownClosed += Filter_DropDownClosed;
+        SortOptions.DropDownClosed += Filter_DropDownClosed;
         NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
         HistoryList.ItemsSource = _items;
     }
@@ -71,26 +76,20 @@ public sealed partial class NotificationHistoryPage : Page
         return LoadPageAsync(reset: true);
     }
 
-    private async Task LoadPageAsync(bool reset)
+    private void Filter_DropDownClosed(object? sender, object args) => _refresh.Schedule();
+
+    private Task LoadPageAsync(bool reset) => _refresh.LoadAsync(reset);
+
+    private async Task LoadPageCoreAsync(bool reset)
     {
         if (_allSessionsProvider != null)
         {
             await LoadMultiDevicePageAsync(reset);
             return;
         }
-        if (_loading)
-        {
-            if (reset)
-            {
-                ++_loadVersion;
-                _pendingReset = true;
-            }
-            return;
-        }
         if (!reset && _nextOffset >= _total) return;
         var connection = (_connectionProvider is null ? _connection : _connectionProvider());
         _connection = connection;
-        var version = reset ? ++_loadVersion : _loadVersion;
         if (_client == null || connection?.IsSessionReady != true)
         {
             if (reset)
@@ -107,7 +106,6 @@ public sealed partial class NotificationHistoryPage : Page
             return;
         }
 
-        _loading = true;
         LoadingIndicator.IsActive = true;
         LoadingIndicator.Visibility = Visibility.Visible;
         ClearButton.IsEnabled = false;
@@ -131,7 +129,7 @@ public sealed partial class NotificationHistoryPage : Page
                 PageSize,
                 _ascending,
                 _packageName);
-            if (version != _loadVersion) return;
+            if (!await _refresh.CanApplyResponseAsync()) return;
 
             _total = page.Total;
             _nextOffset = page.Items.Count == 0 ? _total : _nextOffset + page.Items.Count;
@@ -155,49 +153,54 @@ public sealed partial class NotificationHistoryPage : Page
         }
         catch (Exception exception)
         {
-            if (version == _loadVersion) SetStatus("读取通知历史失败", exception.Message, InfoBarSeverity.Error);
+            if (!_refresh.ResetPending) SetStatus("读取通知历史失败", exception.Message, InfoBarSeverity.Error);
         }
         finally
         {
-            _loading = false;
             LoadingIndicator.IsActive = false;
             LoadingIndicator.Visibility = Visibility.Collapsed;
-            ClearButton.IsEnabled = _total > 0 && _clearItems != null;
+            ClearButton.IsEnabled = !_refresh.ResetPending && _total > 0 && _clearItems != null;
             LoadMoreButton.IsEnabled = true;
-            if (_pendingReset)
-            {
-                _pendingReset = false;
-                await LoadPageAsync(reset: true);
-            }
         }
     }
 
     private void RenderApplicationFilter(IReadOnlyList<RemoteNotificationHistoryApplication> applications)
     {
-        var selected = _packageName;
+        var options = new List<(string Id, string Label)> { (string.Empty, "全部应用") };
+        foreach (var app in applications)
+        {
+            var name = string.IsNullOrWhiteSpace(app.AppName) ? app.PackageName : app.AppName;
+            options.Add((app.PackageName, $"{name}（{app.Count}）"));
+        }
+        UpdateFilter(ApplicationFilter, options, _packageName, StringComparison.Ordinal);
+    }
+
+    private void UpdateFilter(ComboBox filter, IReadOnlyList<(string Id, string Label)> options,
+        string? selected, StringComparison comparison)
+    {
         _suppressFilterEvents = true;
         try
         {
-            ApplicationFilter.Items.Clear();
-            ApplicationFilter.Items.Add(new ComboBoxItem { Content = "全部应用", Tag = string.Empty });
-            foreach (var app in applications)
+            // Keep the actual ComboBoxItems across refreshes, including the
+            // selected one. Connection changes may only change a label.
+            var selectedIndex = 0;
+            for (var i = 0; i < options.Count; i++)
             {
-                ApplicationFilter.Items.Add(new ComboBoxItem
+                var (id, label) = options[i];
+                if (string.Equals(id, selected, comparison)) selectedIndex = i;
+                if (i == filter.Items.Count)
                 {
-                    Content = $"{(string.IsNullOrWhiteSpace(app.AppName) ? app.PackageName : app.AppName)}（{app.Count}）",
-                    Tag = app.PackageName,
-                });
+                    filter.Items.Add(new ComboBoxItem { Tag = id, Content = label });
+                    continue;
+                }
+                var item = (ComboBoxItem)filter.Items[i];
+                if (item.Tag as string != id) item.Tag = id;
+                if (item.Content as string != label) item.Content = label;
             }
-
-            var selectedItem = ApplicationFilter.Items
-                .OfType<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), selected ?? string.Empty, StringComparison.Ordinal));
-            ApplicationFilter.SelectedItem = selectedItem ?? ApplicationFilter.Items.FirstOrDefault();
+            if (filter.SelectedIndex != selectedIndex) filter.SelectedIndex = selectedIndex;
+            while (filter.Items.Count > options.Count) filter.Items.RemoveAt(filter.Items.Count - 1);
         }
-        finally
-        {
-            _suppressFilterEvents = false;
-        }
+        finally { _suppressFilterEvents = false; }
     }
 
     private void RenderItems()
@@ -409,7 +412,7 @@ public sealed partial class NotificationHistoryPage : Page
 
     private async void ClearButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_clearItems == null || _total == 0 || XamlRoot == null) return;
+        if (_refresh.ResetPending || _clearItems == null || _total == 0 || XamlRoot == null) return;
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -459,7 +462,7 @@ public sealed partial class NotificationHistoryPage : Page
 
     private void HistoryScroll_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
-        if (_loading || _nextOffset >= _total) return;
+        if (_nextOffset >= _total) return;
         if (sender is not ScrollViewer scroll || scroll.ScrollableHeight <= 0) return;
         var threshold = Math.Max(480, scroll.ViewportHeight * 1.5);
         if (scroll.VerticalOffset >= scroll.ScrollableHeight - threshold)
@@ -471,10 +474,11 @@ public sealed partial class NotificationHistoryPage : Page
     private void ApplicationFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressFilterEvents || ApplicationFilter.SelectedItem is not ComboBoxItem item) return;
-        var next = item.Tag?.ToString();
+        if (item.Tag is not string tag) return;
+        var next = string.IsNullOrWhiteSpace(tag) ? null : tag;
         if (string.Equals(next, _packageName, StringComparison.Ordinal)) return;
-        _packageName = string.IsNullOrWhiteSpace(next) ? null : next;
-        _ = LoadPageAsync(reset: true);
+        _packageName = next;
+        _refresh.RequestReset();
     }
 
     private void SortOptions_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -483,7 +487,7 @@ public sealed partial class NotificationHistoryPage : Page
         var next = string.Equals(item.Tag?.ToString(), "asc", StringComparison.Ordinal);
         if (next == _ascending) return;
         _ascending = next;
-        _ = LoadPageAsync(reset: true);
+        _refresh.RequestReset();
     }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)

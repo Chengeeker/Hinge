@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="..\Hinge.App\NotificationHistoryRefresh.cs" Link="NotificationHistoryRefresh.cs" />
     <Compile Include="..\Hinge.App\ExplorerSendMenu.cs" Link="ExplorerSendMenu.cs" />
     <Compile Include="..\Hinge.App\ShellSendPipeServer.cs" Link="ShellSendPipeServer.cs" />
     <Compile Include="..\Hinge.App\WebDavSettingsStore.cs" Link="WebDavSettingsStore.cs" />

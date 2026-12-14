@@ -10,7 +10,6 @@ public sealed partial class NotificationHistoryPage
     private Func<string, string>? _deviceNameProvider;
     private readonly Dictionary<string, int> _multiOffsets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _multiTotals = new(StringComparer.OrdinalIgnoreCase);
-    private bool _updatingDeviceFilter;
     private string? _notificationDeviceFilterId;
 
     /// <summary>Null means every connected phone; never an implicit fallback.</summary>
@@ -18,71 +17,33 @@ public sealed partial class NotificationHistoryPage
 
     private void DeviceFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_updatingDeviceFilter || _allSessionsProvider == null) return;
-        var id = (DeviceFilter.SelectedItem as ComboBoxItem)?.Tag as string;
-        if (string.Equals(id, _notificationDeviceFilterId, StringComparison.OrdinalIgnoreCase))
-            return;
-        _notificationDeviceFilterId = string.IsNullOrWhiteSpace(id) ? null : id;
-        _ = LoadPageAsync(reset: true);
+        // A transient removal is not an explicit selection of all phones.
+        if (_suppressFilterEvents || _allSessionsProvider == null ||
+            DeviceFilter.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        var next = string.IsNullOrWhiteSpace(tag) ? null : tag;
+        if (string.Equals(next, _notificationDeviceFilterId, StringComparison.OrdinalIgnoreCase)) return;
+        _notificationDeviceFilterId = next;
+        _refresh.RequestReset();
     }
 
     private void UpdateDeviceFilter(IReadOnlyList<SessionConnection> sessions)
     {
-        var phones = sessions
+        var options = new List<(string Id, string Label)> { (string.Empty, "全部已连接手机") };
+        options.AddRange(sessions
             .Where(c => c.IsSessionReady && !string.IsNullOrWhiteSpace(c.RemoteDeviceId))
-            .GroupBy(c => c.RemoteDeviceId!, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.First())
-            .OrderBy(c => _deviceNameProvider?.Invoke(c.RemoteDeviceId!) ??
-                c.PeerInfo?.Name ?? c.RemoteDeviceId!, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        _updatingDeviceFilter = true;
-        try
-        {
-            DeviceFilter.Items.Clear();
-            var all = new ComboBoxItem { Tag = string.Empty, Content = "全部已连接手机" };
-            DeviceFilter.Items.Add(all);
-            ComboBoxItem? chosen = null;
-            foreach (var phone in phones)
-            {
-                var deviceId = phone.RemoteDeviceId!;
-                var option = new ComboBoxItem
-                {
-                    Tag = deviceId,
-                    Content = _deviceNameProvider?.Invoke(deviceId) ??
-                        phone.PeerInfo?.Name ?? "Android 手机"
-                };
-                DeviceFilter.Items.Add(option);
-                if (string.Equals(deviceId, _notificationDeviceFilterId,
-                    StringComparison.OrdinalIgnoreCase))
-                    chosen = option;
-            }
-            if (_notificationDeviceFilterId != null && chosen == null)
-            {
-                chosen = new ComboBoxItem
-                {
-                    Tag = _notificationDeviceFilterId,
-                    Content = "当前筛选的手机（离线）"
-                };
-                DeviceFilter.Items.Add(chosen);
-            }
-            DeviceFilter.SelectedItem = chosen ?? all;
-        }
-        finally { _updatingDeviceFilter = false; }
+            .DistinctBy(c => c.RemoteDeviceId, StringComparer.OrdinalIgnoreCase)
+            .Select(c => (Id: c.RemoteDeviceId!, Label: _deviceNameProvider?.Invoke(c.RemoteDeviceId!) ??
+                c.PeerInfo?.Name ?? "Android 手机"))
+            .OrderBy(option => option.Label, StringComparer.OrdinalIgnoreCase));
+        if (_notificationDeviceFilterId != null && !options.Any(option =>
+                string.Equals(option.Id, _notificationDeviceFilterId, StringComparison.OrdinalIgnoreCase)))
+            options.Add((_notificationDeviceFilterId, "当前筛选的手机（离线）"));
+
+        UpdateFilter(DeviceFilter, options, _notificationDeviceFilterId, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task LoadMultiDevicePageAsync(bool reset)
     {
-        if (_loading)
-        {
-            if (reset)
-            {
-                ++_loadVersion;
-                _pendingReset = true;
-            }
-            return;
-        }
-
-        var version = reset ? ++_loadVersion : _loadVersion;
         var all = _allSessionsProvider?.Invoke() ?? Array.Empty<SessionConnection>();
         UpdateDeviceFilter(all);
         var sessions = all
@@ -125,7 +86,6 @@ public sealed partial class NotificationHistoryPage
             .ToArray();
         if (pending.Length == 0) return;
 
-        _loading = true;
         LoadingIndicator.IsActive = true;
         LoadingIndicator.Visibility = Visibility.Visible;
         ClearButton.IsEnabled = false;
@@ -151,7 +111,7 @@ public sealed partial class NotificationHistoryPage
                 }
             }));
 
-            if (version != _loadVersion) return;
+            if (!await _refresh.CanApplyResponseAsync()) return;
             var apps = new Dictionary<string, RemoteNotificationHistoryApplication>(
                 StringComparer.OrdinalIgnoreCase);
             var errors = 0;
@@ -212,22 +172,16 @@ public sealed partial class NotificationHistoryPage
         }
         catch (Exception exception)
         {
-            if (version == _loadVersion)
+            if (!_refresh.ResetPending)
                 SetStatus("通知历史获取失败", exception.Message,
                     Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
         }
         finally
         {
-            _loading = false;
             LoadingIndicator.IsActive = false;
             LoadingIndicator.Visibility = Visibility.Collapsed;
-            ClearButton.IsEnabled = _total > 0 && _clearItems != null;
+            ClearButton.IsEnabled = !_refresh.ResetPending && _total > 0 && _clearItems != null;
             LoadMoreButton.IsEnabled = true;
-            if (_pendingReset)
-            {
-                _pendingReset = false;
-                await LoadMultiDevicePageAsync(reset: true);
-            }
         }
     }
 }

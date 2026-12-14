@@ -235,6 +235,25 @@ class HingeForegroundService : Service() {
         standbyHandler.post { updateKeepAliveOverlay() }
     }
 
+    /** Refresh the existing service without a new start command, wake lock or reconnect. */
+    internal fun standbyPolicyChanged() {
+        if (current !== this || !::nativeConnectionBroker.isInitialized) return
+        if (!HingeStandby.armed) nativeConnectionBroker.restoreNormalRetries()
+        if (!lowPowerStandby) {
+            activeWindowUntilElapsed = SystemClock.elapsedRealtime() + HingeStandby.windowMs
+        }
+        // Assisted idle stops the periodic monitor. Restore it without waking the phone.
+        if (lowPowerStandby && HingeStandby.active) {
+            standbyCheckRunnable?.let(standbyHandler::removeCallbacks)
+            standbyCheckRunnable = null
+        } else startStandbyMonitor()
+        updateKeepAliveOverlay()
+        runCatching { publishForegroundNotification() }.onFailure {
+            HingeDiagnostics.from(this).log("standby_notification_refresh_failed",
+                mapOf("reason" to it.javaClass.simpleName))
+        }
+    }
+
     private fun publishForegroundNotification() {
         val notificationBuilder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -326,8 +345,7 @@ class HingeForegroundService : Service() {
     }
 
     private fun updateKeepAliveOverlay() {
-        val enabled = getSharedPreferences("app_settings", MODE_PRIVATE)
-            .getBoolean("overlay_keep_alive_enabled", false)
+        val enabled = HingeStandby.overlayKeepAliveEnabled(this)
         if (!shouldShowKeepAliveOverlay(
                 enabled = enabled,
                 permissionGranted = Settings.canDrawOverlays(this),
@@ -977,9 +995,7 @@ class HingeForegroundService : Service() {
         return endpoints.distinctBy { "${it.first.hostAddress}/${it.second?.hostAddress}" }
     }
 
-    private fun persistentNotificationEnabled(): Boolean =
-        getSharedPreferences("app_settings", MODE_PRIVATE)
-            .getBoolean("persistent_notification_enabled", !HingeStandby.active)
+    private fun persistentNotificationEnabled(): Boolean = HingeStandby.persistentNotificationEnabled(this)
 
     private fun refreshSmsContentObserver() {
         val observer = smsContentObserver ?: return

@@ -25,10 +25,10 @@ internal val appearanceSeeds = listOf(0xFFFA2F3A, 0xFFFF8200, 0xFF1976D2, 0xFF2E
 internal val appearanceNames = listOf("经典红", "活力橙", "极光蓝", "翡翠绿", "优雅紫", "樱花粉", "青碧色", "经典黑灰")
 
 @Composable
-private fun appearanceAction(action: () -> Unit): () -> Unit = LocalView.current.let { view -> LocalHingeSettingsClickFeedback.current.let { pulse -> { pulse(view); action() } } }
+internal fun appearanceAction(action: () -> Unit): () -> Unit = LocalView.current.let { view -> LocalHingeSettingsClickFeedback.current.let { pulse -> { pulse(view); action() } } }
 
 @Composable
-private fun AppearanceGlyph(name: String, color: Color, size: Int = 24) { HIcon("Symbols." + name + "_rounded", size = size.dp, color = color) }
+internal fun AppearanceGlyph(name: String, color: Color, size: Int = 24) { HIcon("Symbols." + name + "_rounded", size = size.dp, color = color) }
 
 @Composable
 internal fun AppearanceTitle(title: String) {
@@ -54,7 +54,7 @@ internal fun AppearanceSection(title: String, content: @Composable ColumnScope.(
 }
 
 @Composable
-private fun AppearanceRow(title: String, modifier: Modifier, summary: String = "",
+internal fun AppearanceRow(title: String, modifier: Modifier, summary: String = "",
     leading: @Composable () -> Unit, trailing: (@Composable () -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     Row(modifier.fillMaxWidth().padding(horizontal = 16.dp)

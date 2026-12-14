@@ -546,6 +546,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
             "setHapticFeedbackEnabled" -> setHapticFeedbackEnabled(call, result)
             "hasNotificationPermission" -> result.success(hasNotificationPermission())
             "requestNotificationPermission" -> requestNotificationPermission(result)
+            "setStandbyModuleEnabled" -> {
+                val enabled = call.argument<Boolean>("enabled")
+                result.success(enabled != null && HingeStandby.setEnabled(this, enabled))
+            }
             "persistentNotificationEnabled" -> result.success(persistentNotificationEnabled())
             "setPersistentNotificationEnabled" -> setPersistentNotificationEnabled(call, result)
             "companionStatus" -> result.success(HingeCompanionManager.status(this))
@@ -822,12 +826,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
         return mapOf(
             "notificationPermission" to hasNotificationPermission(),
             "persistentNotification" to persistentNotificationEnabled(),
+            "standbyLoaded" to HingeStandby.loaded,
             "standbyModule" to HingeStandby.active,
             "standbyArmed" to HingeStandby.armed,
             "batteryOptimizationIgnored" to batteryOptimizationIgnored,
             "overlayPermission" to Settings.canDrawOverlays(this),
-            "overlayKeepAliveEnabled" to getSharedPreferences("app_settings", MODE_PRIVATE)
-                .getBoolean("overlay_keep_alive_enabled", false),
+            "overlayKeepAliveEnabled" to HingeStandby.overlayKeepAliveEnabled(this),
             "manufacturer" to Build.MANUFACTURER,
             "model" to Build.MODEL,
             "apiLevel" to Build.VERSION.SDK_INT,
@@ -1663,7 +1667,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
             .putBoolean("floating_capsule_navigation", values["floatingCapsuleNavigation"] as? Boolean ?: false)
             .putBoolean("use_liquid_glass", values["useLiquidGlass"] as? Boolean ?: false)
             .putBoolean("translucent_navigation_glass", values["translucentNavigationGlass"] as? Boolean ?: false)
-            .putBoolean("overlay_keep_alive_enabled", values["overlayKeepAliveEnabled"] as? Boolean ?: false)
+            .apply {
+                // Other settings save the whole map. A suspended preference must survive those writes.
+                if (!HingeStandby.active) (values["overlayKeepAliveEnabled"] as? Boolean)?.let {
+                    putBoolean("overlay_keep_alive_enabled", it)
+                }
+            }
             .putBoolean("phone_remote_control_enabled", values["phoneRemoteControlEnabled"] as? Boolean ?: false)
             .putBoolean(ClipboardSyncSettings.KEY, values["clipboardSyncEnabled"] as? Boolean ?: ClipboardSyncSettings.enabled(this))
             .putString("image_storage_path", values["imageStoragePath"]?.toString() ?: "")
@@ -1714,12 +1723,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
         )
     }
 
-    private fun persistentNotificationEnabled(): Boolean {
-        return getSharedPreferences("app_settings", MODE_PRIVATE)
-            .getBoolean("persistent_notification_enabled", !HingeStandby.active)
-    }
+    private fun persistentNotificationEnabled() = HingeStandby.persistentNotificationEnabled(this)
 
     private fun setPersistentNotificationEnabled(call: NativeCall, result: NativeResult) {
+        if (HingeStandby.active) {
+            result.success(false)
+            return
+        }
         val enabled = call.argument<Boolean>("enabled") ?: true
         getSharedPreferences("app_settings", MODE_PRIVATE)
             .edit()

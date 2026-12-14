@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
@@ -66,16 +67,42 @@ internal fun standbyDelay(normal: Long, attempt: Int, standby: Boolean, active: 
     return if (attempt < 8) 90_000L else 120_000L
 }
 
-/** No activation preference or IPC command. Only the verified module calls activate in this process. */
+/** Only the verified module can report loading. The host switch can opt out of that live session. */
 object HingeStandby {
     private const val ASSISTANT = "com.hinge.standby"
     private const val STATUS = "com.hinge.office.STANDBY_STATUS_V2"
     private const val HISTORY = "standby_timestamps"
+    private const val PREFERENCES = "standby_module"
     private val evidence = WakeEvidence()
-    @Volatile var active = false
+    @Volatile var loaded = false
         private set
+    @Volatile private var enabledByUser = false
+    val active get() = loaded && enabledByUser
     val armed get() = active && evidence.armed()
     val windowMs get() = if (armed) 30_000L else 90_000L
+
+    // Only the effective values change. Never overwrite the user's ordinary keep-alive settings.
+    fun persistentNotificationEnabled(context: Context) = !active &&
+        context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+            .getBoolean("persistent_notification_enabled", true)
+
+    fun overlayKeepAliveEnabled(context: Context) = !active &&
+        context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+            .getBoolean("overlay_keep_alive_enabled", false)
+
+    fun setEnabled(context: Context, enabled: Boolean): Boolean {
+        if (!loaded || Looper.myLooper() != Looper.getMainLooper()) return false
+        if (enabledByUser == enabled) return true
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit().putBoolean("enabled", enabled).apply()
+        enabledByUser = enabled
+        // Registration belongs to Hinge even when the module is disabled. Drop only the
+        // module's evidence and require a fresh registration before easing retries again.
+        evidence.registered(null)
+        if (enabled) HingeBleWakeReceiver.start(context.applicationContext)
+        HingeForegroundService.current?.standbyPolicyChanged()
+        return true
+    }
 
     @RequiresApi(34)
     internal fun listen(app: Application) {
@@ -97,31 +124,35 @@ object HingeStandby {
 
     @RequiresApi(34)
     @JvmStatic fun activate(app: Application) {
-        if (active || app.packageName != "com.hinge.office" ||
+        if (loaded || app.packageName != "com.hinge.office" ||
             Application.getProcessName() != app.packageName) return
+        // Existing injected installations had no switch. Preserve their behavior until opted out.
+        val enabled = app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getBoolean("enabled", true)
         app.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+                if (!active || intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
                 when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
                     BluetoothAdapter.STATE_OFF -> registered(null)
                     BluetoothAdapter.STATE_ON -> HingeBleWakeReceiver.start(app)
                 }
             }
         }, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), Context.RECEIVER_EXPORTED)
-        active = true
+        enabledByUser = enabled
+        loaded = true
     }
 
     private fun snapshot(context: Context): Bundle {
-        val prefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
         val history = context.getSharedPreferences(HISTORY, Context.MODE_PRIVATE)
         val bound = HingeCompanionManager.associationAddress(context) != null
         val scanning = bound && scanReady(context)
         return Bundle().apply {
+            putBoolean("loaded", loaded)
             putBoolean("active", active)
             putBoolean("bound", bound)
             putBoolean("scan", scanning)
-            putBoolean("persistent", prefs.getBoolean("persistent_notification_enabled", !active))
-            putBoolean("overlay", prefs.getBoolean("overlay_keep_alive_enabled", false))
+            putBoolean("persistent", persistentNotificationEnabled(context))
+            putBoolean("overlay", overlayKeepAliveEnabled(context))
             putBoolean("idle", HingeForegroundService.current?.inStandby() == true)
             for (key in listOf("lastWake", "lastReady", "lastFile")) putLong(key, history.getLong(key, 0))
         }

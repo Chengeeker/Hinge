@@ -171,6 +171,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         }
     }
     suspend fun saveSetting(key: String, value: Any?) = settingsWrite.withLock {
+        if (key == "overlayKeepAliveEnabled" && HingeStandby.active) return@withLock
         if (key == "hapticFeedbackEnabled") api.call("setHapticFeedbackEnabled", mapOf("enabled" to value))
         val pairingChanged = key == "localPairingCode" && settings[key] != value
         val next = settings + (key to value)

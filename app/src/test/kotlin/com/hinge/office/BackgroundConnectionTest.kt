@@ -17,7 +17,10 @@ import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -85,8 +88,9 @@ class BackgroundConnectionTest {
         settings.edit().putBoolean("persistent_notification_enabled", false)
             .putBoolean("overlay_keep_alive_enabled", false).commit()
         val before = settings.all.toMap()
-        ReflectionHelpers.setStaticField(HingeStandby::class.java, "active", true)
+        ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", true)
         try {
+            assertTrue(HingeStandby.setEnabled(service, true))
             HingeStandby.registered(HingeWakeProtocol.FILTER_DATA + byteArrayOf(1,1,2,3,4,5,6,7,8))
             assertEquals(30_000L, HingeStandby.windowMs)
             shadowOf(power).setIsInteractive(false)
@@ -105,8 +109,88 @@ class BackgroundConnectionTest {
             assertFalse(service.inStandby())
             assertEquals(before, settings.all)
         } finally {
-            HingeStandby.registered(null)
-            ReflectionHelpers.setStaticField(HingeStandby::class.java, "active", false)
+            HingeStandby.setEnabled(service, false)
+            ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", false)
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun standbyWithBothSwitchesOffRequiresLiveLoadAndRestoresOriginalPreferences() {
+        val raw = service.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+        raw.edit().putBoolean("persistent_notification_enabled", true)
+            .putBoolean("overlay_keep_alive_enabled", true).commit()
+        val before = raw.all.toMap()
+        val policy = service.getSharedPreferences("standby_module", Context.MODE_PRIVATE)
+        policy.edit().putBoolean("enabled", true).commit()
+        assertFalse(HingeStandby.loaded)
+        assertFalse(HingeStandby.setEnabled(service, true))
+        assertFalse(HingeStandby.active)
+        assertTrue(HingeStandby.persistentNotificationEnabled(service))
+        assertTrue(HingeStandby.overlayKeepAliveEnabled(service))
+
+        ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", true)
+        HingeForegroundService.current = service
+        set(service, "lowPowerStandby", true)
+        broker.enterLowPowerStandby()
+        try {
+            assertTrue(HingeStandby.setEnabled(service, true))
+            assertTrue(HingeStandby.active)
+            assertFalse(HingeStandby.persistentNotificationEnabled(service))
+            assertFalse(HingeStandby.overlayKeepAliveEnabled(service))
+            assertNull(get<Any?>(service, "standbyCheckRunnable"))
+            assertEquals(before, raw.all)
+            val payload = HingeWakeProtocol.FILTER_DATA + byteArrayOf(1,1,2,3,4,5,6,7,8)
+            HingeStandby.registered(payload)
+            assertTrue(HingeStandby.armed)
+            assertTrue(HingeStandby.setEnabled(service, false))
+            HingeStandby.registered(payload) // Late callback from the host's normal scan.
+            assertTrue(HingeStandby.loaded)
+            assertFalse(HingeStandby.active)
+            assertFalse(HingeStandby.armed)
+            assertFalse(policy.getBoolean("enabled", true))
+            assertEquals(90_000L, HingeStandby.windowMs)
+            assertTrue(HingeStandby.persistentNotificationEnabled(service))
+            assertTrue(HingeStandby.overlayKeepAliveEnabled(service))
+            assertTrue(service.inStandby())
+            assertNull(get<PowerManager.WakeLock?>(service, "cpuWakeLock"))
+            assertNotNull(get<Any?>(service, "standbyCheckRunnable"))
+            assertEquals(before, raw.all)
+        } finally {
+            HingeStandby.setEnabled(service, false)
+            ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", false)
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun standbyWithBothSwitchesOffDisablingRestoresOnlyExtendedRetries() {
+        ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", true)
+        HingeForegroundService.current = service
+        try {
+            assertTrue(HingeStandby.setEnabled(service, true))
+            val scheduler = get<ScheduledExecutorService>(broker, "scheduler")
+            val timers = get<MutableMap<String, ScheduledFuture<*>>>(broker, "reconnectFutures")
+            val peers = get<MutableMap<String, Any>>(broker, "peerConfigs")
+            val constructor = Class.forName("com.hinge.office.NativePeerConfig")
+                .declaredConstructors.single().apply { isAccessible = true }
+            for (id in listOf("fast", "slow", "manual")) {
+                peers[id] = constructor.newInstance(id, "127.0.0.1", 52831, "")
+            }
+            get<AtomicBoolean>(broker, "started").set(true)
+            broker.disconnectDevice("manual")
+            val fast = scheduler.schedule(Runnable {}, 30L, TimeUnit.SECONDS)
+            val slow = scheduler.schedule(Runnable {}, 120L, TimeUnit.SECONDS)
+            timers["fast"] = fast
+            timers["slow"] = slow
+            timers["manual"] = scheduler.schedule(Runnable {}, 120L, TimeUnit.SECONDS)
+            assertTrue(HingeStandby.setEnabled(service, false))
+            assertSame(fast, timers["fast"])
+            assertTrue(slow.isCancelled)
+            assertTrue(timers.getValue("slow").getDelay(TimeUnit.MILLISECONDS) in 1L..60_000L)
+            assertTrue(broker.isManuallyDisconnected("manual"))
+            assertFalse(timers.containsKey("manual"))
+        } finally {
+            HingeStandby.setEnabled(service, false)
+            ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", false)
         }
     }
 

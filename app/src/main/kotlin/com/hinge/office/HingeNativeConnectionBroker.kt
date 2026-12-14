@@ -1078,6 +1078,11 @@ class HingeNativeConnectionBroker(
             )
         }, effectiveDelayMs, TimeUnit.MILLISECONDS)
         reconnectFutures[key] = future
+        // A switch-off or lost binding can race this worker after it reads the policy but
+        // before its timer is visible to restoreNormalRetries(). Recheck only extended waits.
+        if (delayMs == null && effectiveDelayMs > normal &&
+            (!lowPowerStandby || !HingeStandby.canEase(appContext, config.deviceId))
+        ) restoreNormalRetries()
     }
 
     private fun reconnectKey(config: NativePeerConfig): String =

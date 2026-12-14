@@ -1,11 +1,6 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class,androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package com.hinge.office
 
-import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,7 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -62,79 +56,6 @@ import androidx.compose.ui.unit.sp
         item("feedback") { AppearanceSection("触感与震动"){toggle("触感与震动反馈","hapticFeedbackEnabled","vibration",default=true)} }
     }
     AppearanceHeader(model,backdrop,back)
-    }
-}
-
-@Composable fun OriginalKeepAlive(model:HingeModel){
-    var status by remember{mutableStateOf<Map<String,Any?>>(emptyMap())}
-    var revision by remember{mutableIntStateOf(0)};var loading by remember{mutableStateOf(true)}
-    val context=LocalContext.current
-    var awaitingOverlayPermission by remember{mutableStateOf(false)}
-    val overlayPermissionLauncher=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){
-        if(awaitingOverlayPermission){
-            awaitingOverlayPermission=false
-            if(Settings.canDrawOverlays(context))model.run{model.saveSetting("overlayKeepAliveEnabled",true);revision++}
-            else model.message="未授予悬浮窗权限，保活增强保持关闭"
-        }
-    }
-    LaunchedEffect(model.foreground,revision){model.run{try{status=model.api.call("keepAliveStatus").asMap()}finally{loading=false}}}
-    fun invoke(method:String)=model.run{if(model.api.call(method)==false)model.message="当前设备没有可用的设置页面";revision++}
-    @Composable fun checklist(title:String,subtitle:String,icon:String,statusText:String,action:String?=null,onClick:()->Unit){
-        Row(Modifier.fillMaxWidth().clickable(onClick=onClick).padding(horizontal=16.dp,vertical=14.dp),verticalAlignment=Alignment.CenterVertically){
-            Box(Modifier.width(48.dp),contentAlignment=Alignment.Center){HIcon("Symbols.${icon}_rounded",size=28.dp,color=MaterialTheme.colorScheme.primary)}
-            Spacer(Modifier.width(12.dp));Column(Modifier.weight(1f)){Text(title,style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(4.dp));Text(subtitle,style=MaterialTheme.typography.bodyMedium)}
-            Spacer(Modifier.width(12.dp));Box(Modifier.width(104.dp),contentAlignment=Alignment.Center){
-                if(action==null)Text(if(loading)"检查中…" else statusText,style=MaterialTheme.typography.labelMedium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                else HingeTonalButton(onClick=onClick,modifier=Modifier.widthIn(min=96.dp).height(44.dp),contentPadding=PaddingValues(horizontal=12.dp)){Text(action)}
-            }
-        }
-    }
-    OriginalPage{
-        HingeSettingsCard {Column(Modifier.padding(16.dp)){
-            val assisted = status["standbyModule"] == true
-            Text(if (assisted) "待命助手已接入" else "让 Hinge 在后台保持待命", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(6.dp))
-            Text(when {
-                !assisted -> "Hinge 使用 Android 前台服务提供局域网发现、连接恢复和唤醒入口。无操作时会进入低功耗待命。"
-                status["standbyArmed"] == true -> "已登记蓝牙唤醒。下方两个开关均可关闭，无需开启悬浮窗或电池豁免。连接服务运行时，系统仍可能显示通知。"
-                else -> "两个开关均可关闭。按需唤醒尚未就绪，请检查下方的电脑绑定、附近设备权限和蓝牙状态。"
-            }, style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(8.dp))
-            OriginalRow("常驻通知",icon="Symbols.notifications_active_rounded",startPadding=0.dp,endPadding=0.dp,iconColor=MaterialTheme.colorScheme.primary,trailing={Switch(status["persistentNotification"]!=false,{enabled->model.run{
-                if(enabled&&status["notificationPermission"]!=true&&model.api.call("requestNotificationPermission")!=true){model.message="请先允许通知，常驻通知才能显示"}else model.api.call("setPersistentNotificationEnabled",mapOf("enabled" to enabled));revision++
-            }})})
-            OriginalRow("透明悬浮窗（实验性）","仅在后台低功耗待命时显示不可见的 1×1 窗口，可能降低进程被回收概率；不保证阻止厂商冻结。需要系统悬浮窗权限。","Symbols.picture_in_picture_alt_rounded",iconColor=MaterialTheme.colorScheme.primary,trailing={Switch(status["overlayKeepAliveEnabled"]==true,{enabled->
-                if(enabled){
-                    if(Settings.canDrawOverlays(context))model.run{model.saveSetting("overlayKeepAliveEnabled",true);revision++}
-                    else runCatching{awaitingOverlayPermission=true;overlayPermissionLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:${context.packageName}")))}.onFailure{awaitingOverlayPermission=false;model.message="无法打开系统悬浮窗权限页面"}
-                }else model.run{model.saveSetting("overlayKeepAliveEnabled",false);revision++}
-            })},showActionChevron=false)
-        }};Spacer(Modifier.height(16.dp))
-        HingeSettingsCard {Column(Modifier.padding(16.dp)){
-            Text("Windows 自动唤醒（实验性）",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(6.dp));Text("绑定后，手机连接中断或在电脑上右键发送文件时，Windows 会尝试通过蓝牙唤醒手机，恢复局域网连接。");Spacer(Modifier.height(10.dp))
-            Text(if(status["companionSupported"]!=true)"当前系统没有 Companion Device 支持" else if(status["companionAssociated"]==true)"已绑定 Windows BLE 唤醒设备" else "尚未绑定",style=MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.height(8.dp));if(status["companionSupported"]==true){if(status["companionAssociated"]==true)HingeOutlinedButton(enabled=!loading,onClick={invoke("removeCompanion")}){Text("解除绑定")}else HingeTonalButton(enabled=!loading,onClick={invoke("associateCompanion")}){Text("开始绑定")}}
-            if (status["companionScanNeedsPermission"] == true) {
-                HingeOutlinedButton(enabled = !loading, onClick = {
-                    model.run {
-                        if (model.api.call("requestCompanionScan") == false) model.message = "尚未允许附近设备权限"
-                        revision++
-                    }
-                }) { Text("允许附近设备") }
-                Text("用于在电脑蓝牙地址变化后继续识别同一台电脑。", style = MaterialTheme.typography.bodySmall)
-            } else if (status["companionScanNeedsBindingPayload"] == true) {
-                Text("重新绑定可在电脑蓝牙地址变化后继续识别同一台电脑。", style = MaterialTheme.typography.bodySmall)
-            }
-            Spacer(Modifier.height(6.dp));Text("绑定时请先在 Windows Hinge 托盘菜单或设置页开启“60 秒 BLE 配对广播”。",style=MaterialTheme.typography.bodySmall)
-        }};Spacer(Modifier.height(16.dp));Text(if (status["standbyModule"] == true) "可选设置与诊断" else "保活清单",Modifier.padding(horizontal=26.dp),style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp))
-        HingeSettingsCard {
-            val notification=status["notificationPermission"]==true;val battery=status["batteryOptimizationIgnored"]==true
-            checklist("通知设置",if(notification)"已允许接收文件和连接状态通知" else "未允许，常驻通知和文件接收提醒无法显示","notifications",if(notification)"已开启" else "未开启",if(notification)null else "去开启"){invoke("openNotificationSettings")}
-            checklist("电池优化豁免",if(battery)"已豁免 Android 电池优化；厂商后台冻结需另外检查" else "允许后台连接使用 CPU 和网络；厂商仍可能额外限制","battery_saver",if(battery)"已豁免" else "未开启",if(battery)"查看" else "去设置"){invoke("openBatteryOptimizationSettings")}
-            checklist("锁定后台 / 自启动","打开厂商的后台保护页面，将 Hinge 加入允许后台运行的清单","lock_clock","按设备提供","去设置"){invoke("openBackgroundProtectionSettings")}
-            checklist("应用详情","手动检查通知、电池、后台数据和权限状态","settings_applications","系统页面","打开"){invoke("openAppSettings")}
-            checklist("复制连接诊断","导出服务、网络、心跳和重连记录，不包含文件内容、验证码或配对码","content_copy","本机日志","复制"){model.run{copyText(model,model.api.call("readConnectionDiagnostics")?.toString().orEmpty())}}
-        };Spacer(Modifier.height(16.dp));HingeSettingsCard {Text("锁屏后可从已绑定的电脑发送小文件测试。若系统未投递唤醒，打开 Hinge 可恢复连接。",Modifier.padding(16.dp))}
     }
 }
 

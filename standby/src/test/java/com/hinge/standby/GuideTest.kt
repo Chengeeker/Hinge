@@ -1,11 +1,16 @@
 package com.hinge.standby
 
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import dev.chengeeker.lucent.LucentGlass
 import dev.chengeeker.lucent.LucentStyle
 import dev.chengeeker.lucent.LucentTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,7 +30,7 @@ class GuideTest {
         var launch = 0
         compose.setContent {
             LucentTheme(LucentStyle(mode = "dark", font = 1.5f)) {
-                StandbyGuide(HostStatus(Compatibility.READY, "3.1.6+234"), glass, { settings++ }, { launch++ })
+                StandbyGuide(HostStatus(Compatibility.READY, "3.1.6+234", 234), glass, { settings++ }, { launch++ })
             }
         }
         compose.onNodeWithText("只需重启 Hinge 进程").assertIsDisplayed()
@@ -33,6 +38,8 @@ class GuideTest {
         compose.onNodeWithText("com.hinge.office", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("打开 Hinge 应用信息", substring = true).performScrollTo().performClick()
         compose.onNodeWithText("hinge_standby v1", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("刷新状态").assertDoesNotExist()
+        compose.onNodeWithText("两个保活开关都可以关").assertDoesNotExist()
         compose.onNodeWithText("打开 Hinge").performScrollTo().performClick()
         compose.onNodeWithText("如何恢复原状").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
@@ -45,14 +52,67 @@ class GuideTest {
         val glass = GlassStore(RuntimeEnvironment.getApplication())
         compose.setContent {
             LucentTheme {
-                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.2.0+235"), glass,
+                StandbyGuide(HostStatus(Compatibility.UNSUPPORTED, "3.2.1+236", 236), glass,
                     { error("unexpected settings") }, { error("unexpected launch") })
             }
         }
-        compose.onNodeWithText("暂不支持 Hinge 3.2.0+235").assertIsDisplayed()
+        compose.onNodeWithText("暂不支持 Hinge 3.2.1+236").assertIsDisplayed()
         compose.onNodeWithText("打开 Hinge").assertDoesNotExist()
         compose.onNodeWithText("打开 Hinge 应用信息", substring = true).assertHasNoClickAction()
         compose.onNodeWithText("诊断首行没有标记").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun statusRequestCanOnlyReachLiveHostAndRequiresCompleteReply() {
+        val request = standbyRequest()
+        assertEquals("com.hinge.office", request.`package`)
+        assertEquals("com.hinge.office.STANDBY_STATUS_V2", request.action)
+        assertEquals(Intent.FLAG_RECEIVER_REGISTERED_ONLY, request.flags)
+        assertNull(request.component)
+        assertNull(request.extras)
+        val extras = Bundle().apply {
+            putBoolean("active", true)
+            putBoolean("bound", true)
+            putBoolean("scan", false)
+            putBoolean("persistent", false)
+            putBoolean("overlay", true)
+            putLong("lastWake", 100L)
+            putLong("lastReady", 200L)
+            putLong("lastFile", 300L)
+        }
+        assertNull(standbyResult(Activity.RESULT_OK, extras))
+        extras.putBoolean("idle", false)
+        assertNull(standbyResult(Activity.RESULT_CANCELED, extras))
+        assertEquals(StandbyStatus(true, true, false, false, true, false, 100L, 200L, 300L),
+            standbyResult(Activity.RESULT_OK, extras))
+    }
+
+    @Test fun refreshWithoutAReplyDoesNotInferActivationOrLaunchTheHost() {
+        val glass = GlassStore(RuntimeEnvironment.getApplication())
+        val host = HostStatus(Compatibility.READY, "3.2.0+235", 235)
+        val status = mutableStateOf(host)
+        val snapshot = StandbyStatus(true, true, true, false, false, true, 0, 0, 0)
+        compose.setContent {
+            LucentTheme {
+                StandbyGuide(status.value, glass, { error("unexpected settings") },
+                    { error("unexpected launch") }, { status.value = host.copy(snapshot = snapshot) })
+            }
+        }
+        compose.onNodeWithText("未收到状态").assertIsDisplayed()
+        compose.onNodeWithText("模块已生效").assertDoesNotExist()
+        compose.onNodeWithText("刷新状态").performClick()
+        compose.onNodeWithText("模块已生效").assertIsDisplayed()
+        compose.onNodeWithText("电脑已绑定").assertExists()
+        compose.onNodeWithText("蓝牙监听已登记").assertExists()
+        compose.onNodeWithText("低功耗待命中").assertExists()
+        compose.onNodeWithText("常驻通知 关 · 透明悬浮窗 关", substring = true).assertExists()
+        compose.onNodeWithText("最近记录").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("hinge_standby v2", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("两个保活开关都可以关").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { status.value = host.copy(snapshot = snapshot.copy(active = false)) }
+        compose.onNodeWithText("模块未生效").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { status.value = host.copy(reading = true) }
+        compose.onNodeWithText("刷新状态").assertIsNotEnabled()
+        compose.onNodeWithText("最近记录").assertDoesNotExist()
     }
 
     @Test

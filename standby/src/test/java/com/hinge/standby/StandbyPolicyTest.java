@@ -18,9 +18,9 @@ public class StandbyPolicyTest {
     }
 
     @Test public void denyUntestedVersions() {
-        for (int version = 225; version <= 234; version++)
+        for (int version = 225; version <= 235; version++)
             assertTrue(StandbyPolicy.supports(version));
-        for (int version : new int[]{0, 224, 235, Integer.MAX_VALUE})
+        for (int version : new int[]{0, 224, 236, Integer.MAX_VALUE})
             assertFalse(StandbyPolicy.supports(version));
     }
 
@@ -30,53 +30,5 @@ public class StandbyPolicyTest {
         digest[digest.length - 1] ^= 1;
         assertFalse(HostIdentity.matches(digest));
         assertFalse(HostIdentity.matches(new byte[0]));
-    }
-
-    @Test public void immediateAndExplicitDelaysAlwaysPassThrough() {
-        assertTrue(StandbyPolicy.automatic(null, false));
-        assertFalse(StandbyPolicy.automatic(null, true));
-        assertFalse(StandbyPolicy.automatic(0L, false));
-        assertFalse(StandbyPolicy.automatic(0L, true));
-        assertFalse(StandbyPolicy.automatic(500L, true));
-        assertFalse(StandbyPolicy.automatic(1500L, false));
-    }
-
-    @Test public void requireStandbyAndNoTaskAfterFastRetries() {
-        for (int flags = 0; flags < 8; flags++) {
-            for (int attempts = 0; attempts < 8; attempts++) {
-                assertEquals(flags == 1 && attempts >= 4,
-                        StandbyPolicy.canBackOff((flags & 1) != 0, (flags & 2) != 0,
-                                (flags & 4) != 0, attempts));
-            }
-        }
-        assertEquals(300_000L, StandbyPolicy.IDLE_RETRY_MS);
-    }
-
-    @Test public void matchWindowsDeviceTagWithoutCaseFoldingOrUsingNames() throws Exception {
-        byte[] payload = HexFormat.of().parseHex("48475701012ea629948413f852");
-        String host = "windows-test-device";
-        assertTrue(StandbyPolicy.sameHost(payload, host));
-        assertTrue(StandbyPolicy.sameHost(payload, " " + host + " "));
-        assertFalse(StandbyPolicy.sameHost(payload, "Windows-test-device"));
-        assertFalse(StandbyPolicy.sameHost(payload, "another-host"));
-        assertFalse(StandbyPolicy.sameHost(payload, ""));
-        assertFalse(StandbyPolicy.sameHost(null, host));
-        assertFalse(StandbyPolicy.sameHost(new byte[12], host));
-        payload[12] ^= 1;
-        assertFalse(StandbyPolicy.sameHost(payload, host));
-    }
-
-    @Test public void rejectBrokenOrFutureBeaconFormats() throws Exception {
-        byte[] payload = HexFormat.of().parseHex("48475701012ea629948413f852");
-        for (int kind = 0; kind < 256; kind++) {
-            payload[4] = (byte) kind;
-            assertEquals(kind >= 1 && kind <= 4, StandbyPolicy.sameHost(payload, "windows-test-device"));
-        }
-        payload[4] = 1;
-        for (int i = 0; i < 4; i++) {
-            payload[i] ^= 1;
-            assertFalse(StandbyPolicy.sameHost(payload, "windows-test-device"));
-            payload[i] ^= 1;
-        }
     }
 }

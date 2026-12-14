@@ -21,19 +21,36 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
 import dev.chengeeker.lucent.*
 import dev.chengeeker.lucent.review.NavigationGlassChoice
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 internal enum class Compatibility { MISSING, UNTRUSTED, UNSUPPORTED, READY }
 
-internal data class HostStatus(val state: Compatibility, val version: String = "")
+internal data class HostStatus(
+    val state: Compatibility,
+    val version: String = "",
+    val versionCode: Long = 0,
+    val reading: Boolean = false,
+    val snapshot: StandbyStatus? = null,
+) {
+    val hasStatusPanel get() = state == Compatibility.READY && versionCode == 235L
+}
 
 /** Runs only in the module app. Never requests root or accepts launch parameters. */
 class GuideActivity : ComponentActivity() {
     private var status by mutableStateOf(HostStatus(Compatibility.MISSING))
     private var error by mutableStateOf<String?>(null)
+    private var request: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,7 +59,7 @@ class GuideActivity : ComponentActivity() {
         setContent {
             LucentTheme(glass.style()) {
                 StandbyGuide(status, glass, onSettings = { openHost(settings = true) },
-                    onLaunch = { openHost(settings = false) })
+                    onLaunch = { openHost(settings = false) }, onRefresh = ::refresh)
                 error?.let { LucentResult("无法打开", it) { error = null } }
             }
         }
@@ -50,7 +67,22 @@ class GuideActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        status = inspectHost()
+        refresh()
+    }
+
+    override fun onPause() {
+        request?.cancel()
+        super.onPause()
+    }
+
+    private fun refresh() {
+        request?.cancel()
+        val host = inspectHost()
+        status = host.copy(reading = host.hasStatusPanel)
+        if (!host.hasStatusPanel) return
+        request = lifecycleScope.launch {
+            status = host.copy(snapshot = queryStandbyStatus())
+        }
     }
 
     private fun inspectHost(): HostStatus {
@@ -65,12 +97,17 @@ class GuideActivity : ComponentActivity() {
         val version = "${info.versionName}+${info.longVersionCode}"
         val supported = info.longVersionCode in 1L..Int.MAX_VALUE.toLong() &&
             StandbyPolicy.supports(info.longVersionCode.toInt())
-        return HostStatus(if (supported) Compatibility.READY else Compatibility.UNSUPPORTED, version)
+        return HostStatus(if (supported) Compatibility.READY else Compatibility.UNSUPPORTED,
+            version, info.longVersionCode)
     }
 
     private fun openHost(settings: Boolean) {
-        status = inspectHost()
-        if (status.state != Compatibility.READY) return
+        val host = inspectHost()
+        if (host.state != Compatibility.READY) {
+            request?.cancel()
+            status = host
+            return
+        }
         val target = if (settings) {
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", HostIdentity.PACKAGE, null))
         } else {
@@ -84,7 +121,13 @@ class GuideActivity : ComponentActivity() {
 }
 
 @Composable
-internal fun StandbyGuide(host: HostStatus, glass: GlassStore, onSettings: () -> Unit, onLaunch: () -> Unit) {
+internal fun StandbyGuide(
+    host: HostStatus,
+    glass: GlassStore,
+    onSettings: () -> Unit,
+    onLaunch: () -> Unit,
+    onRefresh: () -> Unit = {},
+) {
     val scroll = rememberScrollState()
     var editing by rememberSaveable { mutableStateOf(false) }
     if (editing && glass.masterEnabled && glass.customEnabled) {
@@ -106,19 +149,21 @@ internal fun StandbyGuide(host: HostStatus, glass: GlassStore, onSettings: () ->
                 .padding(top = safe.calculateTopPadding() + LucentTokens.headerHeight + 12.dp,
                     bottom = safe.calculateBottomPadding() + 24.dp)
         ) {
-            LucentCard {
+            if (host.hasStatusPanel) {
+                StandbyPanel(host, onRefresh)
+            } else LucentCard {
                 when (host.state) {
                     Compatibility.READY -> LucentRow("Hinge ${host.version} · 版本兼容",
-                        "减少空闲重试，尝试恢复蓝牙唤醒。是否已加载，请按第 3 步确认。", Icons.Outlined.CheckCircle)
+                        "此版本只支持恢复蓝牙监听和释放空闲多播锁。请按第 3 步确认是否加载。", Icons.Outlined.Info)
                     Compatibility.MISSING -> LucentRow("未找到 Hinge",
-                        "请先在同一用户空间安装原签名 Hinge，支持内部版本号 225 至 234。", Icons.Outlined.Info)
+                        "请先在同一用户空间安装原签名 Hinge。建议使用 3.2.0+235。", Icons.Outlined.Info)
                     Compatibility.UNTRUSTED -> LucentRow("无法确认 Hinge 签名",
-                        "为保护你的设备，助手已停止跳转。请核对安装来源。", Icons.Outlined.Warning)
+                        "助手不会查询状态或打开该应用。请核对安装来源。", Icons.Outlined.Warning)
                     Compatibility.UNSUPPORTED -> LucentRow("暂不支持 Hinge ${host.version}",
-                        "仅支持内部版本号 225 至 234。请保持模块关闭，等待适配。", Icons.Outlined.Info)
+                        "仅支持内部版本号 225 至 235。请保持模块关闭，等待适配。", Icons.Outlined.Info)
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(if (host.snapshot != null) 4.dp else 20.dp))
             Text("只需重启 Hinge 进程", Modifier.padding(horizontal = 16.dp).semantics { heading() },
                 style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
             Text("启用、更新或停用模块后，通常无需软重启或重启手机。重启手机可能使临时 root 失效。",
@@ -132,7 +177,11 @@ internal fun StandbyGuide(host: HostStatus, glass: GlassStore, onSettings: () ->
                     "等传输结束后，点「强行停止」，再打开 Hinge。只划掉最近任务可能仍留有后台服务。",
                     onClick = if (compatible) onSettings else null)
                 LucentRow("3　确认模块已加载",
-                    "在 Hinge 的「保活设置」点「复制连接诊断」，粘贴到本机便签。首行出现 hinge_standby v1 就表示已加载。请勿公开完整诊断。")
+                    if (host.hasStatusPanel)
+                        "回到这里查看「模块已生效」。也可在 Hinge 的「保活设置」复制连接诊断，查看首行是否有 hinge_standby v2。请勿公开完整诊断。"
+                    else if (compatible)
+                        "在 Hinge 的「保活设置」点「复制连接诊断」，粘贴到本机便签。首行出现 hinge_standby v1 就表示已加载。请勿公开完整诊断。"
+                    else "安装兼容的原签名 Hinge 后，重新打开助手查看启用状态。")
                 if (compatible) {
                     LucentAction("打开 Hinge", onLaunch, Modifier.padding(horizontal = 16.dp)
                         .padding(top = 4.dp, bottom = 12.dp).fillMaxWidth().heightIn(min = LucentTokens.controlTarget))
@@ -142,11 +191,17 @@ internal fun StandbyGuide(host: HostStatus, glass: GlassStore, onSettings: () ->
                 LucentRow("绑定 Windows 电脑",
                     "在电脑端 Hinge 开启「60 秒 BLE 配对广播」。手机进入「保活设置 → Windows 自动唤醒」，绑定电脑并允许附近设备。已绑定可跳过。",
                     Icons.Outlined.Bluetooth)
-                LucentRow("待命时减少重试",
-                    "空闲时减少对已绑定电脑的连接重试。蓝牙重新打开时尝试恢复监听。如果系统冻结 Hinge 或错过唤醒，连接可能变慢。",
-                    Icons.Outlined.BatterySaver)
+                if (host.hasStatusPanel) {
+                    LucentRow("两个保活开关都可以关",
+                        "模块生效后，可在 Hinge 的「保活设置」关闭「常驻通知」和「透明悬浮窗（实验性）」。助手不会改动你的设置，无需额外添加电池白名单。工作时系统仍可能显示前台服务通知。",
+                        Icons.Outlined.BatterySaver)
+                } else if (compatible) {
+                    LucentRow("旧版的待命范围",
+                        "重新打开蓝牙时尝试恢复监听，空闲时释放多播锁。重连间隔沿用 Hinge 原设置。升级到 3.2.0+235 后可在此查看状态。",
+                        Icons.Outlined.BatterySaver)
+                }
                 LucentRow("没有收到文件",
-                    "可在快捷设置中添加「打开 Hinge」磁贴，解锁后点按恢复前台。文件仍走 Hinge 原有传输流程，不接管系统互传。",
+                    "ColorOS 锁屏唤醒尚未实测，系统冻结进程时可能收不到请求。可在快捷设置中添加「打开 Hinge」磁贴，解锁后点按恢复前台。文件仍通过 Hinge 传输。",
                     Icons.Outlined.FileDownload)
             }
             LucentSection("排查与停用") {
@@ -176,6 +231,52 @@ internal fun StandbyGuide(host: HostStatus, glass: GlassStore, onSettings: () ->
             }
             Text("待命助手 ${BuildConfig.VERSION_NAME}  ·  Lucent UI", Modifier.align(Alignment.CenterHorizontally),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun StandbyPanel(host: HostStatus, onRefresh: () -> Unit) {
+    val state = host.snapshot
+    val title = when {
+        host.reading -> "正在读取状态"
+        state == null -> "未收到状态"
+        state.active -> "模块已生效"
+        else -> "模块未生效"
+    }
+    LucentCard {
+        Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
+            LucentRow(title, "Hinge ${host.version}", if (state?.active == true)
+                Icons.Outlined.CheckCircle else Icons.Outlined.Info)
+        }
+        if (state != null) {
+            val binding = if (state.bound) "电脑已绑定" else "电脑未绑定"
+            val listening = if (state.scan) "蓝牙监听已登记" else "蓝牙监听未登记"
+            LucentRow(binding, listening, Icons.Outlined.Bluetooth)
+            val persistent = if (state.persistent) "开" else "关"
+            val overlay = if (state.overlay) "开" else "关"
+            LucentRow(if (state.idle) "低功耗待命中" else "当前未进入待命",
+                "已保存的设置　常驻通知 $persistent · 透明悬浮窗 $overlay", Icons.Outlined.BatterySaver)
+        } else if (!host.reading) {
+            LucentRow("请先打开 Hinge，再回到这里",
+                "刷新只查询已运行的 Hinge。应用未启动或被冻结时可能无法回应。")
+        }
+        LucentAction("刷新状态", onRefresh, Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            .padding(bottom = 8.dp).heightIn(min = LucentTokens.controlTarget),
+            enabled = !host.reading, primary = false, icon = Icons.Outlined.Refresh)
+    }
+    if (state != null) {
+        val format = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
+        fun time(epoch: Long) = if (epoch > 0) format.format(Instant.ofEpochMilli(epoch)) else "暂无记录"
+        Spacer(Modifier.height(20.dp))
+        LucentSection("最近记录") {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("蓝牙唤醒请求　${time(state.lastWake)}", style = MaterialTheme.typography.bodyMedium)
+                Text("认证会话恢复　${time(state.lastReady)}", style = MaterialTheme.typography.bodyMedium)
+                Text("收到文件并保存　${time(state.lastFile)}", style = MaterialTheme.typography.bodyMedium)
+                Text("仅记录模块接入后的本机事件。三项时间各自独立，无法据此判断当前是否在线。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

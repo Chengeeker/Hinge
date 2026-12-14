@@ -10,22 +10,19 @@ import android.net.wifi.WifiManager;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /** Private, version-checked Hinge members. No Android hidden APIs. */
 final class HostApi {
-    final Method start, destroy, stop, resume, acquire, release, retry, diagnostics;
+    final Method start, destroy, stop, resume, acquire, release, diagnostics;
     final Field discovery;
-    private final Method active, peerId, bound, scan;
-    private final Field standby, queue, attempts, context, companion, scanner;
+    private final Method bound, scan;
+    private final Field companion, scanner;
 
     HostApi(ClassLoader loader) throws ReflectiveOperationException {
         String prefix = HostIdentity.PACKAGE + ".";
         Class<?> service = loader.loadClass(prefix + "HingeForegroundService");
         Class<?> activity = loader.loadClass(prefix + "MainActivity");
         Class<?> broker = loader.loadClass(prefix + "HingeNativeConnectionBroker");
-        Class<?> peer = loader.loadClass(prefix + "NativePeerConfig");
         Class<?> manager = loader.loadClass(prefix + "HingeCompanionManager");
         Class<?> receiver = loader.loadClass(prefix + "HingeBleWakeReceiver");
         Class<?> helper = loader.loadClass(prefix + "HingeBleWakeReceiver$Companion");
@@ -36,14 +33,7 @@ final class HostApi {
         acquire = method(activity, "acquireDiscoveryMulticastLock", boolean.class);
         release = method(activity, "releaseDiscoveryMulticastLock", boolean.class);
         discovery = field(activity, "discoveryMulticastLock", WifiManager.MulticastLock.class);
-        retry = method(broker, "scheduleReconnect", void.class, peer, Long.class, boolean.class);
-        active = method(broker, "hasActiveWork", boolean.class);
         diagnostics = method(broker, "readDiagnostics", String.class);
-        standby = field(broker, "lowPowerStandby", boolean.class);
-        queue = field(broker, "queuedTasks", ConcurrentHashMap.class);
-        attempts = field(broker, "reconnectAttempts", ConcurrentHashMap.class);
-        context = field(broker, "appContext", Context.class);
-        peerId = method(peer, "getDeviceId", String.class);
         companion = field(manager, "INSTANCE", manager);
         bound = method(manager, "boundPayload$app", byte[].class, Context.class);
         scanner = field(receiver, "Companion", helper);
@@ -81,18 +71,6 @@ final class HostApi {
 
     boolean hasWakeBinding(Context host) throws ReflectiveOperationException {
         return binding(host) != null;
-    }
-
-    boolean shouldBackOff(Object broker, Object peer) throws Exception {
-        if (!standby.getBoolean(broker)) return false;
-        String id = (String) peerId.invoke(peer);
-        Object count = ((Map<?, ?>) attempts.get(broker)).get(id);
-        if (!(count instanceof Integer previous) || previous < 4) return false;
-        Context host = (Context) context.get(broker);
-        if (!StandbyPolicy.sameHost(binding(host), id)) return false;
-        // Recheck after Bluetooth IPC, in case a foreground/transfer event arrived meanwhile.
-        return StandbyPolicy.canBackOff(standby.getBoolean(broker),
-                (boolean) active.invoke(broker), !((Map<?, ?>) queue.get(broker)).isEmpty(), previous);
     }
 
     boolean rearm(Context host) throws ReflectiveOperationException {

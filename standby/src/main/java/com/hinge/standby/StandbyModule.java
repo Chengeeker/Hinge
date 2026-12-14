@@ -2,11 +2,11 @@ package com.hinge.standby;
 
 import android.app.Activity;
 import android.app.Service;
+import android.app.Application;
 import android.os.Build;
 import android.util.Log;
 
 import java.lang.reflect.Method;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -16,7 +16,7 @@ public final class StandbyModule extends XposedModule {
     private String process;
     private volatile boolean installed;
     private volatile boolean trusted;
-    private final AtomicInteger slowerRetries = new AtomicInteger();
+
 
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
@@ -31,7 +31,26 @@ public final class StandbyModule extends XposedModule {
         try {
             ClassLoader loader = param.getClassLoader();
             Class<?> config = loader.loadClass(HostIdentity.PACKAGE + ".BuildConfig");
-            if (!StandbyPolicy.supports(config.getField("VERSION_CODE").getInt(null))) return;
+            int version = config.getField("VERSION_CODE").getInt(null);
+            if (!StandbyPolicy.supports(version)) return;
+            if (version == 235) {
+                // The host owns its lifecycle and all Android API calls. One application-local
+                // callback also covers a process first created by a companion device event.
+                Method create = loader.loadClass(HostIdentity.PACKAGE + ".HingeApplication")
+                        .getDeclaredMethod("onCreate");
+                Method activate = loader.loadClass(HostIdentity.PACKAGE + ".HingeStandby")
+                        .getDeclaredMethod("activate", Application.class);
+                if (create.getReturnType() != void.class || activate.getReturnType() != void.class
+                        || !java.lang.reflect.Modifier.isStatic(activate.getModifiers())) return;
+                after(create, target -> {
+                    Application host = (Application) target;
+                    if (HostIdentity.PACKAGE.equals(host.getPackageName()) && HostIdentity.isTrusted(host)) {
+                        activate.invoke(null, host);
+                    }
+                });
+                installed = true;
+                return;
+            }
 
             // Resolve the entire private contract before installing any callbacks. If an API
             // is missing or a later registration fails, every installed hook is pass-through.
@@ -63,26 +82,10 @@ public final class StandbyModule extends XposedModule {
                 if (trusted) locks.acquired((Activity) target);
             });
 
-            hook(api.retry).intercept(chain -> {
-                Object[] changed = null;
-                if (installed && trusted && StandbyPolicy.automatic(chain.getArg(1), chain.getArg(2))) {
-                    try {
-                        if (api.shouldBackOff(chain.getThisObject(), chain.getArg(0))) {
-                            changed = new Object[]{chain.getArg(0), StandbyPolicy.IDLE_RETRY_MS, false};
-                            slowerRetries.incrementAndGet();
-                        }
-                    } catch (Exception | LinkageError ignored) {
-                        // Missing host state or revoked Bluetooth access leaves the host delay intact.
-                    }
-                }
-                // Never catch and repeat the original call, even if it throws.
-                return changed == null ? chain.proceed() : chain.proceed(changed);
-            });
-
             hook(api.diagnostics).intercept(chain -> {
                 Object original = chain.proceed();
                 if (!installed || !trusted) return original;
-                return "hinge_standby v1 slowRetryRequests=" + slowerRetries.get()
+                return "hinge_standby v1"
                         + " discoveryReleases=" + locks.releases
                         + " discoveryRestores=" + locks.restores
                         + " bleRearmRequests=" + recovery.requests + "\n" + original;

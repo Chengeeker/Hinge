@@ -132,7 +132,18 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             }
         }
         subscriptions += api.listen("hinge/native_connection/events") { onNative(it.asMap()) }
-        subscriptions += api.listen("hinge/desktop_video/events") { desktop = desktop + it.asMap() }
+        subscriptions += api.listen("hinge/desktop_video/events") { value ->
+            val event = value.asMap()
+            val target = event["wakeOnLan"] as? WakeTarget
+            if (target == null) {
+                desktop = desktop + event
+            } else {
+                desktop = desktop + (event - "wakeOnLan" - "wakePeerId")
+                val id = event.text("wakePeerId")
+                if (remote?.let { it.desktopMode && !it.isClosed && sameDeviceId(it.peer.text("deviceId"), id) } == true)
+                    run { updateWakeTarget(id, target) }
+            }
+        }
         subscriptions += api.listen("hinge/sms/events") { onSms(it.asMap()) }
         run {
             settings = mapOf("floatingCapsuleNavigation" to true, "useLiquidGlass" to false, "dynamicColorEnabled" to true) + api.call("loadSettings").asMap()
@@ -270,7 +281,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             "active_connections" -> {
                 val activeIds = (event["connectionIds"] as? List<*>).orEmpty().toSet()
                 connections = connections.filterKeys { it in activeIds }
-                remote?.takeIf { it.peer.text("connectionId") !in activeIds }?.connectionLost()
+                remote?.takeIf { !it.viaTunnel && it.peer.text("connectionId") !in activeIds }?.connectionLost()
             }
             "connection_created", "peer", "state" -> {
                 if (id.isEmpty()) return
@@ -315,7 +326,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             "frame" -> {
                 val bytes = event["payload"] as? ByteArray ?: return
                 if (pendingFrameBytes + bytes.size > 64 * 1024 * 1024 || !incoming.trySend(event).isSuccess) {
-                    remote?.close()
+                    remote?.takeUnless { it.viaTunnel }?.close()
                     run { api.call("nativeDisconnect",mapOf("connectionId" to id,"manual" to false)); message="设备消息拥塞，连接已重置" }
                 } else pendingFrameBytes += bytes.size
             }
@@ -437,13 +448,52 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         try { sendJson(connection, 0x84, mapOf("action" to "describe", "requestId" to id)); return withTimeout(8000) { pending.await() } }
         finally { observer.close() }
     }
+    private fun wakeData(deviceId: String) =
+        WakeOnLan.trustedComputer(recentDevices, deviceId)?.get("wakeOnLan").asMap()
+
+    internal fun wakeMac(deviceId: String): String = wakeData(deviceId).text("mac")
+    internal fun wakeAddress(deviceId: String): String = wakeData(deviceId).text("address")
+
+    internal fun wakeComputer(deviceId: String, mac: String, address: String) = run {
+        val normalized = requireNotNull(WakeOnLan.normalizeMac(mac)) { "请输入电脑有线网卡的 MAC 地址" }
+        require(WakeOnLan.isLanAddress(address)) { "请输入电脑的局域网 IPv4 地址" }
+        val target = WakeTarget(normalized, address.trim())
+        updateWakeTarget(deviceId, target, send = true)
+        message = "开机请求已发送，请稍后查看电脑是否上线"
+    }
+
+    internal suspend fun forgetDesktopIdentity(deviceId: String) {
+        remote?.takeIf { it.desktopMode && sameDeviceId(it.peer.text("deviceId"), deviceId) }?.close()
+        api.call("forgetPeer", mapOf("peerId" to deviceId), "hinge/desktop_video")
+        updateWakeTarget(deviceId, null)
+    }
+
+    // Serialize with trust changes, including forget. No suspension between checking
+    // the persisted device, sending on its LAN and committing a successful edit.
+    private suspend fun updateWakeTarget(deviceId: String, target: WakeTarget?, send: Boolean = false) = withContext(storage) {
+        val rows = readList("trust_store.json")
+        val updated = WakeOnLan.withTarget(rows, deviceId, target)
+        if (send) WakeOnLan.send(activity, checkNotNull(target))
+        if (updated == rows) return@withContext
+        try {
+            atomicWrite(File(activity.filesDir, "trust_store.json"), JSONArray(updated).toString())
+        } catch (error: IOException) {
+            if (send) throw IOException("开机请求已发送，但无法保存网卡信息", error)
+            throw error
+        }
+        val trusted = updated.filter { it.text("trustState") == "trusted" }.sortedByDescending { it.number("lastSeen") }
+        withContext(Dispatchers.Main) { recentDevices = trusted }
+    }
+
     private suspend fun saveTrusted(peer: Map<String, Any?>) = withContext(storage) {
         val id = peer.text("deviceId")
         if (id.isBlank()) return@withContext
         val all = readList("trust_store.json")
         val old = all.firstOrNull { it.text("deviceId") == id }.orEmpty()
         val now = System.currentTimeMillis()
-        val updated = old + mapOf("deviceId" to id, "name" to peer.text("name"), "publicKey" to old.text("publicKey"), "pairedAt" to old.number("pairedAt", now), "lastSeen" to now, "trustState" to "trusted")
+        val previous = if (old.text("trustState") == "trusted") old else old - "wakeOnLan"
+        val updated = previous + mapOf("deviceId" to id, "name" to peer.text("name"), "publicKey" to old.text("publicKey"), "pairedAt" to old.number("pairedAt", now), "lastSeen" to now, "trustState" to "trusted",
+            "platform" to peer.text("platform").ifBlank { old.text("platform") })
         atomicWrite(File(activity.filesDir, "trust_store.json"), JSONArray(all.filterNot { it.text("deviceId") == id } + updated).toString())
         withContext(Dispatchers.Main){recentDevices=listOf(updated)+recentDevices.filterNot{it.text("deviceId")==id}}
     }

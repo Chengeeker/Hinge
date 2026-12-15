@@ -47,6 +47,8 @@ internal class DesktopVideoBridge(
                         val name = call.argument<String>("name") ?: "Android 手机"
                         val profile = call.argument<String>("profile") ?: "host"
                         val audio = call.argument<Boolean>("audio") == true
+                        val tunnel = call.argument<TunnelRoute>("tunnel")
+                        require(tunnel == null || (host == tunnel.host && port == TunnelRoute.PORT))
                         require(host.length in 1..256 && port in 1..65535 && peer.length in 1..256 && localId.length in 1..256 && name.length in 1..128) { "桌面连接参数无效" }
                         stop()
                         stage = "创建桌面显示Surface"
@@ -54,7 +56,7 @@ internal class DesktopVideoBridge(
                         val texture = textures.createSurfaceProducer()
                         var session: Session? = null
                         try {
-                            session = Session(++nextId, texture, host, port, peer, localId, name, profile, audio)
+                            session = Session(++nextId, texture, host, port, peer, localId, name, profile, audio, tunnel)
                             active = session
                             val running = session
                             Thread({ running.run() }, "HingeDesktopVideo").start()
@@ -98,6 +100,7 @@ internal class DesktopVideoBridge(
                     "forgetPeer" -> {
                         val peer = call.argument<String>("peerId") ?: error("Missing desktop identity")
                         DesktopClientIdentity(context).forgetServer(peer)
+                        TunnelTraffic.saveAddress(context, peer, null)
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -127,6 +130,7 @@ internal class DesktopVideoBridge(
         private val host: String, private val port: Int, private val peer: String,
         private val localId: String, private val name: String,
         private val profile: String, private val requestAudio: Boolean,
+        val tunnel: TunnelRoute?,
     ) {
         private val stopped = AtomicBoolean(false)
         private val failed = AtomicBoolean(false)
@@ -135,6 +139,23 @@ internal class DesktopVideoBridge(
         val released = CompletableFuture<Void>()
         private val received = AtomicLong(0)
         private val videoBytes = AtomicLong(0)
+        private val meter = tunnel?.let { DesktopByteCounter() }
+        private var pendingBytes = 0L
+        private var lastSave = 0L
+
+        @Synchronized private fun usage(flush: Boolean): Map<String, Any> {
+            if (tunnel == null || meter == null) return emptyMap()
+            val delta = meter.drain()
+            tunnel.record(delta)
+            pendingBytes += delta
+            val now = SystemClock.elapsedRealtime()
+            val saved = if (flush || now - lastSave >= 10_000) {
+                lastSave = now
+                TunnelTraffic.record(context, pendingBytes).also { pendingBytes = 0 }
+            } else TunnelTraffic.read(context)
+            val current = saved.add(pendingBytes, saved.month)
+            return mapOf("tunnelBytes" to tunnel.sessionBytes, "budgetReached" to current.overBudget)
+        }
 
         private fun recordVideoPacket(packet: DesktopVideoPacket) {
             videoBytes.addAndGet(packet.data.size.toLong())
@@ -241,10 +262,17 @@ internal class DesktopVideoBridge(
             try {
                 val identity = DesktopClientIdentity(context)
                 knownServer = identity.knowsServer(peer)
+                check(tunnel == null || knownServer) { "请先在局域网打开电脑桌面并核对身份码" }
                 stage = "连接电脑桌面服务"
                 if (stopped.get()) return
+                if (tunnel != null) {
+                    stage = "连接私网桌面，请检查 WARP 和电脑端公网远控开关"
+                    tunnel.bind(context, socket)
+                } else {
+                    bindLocalDesktop(context, socket)
+                }
                 socket.connect(InetSocketAddress(host, port), 5000)
-                val tls = identity.sslContext(peer).socketFactory.createSocket(socket, host, port, true) as SSLSocket
+                val tls = identity.sslContext(peer, requireKnown = tunnel != null).socketFactory.createSocket(socket, host, port, true) as SSLSocket
                 tlsSocket = tls
                 tls.enabledProtocols = tls.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
                 tls.tcpNoDelay = true; tls.soTimeout = 10000
@@ -254,15 +282,17 @@ internal class DesktopVideoBridge(
                 stage = "核对桌面身份"
                 val server = tls.session.peerCertificates.first() as X509Certificate
                 val code = DesktopClientIdentity.verificationCode(server.encoded, identity.certificate().encoded)
-                val input = DataInputStream(tls.inputStream)
-                val output = DataOutputStream(tls.outputStream)
+                val input = DataInputStream(meter?.input(tls.inputStream) ?: tls.inputStream)
+                val output = DataOutputStream(meter?.output(tls.outputStream) ?: tls.outputStream)
                 val known = knownServer
-                tls.soTimeout = 65000
+                tls.soTimeout = if (tunnel == null) 65000 else 15000
                 writeJson(output, JSONObject().put("version", 1).put("deviceId", localId).put("name", name)
                     .put("verifyIdentity", !known).put("mediaHeartbeat", true).put("timingProbe", true)
+                    .put("wakeOnLan", tunnel == null).put("tunnel", tunnel != null)
                     .put("profile", profile).put("audio", requestAudio))
                 var reply = readJson(input)
                 if (reply.optString("state") == "verify") {
+                    check(tunnel == null) { "公网不允许重新配对，请回到局域网核对身份码" }
                     knownServer = false
                     if (reply.getString("code") != code) throw IOException("两端桌面身份码不一致，连接已拒绝")
                     emit("verify", mapOf("code" to code))
@@ -281,8 +311,10 @@ internal class DesktopVideoBridge(
                     reply = serverReply.get(60, TimeUnit.SECONDS)
                 } else if (!known) throw IOException("首次桌面连接缺少身份确认")
                 if (reply.optString("state") != "ready" || stopped.get()) throw IOException("电脑未允许桌面共享")
+                check(reply.optBoolean("tunnel", false) == (tunnel != null)) { "桌面连接方式不一致" }
                 stage = "接收电脑桌面"
-                identity.confirmServer(peer, DesktopClientIdentity.fingerprint(server.encoded))
+                if (tunnel == null) identity.confirmServer(peer, DesktopClientIdentity.fingerprint(server.encoded))
+                else TunnelTraffic.saveAddress(context, peer, host)
                 tls.soTimeout = if (reply.optBoolean("mediaHeartbeat", false)) 6500 else 0
                 val audioEnabled = requestAudio && reply.optBoolean("audio", false)
                 val timingProbe = reply.optBoolean("timingProbe", false)
@@ -294,6 +326,9 @@ internal class DesktopVideoBridge(
                     "profile" to reply.optString("profile", "host"), "framesPerSecond" to reply.optInt("framesPerSecond"),
                     "longestEdge" to reply.optInt("longestEdge"), "bitrate" to reply.optInt("bitrate"),
                     "audioAvailable" to reply.optBoolean("audioAvailable", false))
+                WakeOnLan.fromDesktop(reply, socket.localAddress, socket.inetAddress, tunnel != null)?.let {
+                    streamOptions = streamOptions + mapOf("wakeOnLan" to it, "wakePeerId" to peer)
+                }
                 main.postDelayed(firstFrameDeadline, 8000)
                 var firstPacket = DesktopVideoProtocol.read(input) ?: throw EOFException("电脑已停止桌面共享")
                 while (firstPacket.flags == DesktopVideoProtocol.HEARTBEAT) {
@@ -334,6 +369,7 @@ internal class DesktopVideoBridge(
                     if (!stopped.get()) {
                         try {
                             val now = SystemClock.elapsedRealtime()
+                            tunnel?.requireCurrent(context)
                             val keepAlive = JSONObject().put("action", "keepAlive")
                             if (timingProbe) {
                                 sentProbe.set(now)
@@ -353,7 +389,9 @@ internal class DesktopVideoBridge(
                                 "consumed" to textureStatistics.consumedFrames.get(),
                                 "maxTextureGapMs" to textureStatistics.maxGapNs.getAndSet(0) / 1_000_000.0,
                                 "textureSampling" to textureStatistics.available,
-                                "timeMs" to now))
+                                "timeMs" to now) + usage(flush = false))
+                        } catch (error: IllegalStateException) {
+                            fail(error.message ?: "私网连接中断")
                         } catch (_: IOException) { fail("桌面连接保活失败", true) }
                         catch (_: Exception) { fail("桌面连接保活失败") }
                     }
@@ -402,6 +440,7 @@ internal class DesktopVideoBridge(
                 stop()
                 runCatching { audioPlayer?.close() }
                 runCatching { tlsSocket?.close() }
+                runCatching { usage(flush = true) }
                 videoDecoder = null
                 try { decoder?.close() } catch (_: Exception) { }
                 main.post {

@@ -67,8 +67,9 @@ internal class DesktopClientIdentity(context: Context) {
         check(preferences.edit().putString(pinKey(peerId), pin).commit()) { "无法保存电脑桌面身份" }
     }
 
-    fun sslContext(peerId: String): SSLContext {
+    fun sslContext(peerId: String, requireKnown: Boolean = false): SSLContext {
         val knownPin = preferences.getString(pinKey(peerId), null)
+        check(!requireKnown || knownPin != null) { "请先在局域网打开电脑桌面并核对身份码" }
         val keys = object : X509KeyManager {
             override fun getClientAliases(type: String?, issuers: Array<out Principal>?) = arrayOf(alias)
             override fun chooseClientAlias(types: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?) = alias

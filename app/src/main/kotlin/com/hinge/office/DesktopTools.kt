@@ -46,6 +46,7 @@ fun DesktopTools(
 ) {
     var text by remember { mutableStateOf("") }
     var power by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    val profiles = if (remote.viaTunnel) linkedMapOf("dataSaver" to "省流 · 2 Mbps") + desktopProfiles else desktopProfiles
     val canControl = remote.ready && !state.viewOnly && !state.systemPending
     val canInput = canControl && !state.zoomMode
     val reducedMotion = rememberGlassReducedMotion(model.activity)
@@ -150,7 +151,7 @@ fun DesktopTools(
                                 val mbps = model.desktop.number("bitrate") / 1_000_000
                                 OriginalRow("串流画质", "帧率上限 $limit FPS · 目标码率 $mbps Mbps",
                                     action = { state.panelPage = "串流画质" },
-                                    trailing = { Text(desktopProfiles[model.desktop.text("profile")] ?: desktopProfiles.getValue("host")) })
+                                    trailing = { Text(profiles[model.desktop.text("profile")] ?: profiles.getValue("host")) })
                             }
                             toggle("缩放 / 平移画面", state.zoomMode,
                                 onChange = { remote.releaseKeys(); state.zoomMode = it },
@@ -179,10 +180,10 @@ fun DesktopTools(
                             }
                         }
                         "串流画质" -> {
-                            heading("切换时会短暂重连")
+                            heading(if (remote.viaTunnel) "切换会短暂重连，更高码率消耗更多流量" else "切换时会短暂重连")
                             group {
                                 Column(Modifier.selectableGroup()) {
-                                    desktopProfiles.forEach { (profile, label) ->
+                                    profiles.forEach { (profile, label) ->
                                         val selected = model.desktop.text("profile") == profile
                                         OriginalRow(label, modifier = Modifier.heightIn(min = 48.dp).selectable(
                                             selected, enabled = remote.desktopWatching, role = Role.RadioButton, onClick = {

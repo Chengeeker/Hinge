@@ -59,6 +59,9 @@ class RemoteController(private val model: HingeModel, val peer: Map<String, Any?
     private var stable:Job?=null
     private var retries=0
     private var starting=false
+    private var reportedError = false
+    internal val tunnel = peer["tunnel"] as? TunnelRoute
+    val viaTunnel get() = tunnel != null
     init {
         sender=scope.launch {
             try { for (event in queue) transmit(event) }
@@ -80,8 +83,8 @@ class RemoteController(private val model: HingeModel, val peer: Map<String, Any?
                         stable?.cancel()
                         stable = scope.launch { delay(10000); retries = 0 }
                     }
-                    "error"->{fail(event.text("message"));if(event["retryable"]==true)scheduleRecovery()}
-                    "stopped"->{if(!starting&&retry==null)fail("桌面共享已停止")}
+                    "error"->{reportedError=true;fail(event.text("message"));if(event["retryable"]==true)scheduleRecovery()}
+                    "stopped"->{if(!reportedError&&!starting&&retry==null)fail("桌面共享已停止")}
                 }
             }
             scope.launch{connectDesktop()}
@@ -117,23 +120,37 @@ class RemoteController(private val model: HingeModel, val peer: Map<String, Any?
             while (queue.tryReceive().isSuccess) { /* Discard input from the previous desktop session. */ }
             previousSession?.let{model.api.call("stop",mapOf("sessionId" to it),"hinge/desktop_video")}
             if (closed) return
-            val description=model.describeDesktop(peer.text("connectionId"))
-            check(description["enabled"]==true){"请在电脑的“设置 → 投屏与远控 → 手机远控电脑”开启桌面共享"}
-            check(description.number("version")==1L)
+            val port = if (tunnel != null) {
+                check(model.settings["phoneRemoteControlEnabled"] == true &&
+                    WakeOnLan.trustedComputer(model.recentDevices, peer.text("deviceId")) != null) {
+                    "请先启用手机远控并在局域网信任电脑"
+                }
+                TunnelRoute.PORT
+            } else {
+                val description=model.describeDesktop(peer.text("connectionId"))
+                check(description["enabled"]==true){"请在电脑的“设置 → 投屏与远控 → 手机远控电脑”开启桌面共享"}
+                check(description.number("version")==1L)
+                description.number("port").toInt()
+            }
             if(closed)return
             status="正在连接电脑桌面…"
+            reportedError = false
             model.desktop=emptyMap()
             val result = model.api.call("start", mapOf("host" to peer.text("remoteAddress"),
-                "port" to description.number("port").toInt(), "peerId" to peer.text("deviceId"),
+                "port" to port, "peerId" to peer.text("deviceId"), "tunnel" to tunnel,
                 "deviceId" to model.identity.text("deviceId"), "name" to model.identity.text("name"),
                 "profile" to desktopProfile, "audio" to desktopAudio), "hinge/desktop_video").asMap()
             sessionId=result.number("sessionId")
-        }catch(e:CancellationException){throw e}catch(e:Exception){fail(e.message?:"连接失败");if((e as? NativeFailure)?.details.asMap()["retryable"]==true)scheduleRecovery()}
+        }catch(e:CancellationException){throw e}catch(e:Exception){
+            fail(e.message?:"连接失败")
+            if (viaTunnel) model.desktop = mapOf("state" to "error")
+            if((e as? NativeFailure)?.details.asMap()["retryable"]==true)scheduleRecovery()
+        }
         finally{starting=false}
     }
     private fun scheduleRecovery(){
         stable?.cancel()
-        if(closed||!allowRecovery||!model.foreground||retry!=null||retries>=3||!model.isConnectionReady(peer.text("connectionId")))return
+        if(viaTunnel||closed||!allowRecovery||!model.foreground||retry!=null||retries>=3||!model.isConnectionReady(peer.text("connectionId")))return
         val wait=longArrayOf(500,1500,4000)[retries++]
         status="连接中断，正在恢复（$retries/3）…"
         retry=scope.launch{delay(wait);retry=null;connectDesktop()}

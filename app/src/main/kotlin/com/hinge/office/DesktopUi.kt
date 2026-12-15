@@ -31,7 +31,12 @@ import kotlin.math.*
 @Composable fun DesktopPage(model: HingeModel, mode: String, active: Boolean, exit: () -> Unit) {
     val desktopMode = mode == "电脑桌面"
     val selected = remember(model.selectedPeer) { model.selectedPeer.ifEmpty { model.ready.firstOrNull().orEmpty() } }
-    val options=remember(selected.text("deviceId")) { DesktopOptions().apply { mapping=mode=="游戏模式";gameHaptics=model.settings["hapticFeedbackEnabled"]!=false } }
+    val tunnel = selected["tunnel"] as? TunnelRoute
+    val options=remember(selected.text("deviceId"), tunnel) { DesktopOptions().apply {
+        mapping=mode=="游戏模式"
+        gameHaptics=model.settings["hapticFeedbackEnabled"]!=false
+        if (tunnel != null) streamProfile = "dataSaver"
+    } }
     DisposableEffect(Unit) {
         onDispose { model.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
@@ -52,7 +57,7 @@ import kotlin.math.*
     }
     var sensitivityDialog by remember{mutableStateOf(false)}
     var gameDocument by remember { mutableStateOf<PresetDocument?>(null) }
-    val remote = remember(peer.text("connectionId"), desktopMode, model.remoteRevision) {
+    val remote = remember(peer.text("connectionId"), desktopMode, model.remoteRevision, tunnel) {
         RemoteController(model, peer, desktopMode, options.streamProfile, options.streamAudio)
     }
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -164,11 +169,19 @@ import kotlin.math.*
             ) }
             if(desktopMode&&model.desktop.text("state") !in listOf("ready","stats","format"))Column(Modifier.align(Alignment.Center).padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 Text(remote.status,color=Color.White,textAlign=TextAlign.Center)
-                Spacer(Modifier.height(12.dp));TextButton(enabled=model.desktop.text("state") in listOf("error","stopped")||remote.isClosed,onClick={model.remoteRevision++}){Text("重新连接")}
+                Spacer(Modifier.height(12.dp))
+                TextButton(enabled=model.desktop.text("state") in listOf("error","stopped")||remote.isClosed,
+                    onClick={ if (tunnel == null) model.remoteRevision++ else exit() }) {
+                    Text(if (tunnel == null) "重新连接" else "返回公网远控")
+                }
             }
             if(desktopMode&&model.desktop.text("state") in listOf("ready","stats","format")){
                 val inputLabel=if(options.zoomMode)"画面缩放 / 平移" else if(options.viewOnly)"仅观看" else if(options.mapping)"按键映射 · ${if(options.gameCamera)"游戏视角" else if(options.direct&&model.desktop["absoluteMouse"]==true)"直接触控" else "鼠标指针"}" else if(options.direct&&model.desktop["absoluteMouse"]==true)"直接触控" else "鼠标指针"
-                Text(inputLabel,Modifier.align(Alignment.BottomStart).padding(start=12.dp,bottom=12.dp).background(Color.Black.copy(alpha=.54f),RoundedCornerShape(12.dp)).padding(horizontal=10.dp,vertical=6.dp),color=Color.White,style=MaterialTheme.typography.bodyMedium.flutterFontSize(12f))
+                val caption = if (tunnel == null) inputLabel else {
+                    val warning = if (model.desktop["budgetReached"] == true) " · 已达月预算" else ""
+                    "公网 · ${trafficSize(model.desktop.number("tunnelBytes"))}$warning · $inputLabel"
+                }
+                Text(caption,Modifier.align(Alignment.BottomStart).padding(start=12.dp,bottom=12.dp).background(Color.Black.copy(alpha=.54f),RoundedCornerShape(12.dp)).padding(horizontal=10.dp,vertical=6.dp),color=Color.White,style=MaterialTheme.typography.bodyMedium.flutterFontSize(12f))
                 if(options.showStats)Text(statistics.ifEmpty{remote.status},Modifier.align(Alignment.TopStart).padding(8.dp).fillMaxWidth().background(Color.Black.copy(alpha=.54f),RoundedCornerShape(8.dp)).padding(6.dp),color=Color.White,style=MaterialTheme.typography.bodyMedium.flutterFontSize(11f),maxLines=7,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
         }

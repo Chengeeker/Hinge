@@ -84,6 +84,8 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
             @Composable fun controls(){
                 if(connected&&model.connectingDevice==peer.text("deviceId"))HingeCircularProgressIndicator(Modifier.size(24.dp),strokeWidth=2.dp)
                 else if(session!=null)HingeOutlinedButton(onClick={model.disconnect(session)}){Text("断开连接")}
+                else if(!online && WakeOnLan.trustedComputer(model.recentDevices, peer.text("deviceId")) != null)
+                    WakeComputerButton(model, peer)
                 else HingeFilledButton(enabled=online&&model.connectingDevice.isEmpty(),onClick={if(peer["pairingRequired"]==true){device=peer;manual=true}else model.connectPeer(peer)}){Text(if(model.connectingDevice==peer.text("deviceId"))"连接中…" else "连接")}
             }
             OriginalCard{
@@ -125,6 +127,10 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
             val enabled=model.settings["phoneRemoteControlEnabled"]==true
             val computers=model.ready.filter{it.text("platform").contains("windows",true)}
             HingeSettingsCard { OriginalRow("启用手机远控电脑","开启后，可用此手机控制已连接的 Windows 电脑。","Icons.touch_app_outlined",trailing={Switch(enabled,{model.run{model.saveSetting("phoneRemoteControlEnabled",it)}})}) }
+            Spacer(Modifier.height(12.dp))
+            HingeSettingsCard {
+                OriginalRow("公网远控", "通过自建 Cloudflare 私网连接，查看流量和预算", "Icons.cloud_outlined", action={ open("公网远控") })
+            }
             Spacer(Modifier.height(12.dp));HingeSettingsCard {Column(Modifier.padding(16.dp)){Text("当前状态",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp));Text(if(!enabled)"已关闭" else if(computers.isEmpty())"已开启 · 等待 Windows 电脑连接" else "已开启 · ${computers.size} 台电脑在线",style=MaterialTheme.typography.bodyLarge);Spacer(Modifier.height(8.dp));Text("单指滑动移鼠标，轻点左键，双指右键/滚动。电脑桌面长按后移动可拖拽，抬手即松开。")}}
             Spacer(Modifier.height(20.dp));Text("已连接的 Windows 电脑",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp))
             if(computers.isEmpty())HingeSettingsCard {OriginalRow("没有已连接的 Windows 电脑","请先在 Hinge 首页连接电脑，再返回此处打开触控板。","Icons.computer_outlined")}
@@ -132,7 +138,7 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
                 HingeSettingsCard {
                     var menu by remember{mutableStateOf(false)}
                     OriginalRow(connectedDeviceLabel(peer, computers),"已连接 · 等待开始控制","Icons.computer_outlined",trailing={Box{IconButton(onClick={menu=true}){HIcon("Icons.more_vert","电脑设置")};ListMenu(menuHost,menu,{menu=false}){
-                        DropdownMenuItem(text={Text("清除此电脑的桌面身份")},onClick={menu=false;model.run{model.api.call("forgetPeer",mapOf("peerId" to peer.text("deviceId")),"hinge/desktop_video")}})
+                        DropdownMenuItem(text={Text("清除此电脑的桌面身份")},onClick={menu=false;model.run{model.forgetDesktopIdentity(peer.text("deviceId"))}})
                         DropdownMenuItem(text={Text("清除此电脑的已保存密钥")},onClick={menu=false;model.run{model.api.call("deleteRemoteControlKey",mapOf("peerId" to peer.text("deviceId")),"hinge/game_controls")}})
                     }}}, singleLineTitle = true)
                     FlowRow(Modifier.padding(start=16.dp,end=16.dp,bottom=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -142,6 +148,22 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
                 }
             }
             Spacer(Modifier.height(12.dp));Text("电脑端需开启桌面共享与远控。首次连接核对身份码；独立触控板仅在电脑开启可选加密时需要密钥。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            val offline = model.recentDevices.filter { peer ->
+                val id = peer.text("deviceId")
+                WakeOnLan.trustedComputer(model.recentDevices, id) != null &&
+                    computers.none { sameDeviceId(it.text("deviceId"), id) }
+            }
+            if (offline.isNotEmpty()) {
+                Spacer(Modifier.height(20.dp))
+                Text("局域网开机", Modifier.padding(horizontal=16.dp), style=MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                HingeSettingsCard {
+                    offline.forEach { peer -> key(peer.text("deviceId")) {
+                        OriginalRow(connectedDeviceLabel(peer, offline), model.wakeAddress(peer.text("deviceId")).ifBlank { "需填写有线网卡地址" },
+                            "Icons.computer_outlined", trailing={ WakeComputerButton(model, peer) }, singleLineTitle=true)
+                    } }
+                }
+            }
         }
     }
 }

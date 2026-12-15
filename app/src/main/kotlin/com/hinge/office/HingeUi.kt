@@ -409,6 +409,7 @@ private fun HingePushedPage(model: HingeModel, route: String, active: Boolean, o
                 "无线 ADB" -> WirelessAdbPage(model)
                 "剪贴板同步" -> ClipboardSyncPage(model, open)
                 "手机控制电脑" -> PhoneRemoteSettings(model, open)
+                "公网远控" -> TunnelSettings(model, active, open)
                 "连接与保活" -> OriginalKeepAlive(model)
                 "手机互传" -> PhoneSharingSettings(model)
                 "短信同步" -> OriginalSms(model)

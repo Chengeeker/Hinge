@@ -14,24 +14,28 @@ public sealed partial class MainWindow
     private X509Certificate2? _desktopCertificate;
     private readonly SemaphoreSlim _desktopLifecycle = new(1, 1);
     private bool _desktopToggleChanging;
-    private bool _desktopSharingClosed;
-    private bool _desktopSharingEnabled = LoadDesktopSharingEnabled();
+    private bool _desktopSettingsBusy;
+    private volatile bool _desktopSharingClosed;
+    private volatile bool _desktopSharingEnabled = LoadDesktopFlag(DesktopSharingEnabledSettingName);
+    private volatile bool _desktopTunnelEnabled = LoadDesktopFlag(DesktopTunnelEnabledSettingName);
+    private string? _desktopTunnelError;
     private string? _desktopSharingError;
     private string? _desktopEncoderStatus;
     private DesktopVideoSettings _desktopVideoSettings = LoadDesktopVideoSettings();
 
     private const string DesktopSharingEnabledSettingName = "DesktopSharingEnabled";
+    private const string DesktopTunnelEnabledSettingName = "DesktopTunnelEnabled";
     private const string DesktopVideoSettingsSettingName = "DesktopVideoSettingsV1";
 
-    private static bool LoadDesktopSharingEnabled()
+    private static bool LoadDesktopFlag(string name)
     {
-        if (ReadUserSetting(DesktopSharingEnabledSettingName) is int registryValue)
-            return registryValue != 0;
+        if (ReadUserSetting(name) is int registryValue)
+            return registryValue == 1;
         try
         {
-            if (ApplicationData.Current.LocalSettings.Values[DesktopSharingEnabledSettingName] is bool value)
+            if (ApplicationData.Current.LocalSettings.Values[name] is bool value)
             {
-                WriteUserSetting(DesktopSharingEnabledSettingName, value ? 1 : 0);
+                WriteUserSetting(name, value ? 1 : 0);
                 return value;
             }
         }
@@ -39,10 +43,10 @@ public sealed partial class MainWindow
         return false;
     }
 
-    private static void SaveDesktopSharingEnabled(bool value)
+    private static void SaveDesktopFlag(string name, bool value)
     {
-        WriteUserSetting(DesktopSharingEnabledSettingName, value ? 1 : 0);
-        try { ApplicationData.Current.LocalSettings.Values[DesktopSharingEnabledSettingName] = value; }
+        WriteUserSetting(name, value ? 1 : 0);
+        try { ApplicationData.Current.LocalSettings.Values[name] = value; }
         catch { }
     }
 
@@ -71,6 +75,18 @@ public sealed partial class MainWindow
         _sessionManager.ActiveConnections.Any(connection => connection.State == SessionState.Connected &&
             connection.RemoteDeviceId == id && string.Equals(connection.PeerInfo?.Platform, "android", StringComparison.OrdinalIgnoreCase));
 
+    // The dedicated listener also requires the certificate pinned during a LAN desktop session.
+    private bool IsDesktopTunnelPeerAllowed(string id) =>
+        !_desktopSharingClosed && _desktopSharingEnabled && _desktopTunnelEnabled && _trustStore.IsTrusted(id);
+
+    private void SetDesktopSettingsBusy(RemoteInputSettingsPage page, bool busy)
+    {
+        _desktopSettingsBusy = busy;
+        page.ApplyDesktopVideo.IsEnabled = page.ShareDesktop.IsEnabled = page.ResetDesktopPeers.IsEnabled = !busy;
+        page.RefreshDesktopMonitors.IsEnabled = !busy;
+        page.StopDesktop.IsEnabled = page.AllowDesktopTunnel.IsEnabled = !busy && _desktopMediaServer != null;
+    }
+
     private void ConfigureDesktopSharing(RemoteInputSettingsPage page)
     {
         page.DesktopFps.Value = _desktopVideoSettings.FramesPerSecond;
@@ -91,9 +107,7 @@ public sealed partial class MainWindow
         _ = RefreshDesktopMonitorsAsync(page);
         page.ApplyDesktopVideo.Click += async (_, _) =>
         {
-            page.ApplyDesktopVideo.IsEnabled = page.ShareDesktop.IsEnabled = false;
-            page.StopDesktop.IsEnabled = page.ResetDesktopPeers.IsEnabled = false;
-            page.RefreshDesktopMonitors.IsEnabled = false;
+            SetDesktopSettingsBusy(page, true);
             try
             {
                 if (page.DesktopMonitor.SelectedItem is not ComboBoxItem { Tag: DesktopMonitor monitor })
@@ -116,26 +130,36 @@ public sealed partial class MainWindow
                 UpdateDesktopSharingUi();
             }
             catch (Exception error) { page.DesktopStatus.Text = "画质设置未能应用：" + error.Message; }
-            finally
-            {
-                page.ApplyDesktopVideo.IsEnabled = page.ShareDesktop.IsEnabled = page.ResetDesktopPeers.IsEnabled = true;
-                page.RefreshDesktopMonitors.IsEnabled = true;
-                page.StopDesktop.IsEnabled = _desktopMediaServer != null;
-            }
+            finally { SetDesktopSettingsBusy(page, false); }
         };
         page.ShareDesktop.IsOn = _desktopSharingEnabled;
+        page.AllowDesktopTunnel.Toggled += async (_, _) =>
+        {
+            if (_desktopToggleChanging || _desktopSettingsBusy) return;
+            await ChangeDesktopTunnelAsync(page, page.AllowDesktopTunnel.IsOn);
+        };
+        page.Loaded += (_, _) =>
+        {
+            if (_desktopTunnelEnabled) _ = RefreshDesktopTunnelRoutesAsync(page);
+        };
         page.StopDesktop.Click += async (_, _) =>
         {
-            SetDesktopSharingEnabled(false);
-            await StopDesktopSharingAsync();
+            SetDesktopSettingsBusy(page, true);
+            try
+            {
+                SetDesktopSharingEnabled(false);
+                await StopDesktopSharingAsync();
+            }
+            finally { SetDesktopSettingsBusy(page, false); }
         };
         page.ResetDesktopPeers.Click += async (_, _) =>
         {
             var dialog = new ContentDialog { Title = "清除手机桌面身份？",
-                Content = "当前桌面共享会停止，下次手机连接需重新在两端核对身份码。",
+                Content = "桌面共享和公网远控会关闭。下次请在局域网内重新核对身份码。",
                 PrimaryButtonText = "清除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
                 XamlRoot = ((FrameworkElement)Content).XamlRoot };
             if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
+            SetDesktopSettingsBusy(page, true);
             try
             {
                 SetDesktopSharingEnabled(false);
@@ -144,11 +168,12 @@ public sealed partial class MainWindow
                 page.DesktopStatus.Text = "已清除手机身份，重新开启共享后核对身份码。";
             }
             catch (Exception error) { page.DesktopStatus.Text = "无法清除桌面身份：" + error.Message; }
+            finally { SetDesktopSettingsBusy(page, false); }
         };
         page.ShareDesktop.Toggled += async (_, _) =>
         {
             if (_desktopToggleChanging) return;
-            page.ShareDesktop.IsEnabled = false;
+            SetDesktopSettingsBusy(page, true);
             try
             {
                 if (page.ShareDesktop.IsOn) await StartDesktopSharingAsync();
@@ -164,7 +189,7 @@ public sealed partial class MainWindow
                 _desktopToggleChanging = true; page.ShareDesktop.IsOn = false; _desktopToggleChanging = false;
                 page.DesktopStatus.Text = "桌面共享无法启动：" + exception.Message;
             }
-            finally { page.ShareDesktop.IsEnabled = true; }
+            finally { SetDesktopSettingsBusy(page, false); }
         };
         UpdateDesktopSharingUi();
     }
@@ -191,7 +216,59 @@ public sealed partial class MainWindow
             }
         }
         catch (Exception error) { page.DesktopStatus.Text = "无法刷新显示器：" + error.Message; }
-        finally { page.RefreshDesktopMonitors.IsEnabled = page.ApplyDesktopVideo.IsEnabled = true; }
+        finally { page.RefreshDesktopMonitors.IsEnabled = page.ApplyDesktopVideo.IsEnabled = !_desktopSettingsBusy; }
+    }
+
+    private async Task ChangeDesktopTunnelAsync(RemoteInputSettingsPage page, bool enabled)
+    {
+        SetDesktopSettingsBusy(page, true);
+        try
+        {
+            if (enabled)
+            {
+                UpdateDesktopSharingUi();
+                var dialog = new ContentDialog
+                {
+                    Title = "允许通过私网隧道远控？",
+                    Content = $"仅允许已在局域网核对过桌面身份的受信手机。请自行配置 Cloudflare Tunnel 和 WARP，电脑将监听 TCP {DesktopMediaServer.TunnelPort}。\n\n" +
+                        "远控会消耗电脑上行和手机流量。按 2 Mbps 视频估算，每小时约 0.9 GB，音频和网络开销另计，运营商可能收费。\n\n" +
+                        "启用会中断当前观看。退出后重新启动 Hinge 会恢复此设置，关闭桌面共享会同时关闭公网远控。",
+                    PrimaryButtonText = "允许", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+                    XamlRoot = ((FrameworkElement)Content).XamlRoot,
+                };
+                if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
+            }
+            if (_desktopSharingClosed || !_desktopSharingEnabled || _desktopMediaServer == null) return;
+            _desktopTunnelError = null;
+            _desktopTunnelEnabled = enabled;
+            if (!enabled) SaveDesktopFlag(DesktopTunnelEnabledSettingName, false);
+            await StopDesktopSharingAsync();
+            await StartDesktopSharingAsync();
+        }
+        catch (Exception error)
+        {
+            if (_desktopMediaServer == null) SetDesktopSharingEnabled(false);
+            _desktopTunnelError = "无法更改公网远控设置，请重新开启桌面共享。" + error.Message;
+        }
+        finally
+        {
+            SetDesktopSettingsBusy(page, false);
+            UpdateDesktopSharingUi();
+        }
+    }
+
+    private static async Task RefreshDesktopTunnelRoutesAsync(RemoteInputSettingsPage page)
+    {
+        try
+        {
+            var routes = await Task.Run(() => NetworkInterfaceHelper.GetPhysicalLanEndpoints()
+                .Select(endpoint => endpoint.Address).Where(NetworkInterfaceHelper.IsPrivateIPv4)
+                .Distinct().Select(address => $"{address}/32").ToArray());
+            page.DesktopTunnelRoutes.Text = routes.Length == 0
+                ? "未找到私网 IPv4 地址，请检查电脑网络。"
+                : "本机可选路由　" + string.Join("、", routes);
+        }
+        catch { page.DesktopTunnelRoutes.Text = "无法读取网卡，请在 Windows 网络设置中确认私网 IPv4 地址。"; }
     }
 
     private async Task StartDesktopSharingAsync()
@@ -200,7 +277,9 @@ public sealed partial class MainWindow
         try
         {
             if (_desktopSharingClosed || _desktopMediaServer != null) return;
+            if (!_desktopSharingEnabled) _desktopTunnelEnabled = false;
             _desktopSharingError = null;
+            _desktopTunnelError = null;
             _desktopEncoderStatus = null;
             _desktopCertificate = await DesktopCertificateStore.LoadOrCreateAsync();
             var source = new NativeDesktopVideoSource();
@@ -219,7 +298,7 @@ public sealed partial class MainWindow
                 {
                     try { DesktopSystemActions.Execute(action); }
                     catch (Exception error) { throw new IOException("系统操作未能执行：" + error.Message, error); }
-                });
+                }, isTrustedTunnelPeer: _desktopTunnelEnabled ? IsDesktopTunnelPeerAllowed : null);
             source.EncoderSelected += (_, message) => DispatcherQueue.TryEnqueue(() =>
             {
                 if (_desktopMediaServer != server) return;
@@ -242,6 +321,12 @@ public sealed partial class MainWindow
             });
             try { server.Start(); _desktopMediaServer = server; }
             catch { await server.DisposeAsync(); throw; }
+            if (_desktopTunnelEnabled && !server.TunnelListening)
+            {
+                _desktopTunnelEnabled = false;
+                _desktopTunnelError = $"无法监听 TCP {DesktopMediaServer.TunnelPort}，请检查端口占用后重新开启公网远控。局域网共享仍可用。";
+            }
+            SaveDesktopFlag(DesktopTunnelEnabledSettingName, _desktopTunnelEnabled);
             SetDesktopSharingEnabled(true);
             UpdateDesktopSharingUi();
         }
@@ -268,8 +353,20 @@ public sealed partial class MainWindow
         if (_remoteInputSettingsPage is not { } page) return;
         _desktopToggleChanging = true;
         page.ShareDesktop.IsOn = _desktopSharingEnabled;
+        page.AllowDesktopTunnel.IsOn = _desktopSharingEnabled && _desktopTunnelEnabled;
         _desktopToggleChanging = false;
-        page.StopDesktop.IsEnabled = _desktopMediaServer != null;
+        page.StopDesktop.IsEnabled = page.AllowDesktopTunnel.IsEnabled = !_desktopSettingsBusy && _desktopMediaServer != null;
+        bool listening = _desktopTunnelEnabled && _desktopMediaServer?.TunnelListening == true;
+        if (listening && page.DesktopTunnelSetup.Visibility != Visibility.Visible)
+            _ = RefreshDesktopTunnelRoutesAsync(page);
+        page.DesktopTunnelSetup.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
+        page.DesktopTunnelStatus.Text = _desktopTunnelError ?? (!_desktopSharingEnabled
+            ? "请先开启桌面共享，并在局域网内与手机核对桌面身份。"
+            : !_desktopTunnelEnabled
+            ? "通过自建 Cloudflare Tunnel 和 WARP 远控，仅限已核验桌面身份的手机。连接会消耗流量。"
+            : !listening ? "正在等待桌面共享服务启动。"
+            : _desktopMediaServer?.ActiveTunnel == true ? "正在通过公网远控端口共享桌面，持续消耗网络流量。"
+            : $"本机正在监听 TCP {DesktopMediaServer.TunnelPort}，请用手机验证隧道连通性。");
         page.DesktopEncoderStatus.Text = _desktopMediaServer == null ? "未启动桌面编码" :
             _desktopEncoderStatus == null ? "手机连接后显示实际编码器；优先硬件编码，不可用时自动回退。" :
             "实际编码器：" + _desktopEncoderStatus.Replace("encoder=", "").Replace(" hardware=1", " · 硬件编码").Replace(" hardware=0", " · 软件编码").Replace(" dimensions=", " · ").Replace(" fps=", " · 目标 FPS ");
@@ -283,7 +380,13 @@ public sealed partial class MainWindow
     private void SetDesktopSharingEnabled(bool enabled)
     {
         _desktopSharingEnabled = enabled;
-        SaveDesktopSharingEnabled(enabled);
+        if (!enabled)
+        {
+            _desktopTunnelEnabled = false;
+            _desktopTunnelError = null;
+            SaveDesktopFlag(DesktopTunnelEnabledSettingName, false);
+        }
+        SaveDesktopFlag(DesktopSharingEnabledSettingName, enabled);
         UpdateDesktopSharingUi();
     }
 

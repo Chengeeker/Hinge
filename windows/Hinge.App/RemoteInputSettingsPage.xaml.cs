@@ -11,6 +11,10 @@ public sealed partial class RemoteInputSettingsPage : Page
     public ToggleSwitch AllowRemoteInput => AllowRemoteInputToggle;
     public ToggleSwitch RequireEncryption => RequireEncryptionToggle;
     public ToggleSwitch ShareDesktop => ShareDesktopToggle;
+    public ToggleSwitch AllowDesktopTunnel => AllowDesktopTunnelToggle;
+    public TextBlock DesktopTunnelStatus => DesktopTunnelStatusText;
+    public StackPanel DesktopTunnelSetup => DesktopTunnelSetupPanel;
+    public TextBlock DesktopTunnelRoutes => DesktopTunnelRoutesText;
     public CheckBox ShareDesktopAudio => ShareDesktopAudioCheckBox;
     public TextBlock DesktopStatus => DesktopStatusText;
     public TextBlock DesktopEncoderStatus => DesktopEncoderStatusText;

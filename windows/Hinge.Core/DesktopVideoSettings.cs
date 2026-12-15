@@ -6,6 +6,7 @@ public sealed record DesktopVideoSettings(int Monitor = 0, int FramesPerSecond =
 {
     public DesktopVideoSettings ForProfile(string profile) => profile switch
     {
+        "dataSaver" => this with { FramesPerSecond = 30, LongestEdge = 1280, Bitrate = 2_000_000 },
         "clear" => this with { FramesPerSecond = 30, LongestEdge = 1920, Bitrate = 12_000_000 },
         "balanced" => this with { FramesPerSecond = 60, LongestEdge = 1920, Bitrate = 8_000_000 },
         "smooth" => this with { FramesPerSecond = 60, LongestEdge = 1280, Bitrate = 5_000_000 },

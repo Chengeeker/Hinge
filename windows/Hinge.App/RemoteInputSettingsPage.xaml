@@ -42,7 +42,15 @@
                         <ToggleSwitch x:Name="ShareDesktopToggle" Header="允许手机查看电脑桌面" OnContent="已开启" OffContent="已关闭" AutomationProperties.AutomationId="RemoteInputSettingsPage.ShareDesktop" />
                         <TextBlock x:Name="DesktopStatusText" Text="桌面共享已关闭" Style="{StaticResource HingeM3BodyStyle}" TextWrapping="Wrap" />
                         <TextBlock x:Name="DesktopEncoderStatusText" Text="未启动桌面编码" Style="{StaticResource HingeM3BodyVariantStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="首次连接在两端核对身份码，后续复用已确认身份。关闭应用会停止共享；鼠标操作仍需开启上方远控开关。" Style="{StaticResource HingeM3BodyVariantStyle}" TextWrapping="Wrap" />
+                        <TextBlock Text="首次连接在两端核对身份码，后续复用已确认身份。退出应用会停止共享，鼠标操作仍需开启上方远控开关。" Style="{StaticResource HingeM3BodyVariantStyle}" TextWrapping="Wrap" />
+                        <ToggleSwitch x:Name="AllowDesktopTunnelToggle" Header="允许公网远控" OnContent="已开启" OffContent="已关闭" IsEnabled="False" AutomationProperties.AutomationId="RemoteInputSettingsPage.AllowDesktopTunnel" />
+                        <TextBlock x:Name="DesktopTunnelStatusText" Style="{StaticResource HingeM3BodyStyle}" TextWrapping="Wrap" AutomationProperties.AutomationId="RemoteInputSettingsPage.DesktopTunnelStatus" />
+                        <StackPanel x:Name="DesktopTunnelSetupPanel" Spacing="6" Visibility="Collapsed">
+                            <TextBlock Text="在电脑运行 cloudflared，给这台电脑添加一条 /32 私网路由。在 Gateway 中仅允许本人访问该地址的 TCP 52839，阻止其他访问。请勿向公网映射端口。" TextWrapping="Wrap" Style="{StaticResource HingeM3BodyVariantStyle}" />
+                            <TextBlock x:Name="DesktopTunnelRoutesText" IsTextSelectionEnabled="True" Style="{StaticResource HingeM3BodyStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="手机登录同一组织的 Cloudflare One Client（WARP），让上述地址走隧道。在 Hinge 中选择这台电脑，输入不带 /32 的地址。更改开关会中断当前观看。" TextWrapping="Wrap" Style="{StaticResource HingeM3BodyVariantStyle}" />
+                            <HyperlinkButton Content="Cloudflare 私网配置指南" NavigateUri="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/private-net/cloudflared/connect-cidr/" Foreground="{ThemeResource HingeM3PrimaryBrush}" />
+                        </StackPanel>
                         <ComboBox x:Name="DesktopMonitorCombo" Header="共享的显示器" PlaceholderText="正在读取显示器…" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="RemoteInputSettingsPage.DesktopMonitor">
                             <ComboBox.Resources>
                                 <ResourceDictionary>

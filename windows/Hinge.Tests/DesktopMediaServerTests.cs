@@ -16,6 +16,7 @@ public class DesktopMediaServerTests
     [InlineData(true, true, "smooth", 1280)]
     [InlineData(true, false, "clear", 1920)]
     [InlineData(false, true, "unsupported", 2560)]
+    [InlineData(false, false, "dataSaver", 2560)]
     public async Task AuthorizedViewerReceivesOnlyNegotiatedMedia(bool requestsAudio, bool allowsAudio, string requestedProfile, int edge)
     {
         using var certificate = CreateCertificate("server", "1.3.6.1.5.5.7.3.1");
@@ -35,6 +36,7 @@ public class DesktopMediaServerTests
         try
         {
             server.Start();
+            Assert.False(server.TunnelListening);
             using var socket = new TcpClient();
             await socket.ConnectAsync("127.0.0.1", server.Port, timeout.Token);
             using var tls = await ConnectAsync(socket, identity, timeout.Token);
@@ -43,7 +45,9 @@ public class DesktopMediaServerTests
             using var ready = await ReadAsync(tls, timeout.Token);
             Assert.True(ready.RootElement.GetProperty("qualityProfiles").GetBoolean());
             Assert.Equal(edge, ready.RootElement.GetProperty("longestEdge").GetInt32());
-            Assert.Equal(requestedProfile == "unsupported" ? "host" : requestedProfile, ready.RootElement.GetProperty("profile").GetString());
+            Assert.Equal(requestedProfile is "unsupported" or "dataSaver" ? "host" : requestedProfile, ready.RootElement.GetProperty("profile").GetString());
+            Assert.False(ready.RootElement.GetProperty("tunnel").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, ready.RootElement.GetProperty("wakeOnLan").ValueKind);
             Assert.Equal(allowsAudio, ready.RootElement.GetProperty("audioAvailable").GetBoolean());
             Assert.Equal(allowsAudio && requestsAudio, ready.RootElement.GetProperty("audio").GetBoolean());
             Assert.True((await DesktopVideoProtocol.ReadAsync(tls, timeout.Token))!.IsVideoFrame);
@@ -57,6 +61,102 @@ public class DesktopMediaServerTests
             Assert.False(echo.IsVideoFrame);
         }
         finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task TunnelRequiresLocalPinAndRevocableTrustWithoutAnOrdinarySession()
+    {
+        using var certificate = CreateCertificate("server", "1.3.6.1.5.5.7.3.1");
+        using var identity = CreateCertificate("client", "1.3.6.1.5.5.7.3.2");
+        using var changed = CreateCertificate("changed", "1.3.6.1.5.5.7.3.2");
+        string path = Path.Combine(Path.GetTempPath(), "HingeTunnel-" + Guid.NewGuid().ToString("N") + ".json");
+        string pin = DesktopPeerIdentity.Fingerprint(identity.RawData);
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new Dictionary<string, string>
+            { ["phone"] = pin, ["removed"] = pin }));
+        var trust = new TrustStore(path + ".trust");
+        trust.AddOrUpdate(new TrustedDevice { DeviceId = "phone", Name = "Phone" });
+        trust.AddOrUpdate(new TrustedDevice { DeviceId = "unpaired", Name = "Unpaired" });
+        var injector = new MockInputInjector();
+        using var manager = new RemoteInputManager(injector, trust, enabled: true);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var token = timeout.Token;
+        int approvals = 0, prepared = 0;
+        DesktopMediaServer CreateServer() => new(certificate, _ => false,
+            (_, _) => { Interlocked.Increment(ref approvals); return Task.FromResult(false); },
+            (id, request, ct) =>
+            {
+                Interlocked.Increment(ref prepared);
+                Assert.True(request.Tunnel);
+                var settings = new DesktopVideoSettings().ForProfile(request.Profile);
+                return ValueTask.FromResult(new DesktopStreamViewer(Frames(() => { }, ct),
+                    manager.BeginAuthenticatedControl(id), settings));
+            }, path, _ => { }, isTrustedTunnelPeer: trust.IsTrusted);
+        await using var server = CreateServer();
+        try
+        {
+            server.Start();
+            Assert.True(server.TunnelListening);
+            Assert.NotEqual(DesktopMediaServer.TunnelPort, server.Port);
+            await using (var conflict = CreateServer())
+            {
+                conflict.Start();
+                Assert.False(conflict.TunnelListening);
+                Assert.True(conflict.Port > 0);
+            }
+
+            async Task RejectAsync(string id, X509Certificate2 cert, bool tunnel = true,
+                bool verifyIdentity = false, int port = DesktopMediaServer.TunnelPort)
+            {
+                var idle = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Idle(object? sender, EventArgs args) => idle.TrySetResult(true);
+                server.StatusChanged += Idle;
+                try
+                {
+                    using var socket = new TcpClient();
+                    await socket.ConnectAsync("127.0.0.1", port, token);
+                    using var tls = await ConnectAsync(socket, cert, token);
+                    await SendAsync(tls, new { version = 1, deviceId = id, name = "Phone", tunnel, verifyIdentity }, token);
+                    Assert.Equal(0, await tls.ReadAsync(new byte[1], token));
+                    await idle.Task.WaitAsync(token);
+                }
+                finally { server.StatusChanged -= Idle; }
+            }
+
+            await RejectAsync("unpaired", identity);
+            await RejectAsync("phone", changed);
+            await RejectAsync("removed", identity);
+            await RejectAsync("phone", identity, verifyIdentity: true);
+            await RejectAsync("phone", identity, tunnel: false);
+            await RejectAsync("phone", identity, port: server.Port);
+            Assert.Equal(0, approvals);
+            Assert.Equal(0, prepared);
+
+            using var socket = new TcpClient();
+            await socket.ConnectAsync("127.0.0.1", DesktopMediaServer.TunnelPort, token);
+            using var tls = await ConnectAsync(socket, identity, token);
+            await SendAsync(tls, new { version = 1, deviceId = "phone", name = "Phone", tunnel = true,
+                mediaHeartbeat = true, wakeOnLan = true, profile = "dataSaver" }, token);
+            using var ready = await ReadAsync(tls, token);
+            Assert.True(ready.RootElement.GetProperty("tunnel").GetBoolean());
+            Assert.True(ready.RootElement.GetProperty("canControl").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, ready.RootElement.GetProperty("wakeOnLan").ValueKind);
+            Assert.Equal("dataSaver", ready.RootElement.GetProperty("profile").GetString());
+            Assert.Equal(2_000_000, ready.RootElement.GetProperty("bitrate").GetInt32());
+            Assert.Equal(1280, ready.RootElement.GetProperty("longestEdge").GetInt32());
+            Assert.Equal(30, ready.RootElement.GetProperty("framesPerSecond").GetInt32());
+            Assert.True((await DesktopVideoProtocol.ReadAsync(tls, token))!.IsVideoFrame);
+            Assert.True(server.ActiveTunnel);
+            Assert.Equal(1, prepared);
+            await SendAsync(tls, new { action = "input", data = Convert.ToBase64String(new RemoteInputEvent
+                { ActionType = RemoteActionType.MouseMove, DeltaX = 21, DeltaY = -3 }.Serialize()) }, token);
+            while (injector.LastMoveX != 21) await Task.Delay(10, token);
+            Assert.Equal(-3, injector.LastMoveY);
+            Assert.True(trust.Revoke("phone"));
+            // The next outbound packet must re-check trust even if the viewer never sends another input.
+            Assert.Null(await DesktopVideoProtocol.ReadAsync(tls, token));
+            Assert.Equal(0, approvals);
+        }
+        finally { File.Delete(path); File.Delete(path + ".trust"); }
     }
 
     private static async IAsyncEnumerable<DesktopVideoPacket> AudioFrames([EnumeratorCancellation] CancellationToken token)

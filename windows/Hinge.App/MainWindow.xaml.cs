@@ -1309,12 +1309,12 @@ public sealed partial class MainWindow : Window
             : Visibility.Collapsed;
         page.Status.Text = summary;
         page.StatusDetails.Text = !_remoteInputManager.Enabled
-            ? "当前已拒绝所有手机远控请求。打开上方开关后，已连接的 Android 手机可请求开始控制。"
+            ? "手机无法操作电脑。桌面共享开启时，已获授权的手机仍可观看。"
+            : deviceName != null && _remoteInputManager.ActiveControlEncrypted
+                ? $"“{deviceName}”正在通过加密连接控制电脑。关闭远控会结束控制。"
             : !_remoteInputManager.EncryptionRequired
-                ? "远控已开启，但指令未加密。仅在你信任的局域网使用；切换加密模式会结束当前控制并要求手机重新连接。"
-            : deviceName == null
-                ? "远控已允许，正在等待已连接的 Android 手机打开触控板。"
-                : $"当前由“{deviceName}”控制。手机退出触控板或连接断开后，会自动结束控制。";
+                ? "独立触控板和游戏模式的指令未加密，请仅在可信局域网使用。电脑桌面的画面和操作始终加密。"
+                : "远控已允许，等待手机打开电脑桌面或触控板。";
     }
 
     private string GetRemoteInputSettingsSummary() =>
@@ -1322,7 +1322,7 @@ public sealed partial class MainWindow : Window
             ? "已关闭"
             : _remoteInputManager.ActiveDeviceName is { } deviceName
                 ? $"正在由 {deviceName} 控制{(_remoteInputManager.ActiveControlEncrypted ? "（已加密）" : "（局域网未加密）")}"
-                : $"已开启，等待手机控制{(_remoteInputManager.EncryptionRequired ? string.Empty : "（局域网未加密）")}";
+                : $"已开启，等待手机控制{(_remoteInputManager.EncryptionRequired ? string.Empty : "（独立触控板未加密）")}";
 
     private void ConfigureWindowsSettingsPage(WindowsSettingsPage page)
     {
@@ -2139,6 +2139,7 @@ public sealed partial class MainWindow : Window
 
     private IEnumerable<string> ProtectedHistoryDeviceIds() =>
         _sessionManager.ActiveConnections.Select(connection => connection.RemoteDeviceId ?? "")
+            .Append(_desktopMediaServer?.ActiveDeviceId ?? "")
             .Concat(_pendingFileSendStore.GetAll().Select(task => task.DeviceId))
             .Concat(_transferHistoryStore.GetAll().Where(record => record.CanCancel).Select(record => record.DeviceId));
 
@@ -5248,6 +5249,9 @@ public sealed partial class MainWindow : Window
             string.Equals(device.DeviceId, WirelessAdbClient.LoadHingeDeviceId(), StringComparison.OrdinalIgnoreCase))
             recovery.Cancel();
         _manualDisconnectSuppressedDeviceIds[device.DeviceId] = 0;
+        if (_desktopMediaServer is { } server &&
+            string.Equals(server.ActiveDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
+            server.DisconnectViewer();
         if (_bleRecovery is { } bleRecovery &&
             string.Equals(bleRecovery.DeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
         {

@@ -58,6 +58,10 @@ public static class NetworkInterfaceHelper
         return false;
     }
 
+    /// <summary>Only RFC 1918 host addresses, excluding loopback, link-local and public ranges.</summary>
+    public static bool IsPrivateIPv4(IPAddress address) =>
+        address.GetAddressBytes() is [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _];
+
     /// <summary>
     /// Checks whether an IPv4 address belongs to a virtual, loopback, APIPA, or RFC 2544 benchmark range.
     /// </summary>

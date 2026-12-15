@@ -20,6 +20,9 @@ class CompanionAssociationTest {
     private val address = "12:34:56:78:9A:BC"
 
     @Before fun setUp() {
+        // Robolectric can reuse the Kotlin singleton even when it replaces the application.
+        HingeCompanionManager.resetWakeHistory()
+        HingeForegroundService.current = null
         context = ApplicationProvider.getApplicationContext()
         shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP, true)
         manager = context.getSystemService(CompanionDeviceManager::class.java)
@@ -46,6 +49,9 @@ class CompanionAssociationTest {
         HingeCompanionManager.requestBleWake(context, file = true)
         HingeCompanionManager.requestBleWake(context)
         assertNull(app.nextStartedService)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(8))
+        HingeCompanionManager.requestBleWake(context, file = true)
+        assertEquals(HingeForegroundService.ACTION_WAKE, app.nextStartedService?.action)
     }
 
     @Test fun restoredAddressDoesNotClaimSystemAssociation() {

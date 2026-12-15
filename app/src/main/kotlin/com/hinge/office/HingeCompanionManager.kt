@@ -22,6 +22,12 @@ object HingeCompanionManager {
     private var lastBleWakeAt: Long? = null
     private var lastFileWakeAt: Long? = null
 
+    // A newly selected computer must never inherit the previous computer's suppression window.
+    internal fun resetWakeHistory() {
+        lastBleWakeAt = null
+        lastFileWakeAt = null
+    }
+
     fun isSupported(context: Context): Boolean {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             context.packageManager.hasSystemFeature(
@@ -72,10 +78,9 @@ object HingeCompanionManager {
         val cleanAddress = associatedAddresses(context)
             ?.firstOrNull { it.equals(address.trim(), ignoreCase = true) } ?: return false
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-        if (Build.VERSION.SDK_INT >= 34 &&
-            !cleanAddress.equals(preferences.getString(ADDRESS_KEY, null), ignoreCase = true)
-        ) {
-            HingeBleWakeReceiver.stop(context)
+        if (!cleanAddress.equals(preferences.getString(ADDRESS_KEY, null), ignoreCase = true)) {
+            resetWakeHistory()
+            if (Build.VERSION.SDK_INT >= 34) HingeBleWakeReceiver.stop(context)
         }
         preferences
             .edit()
@@ -138,6 +143,7 @@ object HingeCompanionManager {
                 .remove(PAYLOAD_KEY)
                 .remove(PAYLOAD_ASSOCIATION_KEY)
                 .apply()
+            resetWakeHistory()
             HingeDiagnostics.from(context).log(
                 "companion_association_removed",
                 mapOf("address" to address),

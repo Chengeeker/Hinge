@@ -396,7 +396,7 @@ class HingeNativeConnectionBroker(
         ensureListener()
         diagnostics.log("connection_wake_requested", mapOf("reason" to reason))
         if (reason == HingeCompanionManager.BLE_WAKE_REASON ||
-            (HingeStandby.active && reason == HingeCompanionManager.BT_WAKE_REASON)) {
+            reason == HingeCompanionManager.BT_WAKE_REASON) {
             connections.values.forEach { connection ->
                 val peerId = connection.peer?.deviceId
                 if (peerId != null && !isManuallyDisconnected(peerId)) {
@@ -678,9 +678,9 @@ class HingeNativeConnectionBroker(
             ),
         )
         val original = diagnostics.read()
-        return if (HingeStandby.active) {
-            "hinge_standby v2 armed=" + HingeStandby.armed + " idle=" + lowPowerStandby + "\n" + original
-        } else original
+        return "hinge_core armed=" + HingeStandby.armed + " idle=" + lowPowerStandby +
+            " systemOptIn=" + HingeStandby.active + " lastSystemWake=" + HingeStandby.lastSystemWake +
+            "\n" + original
     }
 
     fun listenerStatus(): Map<String, Any?> = synchronized(listenerLock) { mapOf("listening" to (listener != null), "error" to listenerError) }

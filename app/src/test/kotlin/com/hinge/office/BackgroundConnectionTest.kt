@@ -88,9 +88,9 @@ class BackgroundConnectionTest {
         settings.edit().putBoolean("persistent_notification_enabled", false)
             .putBoolean("overlay_keep_alive_enabled", false).commit()
         val before = settings.all.toMap()
-        ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", true)
+        assertFalse(HingeStandby.loaded)
+        assertFalse(HingeStandby.active)
         try {
-            assertTrue(HingeStandby.setEnabled(service, true))
             HingeStandby.registered(HingeWakeProtocol.FILTER_DATA + byteArrayOf(1,1,2,3,4,5,6,7,8))
             assertEquals(30_000L, HingeStandby.windowMs)
             shadowOf(power).setIsInteractive(false)
@@ -109,8 +109,7 @@ class BackgroundConnectionTest {
             assertFalse(service.inStandby())
             assertEquals(before, settings.all)
         } finally {
-            HingeStandby.setEnabled(service, false)
-            ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", false)
+            HingeStandby.registered(null)
         }
     }
 
@@ -124,6 +123,7 @@ class BackgroundConnectionTest {
         policy.edit().putBoolean("enabled", true).commit()
         assertFalse(HingeStandby.loaded)
         assertFalse(HingeStandby.setEnabled(service, true))
+        assertFalse(HingeSystemWakeReceiver.hasConsent(service))
         assertFalse(HingeStandby.active)
         assertTrue(HingeStandby.persistentNotificationEnabled(service))
         assertTrue(HingeStandby.overlayKeepAliveEnabled(service))
@@ -135,6 +135,7 @@ class BackgroundConnectionTest {
         try {
             assertTrue(HingeStandby.setEnabled(service, true))
             assertTrue(HingeStandby.active)
+            assertTrue(HingeSystemWakeReceiver.hasConsent(service))
             assertFalse(HingeStandby.persistentNotificationEnabled(service))
             assertFalse(HingeStandby.overlayKeepAliveEnabled(service))
             assertNull(get<Any?>(service, "standbyCheckRunnable"))
@@ -146,8 +147,10 @@ class BackgroundConnectionTest {
             HingeStandby.registered(payload) // Late callback from the host's normal scan.
             assertTrue(HingeStandby.loaded)
             assertFalse(HingeStandby.active)
-            assertFalse(HingeStandby.armed)
-            assertFalse(policy.getBoolean("enabled", true))
+            assertFalse(HingeSystemWakeReceiver.hasConsent(service))
+            assertTrue(HingeStandby.armed)
+            assertEquals(30_000L, HingeStandby.windowMs)
+            HingeStandby.registered(null)
             assertEquals(90_000L, HingeStandby.windowMs)
             assertTrue(HingeStandby.persistentNotificationEnabled(service))
             assertTrue(HingeStandby.overlayKeepAliveEnabled(service))
@@ -162,11 +165,12 @@ class BackgroundConnectionTest {
     }
 
     @Test @Config(sdk = [35])
-    fun standbyWithBothSwitchesOffDisablingRestoresOnlyExtendedRetries() {
+    fun standbyWithBothSwitchesOffScanLossRestoresOnlyExtendedRetries() {
         ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", true)
         HingeForegroundService.current = service
         try {
             assertTrue(HingeStandby.setEnabled(service, true))
+            HingeStandby.registered(HingeWakeProtocol.FILTER_DATA + byteArrayOf(1,1,2,3,4,5,6,7,8))
             val scheduler = get<ScheduledExecutorService>(broker, "scheduler")
             val timers = get<MutableMap<String, ScheduledFuture<*>>>(broker, "reconnectFutures")
             val peers = get<MutableMap<String, Any>>(broker, "peerConfigs")
@@ -183,6 +187,9 @@ class BackgroundConnectionTest {
             timers["slow"] = slow
             timers["manual"] = scheduler.schedule(Runnable {}, 120L, TimeUnit.SECONDS)
             assertTrue(HingeStandby.setEnabled(service, false))
+            assertSame(slow, timers["slow"])
+            assertFalse(slow.isCancelled)
+            HingeStandby.registered(null)
             assertSame(fast, timers["fast"])
             assertTrue(slow.isCancelled)
             assertTrue(timers.getValue("slow").getDelay(TimeUnit.MILLISECONDS) in 1L..60_000L)

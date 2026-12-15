@@ -56,6 +56,26 @@ class ReverseConnectionTest {
         }
     }
 
+    @Test fun fileWakeAfterLongIdleReplacesBackoffWithoutAnExistingSocketOrModule() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(HingeStandby.loaded)
+        assertFalse(HingeStandby.persistentNotificationEnabled(context))
+        assertFalse(HingeStandby.overlayKeepAliveEnabled(context))
+        // An unbound listener sentinel keeps requestWake from opening a real port.
+        ReflectionHelpers.setField(broker, "listener", java.net.ServerSocket())
+        broker.enterLowPowerStandby()
+        ShadowSystemClock.advanceBy(Duration.ofHours(8))
+        val retry = scheduler.schedule(Runnable {}, 120, TimeUnit.SECONDS)
+        pending["desktop"] = retry
+        broker.requestWake(HingeCompanionManager.BLE_WAKE_REASON)
+        assertTrue(retry.isCancelled)
+        assertTrue(pending.getValue("desktop").getDelay(TimeUnit.MILLISECONDS) <= 0)
+        broker.disconnectDevice("desktop")
+        broker.requestWake(HingeCompanionManager.BT_WAKE_REASON)
+        assertFalse(pending.containsKey("desktop"))
+        assertTrue(broker.isManuallyDisconnected("desktop"))
+    }
+
     @Test fun advancesOnlyTheKnownTargetAndDeduplicatesBursts() {
         val retry = scheduler.schedule(Runnable {}, 120, TimeUnit.SECONDS)
         pending["desktop"] = retry

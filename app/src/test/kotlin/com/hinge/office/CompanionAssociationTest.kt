@@ -26,6 +26,28 @@ class CompanionAssociationTest {
         context.getSharedPreferences("hinge_companion", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
+    @Test fun systemWakeRejectsRevokedMismatchedAndExpiredAssociations() {
+        assertTrue(HingeSystemWakeReceiver.accepts(7, 7, 1, 20_000))
+        assertFalse(HingeSystemWakeReceiver.accepts(7, 7, 1, 20_001))
+        assertFalse(HingeSystemWakeReceiver.accepts(7, 7, 2, 1))
+        assertFalse(HingeSystemWakeReceiver.accepts(7, null, 1, 1))
+        assertFalse(HingeSystemWakeReceiver.accepts(7, 8, 1, 1))
+        assertFalse(HingeSystemWakeReceiver.accepts(-1, -1, 1, 1))
+        assertFalse(HingeSystemWakeReceiver.accepts(7, 7, -1, 1))
+    }
+
+    @Test fun fileHintImmediatelyAfterPresenceGetsOneIndependentWakeWithoutModule() {
+        assertFalse(HingeStandby.loaded)
+        val app = shadowOf(context as android.app.Application)
+        HingeCompanionManager.requestBleWake(context)
+        assertEquals(HingeForegroundService.ACTION_WAKE, app.nextStartedService?.action)
+        HingeCompanionManager.requestBleWake(context, file = true)
+        assertEquals(HingeForegroundService.ACTION_WAKE, app.nextStartedService?.action)
+        HingeCompanionManager.requestBleWake(context, file = true)
+        HingeCompanionManager.requestBleWake(context)
+        assertNull(app.nextStartedService)
+    }
+
     @Test fun restoredAddressDoesNotClaimSystemAssociation() {
         context.getSharedPreferences("hinge_companion", Context.MODE_PRIVATE).edit()
             .putString("windows_ble_address", address).commit()

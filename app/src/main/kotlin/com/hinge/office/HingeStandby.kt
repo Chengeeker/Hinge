@@ -67,24 +67,25 @@ internal fun standbyDelay(normal: Long, attempt: Int, standby: Boolean, active: 
     return if (attempt < 8) 90_000L else 120_000L
 }
 
-/** Only the verified module can report loading. The host switch can opt out of that live session. */
+/** BLE standby belongs to Hinge. Only the optional system dispatch requires the live module. */
 object HingeStandby {
     private const val ASSISTANT = "com.hinge.standby"
     private const val STATUS = "com.hinge.office.STANDBY_STATUS_V2"
     private const val HISTORY = "standby_timestamps"
-    private const val PREFERENCES = "standby_module"
+    @Volatile var lastSystemWake = 0L
+        private set
     private val evidence = WakeEvidence()
     @Volatile var loaded = false
         private set
     @Volatile private var enabledByUser = false
     val active get() = loaded && enabledByUser
-    val armed get() = active && evidence.armed()
+    val armed get() = evidence.armed()
     val windowMs get() = if (armed) 30_000L else 90_000L
 
     // Only the effective values change. Never overwrite the user's ordinary keep-alive settings.
     fun persistentNotificationEnabled(context: Context) = !active &&
         context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
-            .getBoolean("persistent_notification_enabled", true)
+            .getBoolean("persistent_notification_enabled", false)
 
     fun overlayKeepAliveEnabled(context: Context) = !active &&
         context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
@@ -92,20 +93,33 @@ object HingeStandby {
 
     fun setEnabled(context: Context, enabled: Boolean): Boolean {
         if (!loaded || Looper.myLooper() != Looper.getMainLooper()) return false
-        if (enabledByUser == enabled) return true
-        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-            .edit().putBoolean("enabled", enabled).apply()
+        if (!HingeSystemWakeReceiver.setConsent(context, enabled)) return false
         enabledByUser = enabled
-        // Registration belongs to Hinge even when the module is disabled. Drop only the
-        // module's evidence and require a fresh registration before easing retries again.
-        evidence.registered(null)
-        if (enabled) HingeBleWakeReceiver.start(context.applicationContext)
+        if (!enabled) lastSystemWake = 0L
         HingeForegroundService.current?.standbyPolicyChanged()
         return true
     }
 
     @RequiresApi(34)
     internal fun listen(app: Application) {
+        // Adapter recovery is needed even if the optional module was never installed.
+        runCatching {
+            app.registerReceiver(object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+                    when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                        BluetoothAdapter.STATE_OFF -> registered(null)
+                        BluetoothAdapter.STATE_ON -> HingeBleWakeReceiver.start(app)
+                    }
+                }
+            }, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), Context.RECEIVER_EXPORTED)
+        }
+        // The module activates after Application.onCreate returns. Retire stale consent if gone.
+        android.os.Handler(Looper.getMainLooper()).post {
+            if (!loaded && HingeSystemWakeReceiver.hasConsent(app)) {
+                HingeSystemWakeReceiver.setConsent(app, false)
+            }
+        }
         // Registered-only: opening the helper never starts a stopped host or a foreground service.
         runCatching {
             app.registerReceiver(object : BroadcastReceiver() {
@@ -126,20 +140,14 @@ object HingeStandby {
     @JvmStatic fun activate(app: Application) {
         if (loaded || app.packageName != "com.hinge.office" ||
             Application.getProcessName() != app.packageName) return
-        // Existing injected installations had no switch. Preserve their behavior until opted out.
-        val enabled = app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-            .getBoolean("enabled", true)
-        app.registerReceiver(object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                if (!active || intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
-                when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
-                    BluetoothAdapter.STATE_OFF -> registered(null)
-                    BluetoothAdapter.STATE_ON -> HingeBleWakeReceiver.start(app)
-                }
-            }
-        }, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), Context.RECEIVER_EXPORTED)
-        enabledByUser = enabled
+        // Legacy preferences only controlled app-local behavior and cannot grant system consent.
+        if (android.os.Build.VERSION.SDK_INT !in 36..37) return
+        enabledByUser = HingeSystemWakeReceiver.hasConsent(app)
         loaded = true
+    }
+
+    internal fun receivedSystemWake() {
+        lastSystemWake = System.currentTimeMillis()
     }
 
     private fun snapshot(context: Context): Bundle {
@@ -148,6 +156,7 @@ object HingeStandby {
         val scanning = bound && scanReady(context)
         return Bundle().apply {
             putBoolean("loaded", loaded)
+            putLong("lastSystemWake", lastSystemWake)
             putBoolean("active", active)
             putBoolean("bound", bound)
             putBoolean("scan", scanning)
@@ -159,7 +168,6 @@ object HingeStandby {
     }
 
     internal fun registered(payload: ByteArray?) {
-        if (!active) return
         val previous = armed
         evidence.registered(payload)
         if (previous && !armed) HingeForegroundService.current?.connectionBroker()?.restoreNormalRetries()
@@ -174,17 +182,15 @@ object HingeStandby {
         armed && evidence.canEase(device, SystemClock.elapsedRealtime()) && scanReady(context)
 
     internal fun fileHint(payload: ByteArray) {
-        if (active) evidence.fileHint(payload, SystemClock.elapsedRealtime())
+        evidence.fileHint(payload, SystemClock.elapsedRealtime())
     }
 
     internal fun saved(context: Context, device: String) {
-        if (!active) return
         evidence.saved(device, SystemClock.elapsedRealtime())
         record(context, "lastFile")
     }
 
     internal fun record(context: Context, key: String) {
-        if (!active) return
         runCatching {
             context.getSharedPreferences(HISTORY, Context.MODE_PRIVATE)
                 .edit().putLong(key, System.currentTimeMillis()).apply()

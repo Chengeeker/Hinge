@@ -116,6 +116,11 @@
                 <action android:name="android.companion.CompanionDeviceService" />
             </intent-filter>
         </service>
+        <!-- Enabled only by explicit system-wake consent. No implicit intent filter. -->
+        <receiver
+            android:name=".HingeSystemWakeReceiver"
+            android:enabled="false"
+            android:exported="false" />
         <receiver
             android:name=".HingeBleWakeReceiver"
             android:exported="false" />

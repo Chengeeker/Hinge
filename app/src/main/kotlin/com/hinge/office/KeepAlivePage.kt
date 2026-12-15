@@ -104,9 +104,11 @@ internal fun KeepAliveContent(
         AppearanceSection("待命方式") {
             AppearanceToggle("Xposed 模块", "extension", active, enabled = loaded && ready, summary = when {
                 status.isEmpty() -> "正在检查当前进程…"
-                !loaded -> "未加载。在 LSPosed 只勾选 Hinge，再重启 Hinge 进程。"
-                !active -> "已加载，开启后暂停下两项"
-                else -> "已生效，下方两项暂停。关闭后恢复原设置。"
+                status["systemWakeSupported"] == false -> "系统增强仅支持 Android 16、17。蓝牙待命独立运行。"
+                !loaded -> "蓝牙待命无需模块。系统增强需在 LSPosed 加载 Hinge 和系统框架。"
+                !active -> "应用端已加载。开启后允许短时系统唤醒，暂停下两项。"
+                (status["lastSystemWake"] as? Long ?: 0L) > 0L -> "本次运行已收到系统唤醒，下方两项暂停。"
+                else -> "已允许，等待系统事件。请核对系统框架作用域。"
             }) { onToggle(StandbySwitch.Module, it) }
             AppearanceToggle("常驻通知", "notifications_active", !active && status["persistentNotification"] == true,
                 enabled = ready && !active, muted = active, summary = if (active) "" else "在通知栏保留连接状态") {
@@ -125,9 +127,8 @@ internal fun KeepAliveContent(
                 !bound -> "点此绑定。请先在电脑端开启「60 秒 BLE 配对广播」。"
                 status["companionScanNeedsBindingPayload"] == true -> "已绑定。重新绑定可识别电脑变更后的蓝牙地址。"
                 status["companionScanNeedsPermission"] == true -> "已绑定，等待附近设备权限"
-                active && status["standbyArmed"] == true -> "已绑定，蓝牙唤醒已登记"
-                active -> "已绑定，唤醒尚未就绪。请检查蓝牙。"
-                else -> "已绑定，可尝试通过蓝牙恢复连接"
+                status["standbyArmed"] == true -> "已绑定，蓝牙唤醒已登记"
+                else -> "已绑定，尚未确认蓝牙监听。请检查蓝牙。"
             }
             KeepAliveAction("Windows 自动唤醒", "bluetooth", detail, ready && supported,
                 if (bound) "管理绑定" else "开始绑定") {

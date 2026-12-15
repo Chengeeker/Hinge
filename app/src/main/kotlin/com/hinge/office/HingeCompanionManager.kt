@@ -215,17 +215,16 @@ object HingeCompanionManager {
     internal fun requestBleWake(context: Context, reason: String = BLE_WAKE_REASON, file: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
         // A presence or reconnect hint must not consume the user's next file request.
-        val priority = file && HingeStandby.active
-        val previous = if (priority) lastFileWakeAt else lastBleWakeAt
+        val previous = if (file) lastFileWakeAt else lastBleWakeAt
         if (previous != null && now - previous in 0L until 8_000L) return
         HingeStandby.record(context, "lastWake")
         val service = HingeForegroundService.current
-        val handled = HingeStandby.active && service != null &&
+        val handled = service != null &&
             android.os.Looper.myLooper() == android.os.Looper.getMainLooper() &&
             service.receiveCompanionWake(reason)
         if (handled || requestWake(context, reason)) {
             lastBleWakeAt = now
-            if (priority) lastFileWakeAt = now
+            if (file) lastFileWakeAt = now
         }
     }
 

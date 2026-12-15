@@ -106,7 +106,7 @@ class HingeForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        if (HingeStandby.active && (intent == null || action == ACTION_WAKE) && !HingeStandby.armed) {
+        if ((intent == null || action == ACTION_WAKE || action == ACTION_START) && !HingeStandby.armed) {
             HingeBleWakeReceiver.start(this)
         }
         if (action == ACTION_STOP) {

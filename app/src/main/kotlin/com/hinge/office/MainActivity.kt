@@ -683,6 +683,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
             "persistentNotification" to persistentNotificationEnabled(),
             "standbyLoaded" to HingeStandby.loaded,
             "standbyModule" to HingeStandby.active,
+            "systemWakeSupported" to (Build.VERSION.SDK_INT in 36..37),
+            "lastSystemWake" to HingeStandby.lastSystemWake,
             "standbyArmed" to HingeStandby.armed,
             "batteryOptimizationIgnored" to batteryOptimizationIgnored,
             "overlayPermission" to Settings.canDrawOverlays(this),

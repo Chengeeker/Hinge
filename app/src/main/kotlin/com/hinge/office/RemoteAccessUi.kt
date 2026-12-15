@@ -1,3 +1,4 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package com.hinge.office
 
 import androidx.compose.foundation.layout.*
@@ -19,38 +20,56 @@ internal fun WakeComputerButton(model: HingeModel, peer: Map<String, Any?>) {
     var editing by remember(id) { mutableStateOf(false) }
     HingeTonalButton(onClick = { editing = true }) { Text("远程开机") }
     if (editing) {
-        WakeComputerDialog(peer.text("name"), model.wakeMac(id), model.wakeAddress(id),
-            dismiss = { editing = false }, send = { mac, address ->
-                editing = false
-                model.wakeComputer(id, mac, address)
-            })
+        BasicAlertDialog(onDismissRequest = { editing = false }) {
+            WakeComputerForm(peer.text("name"), model.wakeMac(id), model.wakeAddress(id),
+                dismiss = { editing = false }, send = { mac, address ->
+                    editing = false
+                    model.wakeComputer(id, mac, address)
+                })
+        }
     }
 }
 
 @Composable
-internal fun WakeComputerDialog(name: String, savedMac: String, savedIp: String, dismiss: () -> Unit,
+private fun AccessForm(title: String, action: String, dismiss: () -> Unit,
+                       confirm: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.widthIn(max = 560.dp).fillMaxWidth(), shape = AlertDialogDefaults.shape,
+        color = AlertDialogDefaults.containerColor) {
+        Column(Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(title, style = MaterialTheme.typography.headlineSmall)
+                ProvideTextStyle(MaterialTheme.typography.bodyMedium) { content() }
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = dismiss) { Text("取消") }
+                HingeFilledButton(onClick = confirm) { Text(action) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WakeComputerForm(name: String, savedMac: String, savedIp: String, dismiss: () -> Unit,
                                send: (String, String) -> Unit) {
     var mac by remember { mutableStateOf(savedMac) }
     var address by remember { mutableStateOf(savedIp) }
     var validate by remember { mutableStateOf(false) }
     val validMac = WakeOnLan.normalizeMac(mac) != null
     val validIp = WakeOnLan.isLanAddress(address)
-    AlertDialog(onDismissRequest = dismiss, title = { Text("局域网开机") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(name, style = MaterialTheme.typography.titleMedium)
-            Text("手机需连接同一局域网。电脑要接网线、保持供电，并在 BIOS 和网卡设置中启用网络唤醒。完全关机后能否唤醒取决于硬件和快速启动设置。")
-            HingeTextField(mac, { mac = it.take(24) }, Modifier.fillMaxWidth(), label = { Text("有线网卡 MAC 地址") },
-                placeholder = { Text("00:11:22:33:44:55") }, maxLines = 1, isError = validate && !validMac)
-            if (validate && !validMac) Text("请填写有效的 12 位网卡地址", color = MaterialTheme.colorScheme.error)
-            PrivateAddressField(address, { address = it }, validate && !validIp)
-            Text("可在电脑运行 ipconfig /all 查看以太网的物理地址和 IPv4。新版两端在局域网完成桌面控制后会自动填写可用地址。", style = MaterialTheme.typography.bodySmall)
-        }
-    }, confirmButton = {
-        HingeFilledButton(onClick = {
-            validate = true
-            if (validMac && validIp) send(mac.trim(), address.trim())
-        }) { Text("发送开机请求") }
-    }, dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
+    AccessForm("局域网开机", "发送开机请求", dismiss, confirm = {
+        validate = true
+        if (validMac && validIp) send(mac.trim(), address.trim())
+    }) {
+        Text(name, style = MaterialTheme.typography.titleMedium)
+        Text("手机需连接同一局域网。电脑要接网线、保持供电，并在 BIOS 和网卡设置中启用网络唤醒。完全关机后能否唤醒取决于硬件和快速启动设置。")
+        HingeTextField(mac, { mac = it.take(24) }, Modifier.fillMaxWidth(), label = { Text("有线网卡 MAC 地址") },
+            placeholder = { Text("00:11:22:33:44:55") }, maxLines = 1, isError = validate && !validMac)
+        if (validate && !validMac) Text("请填写有效的 12 位网卡地址", color = MaterialTheme.colorScheme.error)
+        PrivateAddressField(address, { address = it }, validate && !validIp)
+        Text("可在电脑运行 ipconfig /all 查看以太网的物理地址和 IPv4。新版两端在局域网完成桌面控制后会自动填写可用地址。", style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 @Composable
@@ -104,15 +123,17 @@ internal fun TunnelSettings(model: HingeModel, active: Boolean, open: (String) -
     }
     val peer = computers.firstOrNull { it.text("deviceId") == choice }
     if (peer != null && enabled && active) {
-        TunnelConfirm(connectedDeviceLabel(peer, computers),
-            TunnelTraffic.address(context, choice).ifBlank { model.wakeAddress(choice) },
-            usage, dismiss = { choice = "" }) { host ->
-            val route = TunnelRoute.select(context, host)
-            model.selectedPeer = peer + mapOf("remoteAddress" to host, "tunnel" to route,
-                "connectionId" to "tunnel-${UUID.randomUUID()}")
-            model.desktop = emptyMap()
-            choice = ""
-            open("电脑桌面")
+        BasicAlertDialog(onDismissRequest = { choice = "" }) {
+            TunnelConfirmForm(connectedDeviceLabel(peer, computers),
+                TunnelTraffic.address(context, choice).ifBlank { model.wakeAddress(choice) },
+                usage, dismiss = { choice = "" }) { host ->
+                val route = TunnelRoute.select(context, host)
+                model.selectedPeer = peer + mapOf("remoteAddress" to host, "tunnel" to route,
+                    "connectionId" to "tunnel-${UUID.randomUUID()}")
+                model.desktop = emptyMap()
+                choice = ""
+                open("电脑桌面")
+            }
         }
     }
 }
@@ -149,29 +170,25 @@ private fun BudgetDialog(budget: Long, dismiss: () -> Unit, save: (Long) -> Unit
 }
 
 @Composable
-internal fun TunnelConfirm(name: String, initialAddress: String, usage: TunnelUsage,
+internal fun TunnelConfirmForm(name: String, initialAddress: String, usage: TunnelUsage,
                            dismiss: () -> Unit, connect: (String) -> Unit) {
     var address by remember { mutableStateOf(initialAddress) }
     var error by remember { mutableStateOf("") }
     var validate by remember { mutableStateOf(false) }
     val valid = WakeOnLan.isLanAddress(address)
-    AlertDialog(onDismissRequest = dismiss, title = { Text("公网远控会消耗流量") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(name, style = MaterialTheme.typography.titleMedium)
-            Text("默认省流档 2 Mbps，纯视频约 0.9 GB/小时。开启声音或提高画质会增加用量，运营商可能收费。")
-            if (usage.budget > 0) Text(if (usage.overBudget) "已达本月预算，继续连接将超出预算" else "本月预算剩余 ${trafficSize(usage.remaining)}",
-                color = if (usage.overBudget) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-            Text("请确认已连接自己的 Cloudflare One（WARP）。Hinge 使用系统 VPN 路由，无法核实服务商。", style = MaterialTheme.typography.bodySmall)
-            PrivateAddressField(address, { address = it; error = "" }, validate && !valid)
-            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-        }
-    }, confirmButton = {
-        HingeFilledButton(onClick = {
-            validate = true
-            if (valid) try { connect(address.trim()) }
-            catch (failure: Exception) { error = failure.message ?: "请检查 WARP 后重试" }
-        }) { Text("继续连接") }
-    }, dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
+    AccessForm("公网远控会消耗流量", "继续连接", dismiss, confirm = {
+        validate = true
+        if (valid) try { connect(address.trim()) }
+        catch (failure: Exception) { error = failure.message ?: "请检查 WARP 后重试" }
+    }) {
+        Text(name, style = MaterialTheme.typography.titleMedium)
+        Text("默认省流档 2 Mbps，纯视频约 0.9 GB/小时。开启声音或提高画质会增加用量，运营商可能收费。")
+        if (usage.budget > 0) Text(if (usage.overBudget) "已达本月预算，继续连接将超出预算" else "本月预算剩余 ${trafficSize(usage.remaining)}",
+            color = if (usage.overBudget) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+        Text("请确认已连接自己的 Cloudflare One（WARP）。Hinge 使用系统 VPN 路由，无法核实服务商。", style = MaterialTheme.typography.bodySmall)
+        PrivateAddressField(address, { address = it; error = "" }, validate && !valid)
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+    }
 }
 
 @Composable

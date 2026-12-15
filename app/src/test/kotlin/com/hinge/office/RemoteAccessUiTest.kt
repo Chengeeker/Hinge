@@ -4,8 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.time.YearMonth
@@ -35,8 +39,10 @@ class RemoteAccessUiTest {
         var calls = 0
         compose.setContent {
             MaterialTheme {
-                TrafficSummary(usage) { open = true }
-                if (open) TunnelConfirm("书房电脑", "192.168.1.21", usage, { open = false }) { calls++ }
+                Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                    if (open) TunnelConfirmForm("书房电脑", "192.168.1.21", usage, { open = false }) { calls++ }
+                    else TrafficSummary(usage) { open = true }
+                }
             }
         }
         compose.onNodeWithText("月预算 10.00 GB · 剩余 7.00 GB").assertIsDisplayed()
@@ -54,7 +60,9 @@ class RemoteAccessUiTest {
         var calls = 0
         compose.setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                WakeComputerDialog("书房电脑", "", "192.168.1.21", {}) { _, _ -> calls++ }
+                Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                    WakeComputerForm("书房电脑", "", "192.168.1.21", {}) { _, _ -> calls++ }
+                }
             }
         }
         compose.onNodeWithText("发送开机请求").performClick()
@@ -64,6 +72,11 @@ class RemoteAccessUiTest {
         capture("wake")
         compose.onNodeWithText("发送开机请求").performClick()
         compose.runOnIdle { assertEquals(1, calls) }
+    }
+
+    @Test fun noPublicAddressOrFallbackWithoutVpn() {
+        assertThrows(IllegalArgumentException::class.java) { TunnelRoute.select(compose.activity, "8.8.8.8") }
+        assertThrows(IllegalStateException::class.java) { TunnelRoute.select(compose.activity, "192.168.1.21") }
     }
 
     private fun capture(mode: String) {

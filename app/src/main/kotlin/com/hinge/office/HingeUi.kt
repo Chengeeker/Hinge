@@ -102,7 +102,14 @@ private val embeddedPages = rootTabs + listOf("已连接的机型", "连接设�
 private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控板", "通知历史", "传输记录", "个性化")
 
 @Composable fun HingeApp(model: HingeModel) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        HingeWorkspace(model, currentReadingPanes())
+    }
+}
+
+@Composable private fun HingeWorkspace(model: HingeModel, panes: ReadingPanes?) {
     var page by rememberSaveable { mutableStateOf("首页") }
+    var fromPane by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var routes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var motion by remember { mutableStateOf(PageMotion.Forward) }
@@ -117,6 +124,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         tabDirection = if (destinationTab < tab) -1 else 1
         layer += if (nextMotion == PageMotion.Back) -1 else 1
         tab = destinationTab
+        fromPane = panes != null && target !in rootTabs
         page = target
     }
 
@@ -125,7 +133,19 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         else if (target !in routes) routes = ArrayList(routes + target)
     }
 
-    fun selectTab(index: Int) = openEmbedded(rootTabs[index], index, PageMotion.Tab)
+    // Events from the list replace the current selection. Nested routes still push.
+    fun selectTab(index: Int) {
+        if (panes != null && routes.isNotEmpty()) routes = arrayListOf()
+        openEmbedded(rootTabs[index], index, PageMotion.Tab)
+    }
+    fun openFromList(name: String) {
+        if (panes != null) {
+            if (routes.lastOrNull() == name || routes.isEmpty() && page == name) return
+            routes = arrayListOf()
+            if (page !in rootTabs) openEmbedded(rootTabs[tab], tab, PageMotion.Back)
+        }
+        navigate(name)
+    }
 
     fun closeRoute(expected: String) {
         val next = popHingeRoute(routes, expected)
@@ -150,11 +170,20 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     val floating = model.settings["floatingCapsuleNavigation"] == true
     val reducedMotion = rememberGlassReducedMotion(model.activity)
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
-    val pageTransition = updateTransition(PageTarget(page, tab, motion, tabDirection, layer), label = "workspace")
-    val routeTransition = updateTransition<List<String>>(routes, label = "pushed routes")
+    val embedded = (fromPane || panes != null) && page !in rootTabs
+    val basePage = if (embedded) rootTabs[tab] else page
+    val visibleRoutes = if (embedded) listOf(page) + routes else routes.toList()
+    val pageTransition = updateTransition(PageTarget(basePage, tab, motion, tabDirection, layer), label = "workspace")
+    val routeTransition = updateTransition<List<String>>(visibleRoutes, label = "pushed routes")
     val movingRoute = routeTransition.currentState != routeTransition.targetState || routeTransition.isRunning
-    val overlayPresent = routes.isNotEmpty() || routeTransition.currentState.isNotEmpty() || movingRoute
-    val rootVisible = routeTransition.currentState.isEmpty() || routeTransition.targetState.isEmpty()
+    val overlayPresent = visibleRoutes.isNotEmpty() || routeTransition.currentState.isNotEmpty() || movingRoute
+    val front = visibleRoutes.lastOrNull() ?: routeTransition.currentState.lastOrNull()
+    val split = panes != null && front != null && supportsDetailPane(front)
+    val rootVisible = split || routeTransition.currentState.isEmpty() || routeTransition.targetState.isEmpty()
+    val reveal by animateFloatAsState(
+        if (split && visibleRoutes.isNotEmpty()) 1f else 0f,
+        if (reducedMotion) snap() else tween(260, easing = HingeSlideEasing), label = "workspace panes",
+    )
     val tabBacking = pageTransition.animateFloat(
         transitionSpec = {
             if (reducedMotion || targetState.motion != PageMotion.Tab) snap() else hingeTabTween()
@@ -177,13 +206,17 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
 
     BackHandler(enabled = !overlayPresent) { backEmbedded() }
     val backdrop = rememberGlassBackdrop()
-    Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val listWidth = if (panes != null) maxWidth - (maxWidth - panes.listWidth) * reveal else maxWidth
+        val rightWidth = if (split && panes != null) maxWidth - panes.detailStart else maxWidth
+        CompositionLocalProvider(LocalGlassBackdrop provides backdrop,
+            LocalSelectedPane provides front.takeIf { split && visibleRoutes.isNotEmpty() }) {
+        Box(Modifier.width(listWidth).fillMaxHeight().clipToBounds()) {
             Scaffold(
-                modifier = if (overlayPresent) Modifier.clearAndSetSemantics {} else Modifier,
+                modifier = if (overlayPresent && !split) Modifier.clearAndSetSemantics {} else Modifier,
                 topBar = {
-                    HingePageBar(page, back = if (page in rootTabs) null else ({ backEmbedded() })) {
-                        when (page) {
+                    HingePageBar(basePage, back = if (basePage in rootTabs) null else ({ backEmbedded() })) {
+                        when (basePage) {
                             "笔记", "待办" -> IconButton(onClick = { noteAction++ }) {
                                 HIcon("Symbols.edit_rounded", if (page == "笔记") "新建笔记" else "新建待办")
                             }
@@ -231,12 +264,12 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                         ) { target ->
                             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
                                 when (target.page) {
-                                    "首页" -> OriginalHome(model, ::navigate)
-                                    "已连接的机型", "连接设备" -> DevicesPage(model, target.page, ::navigate)
-                                    "工作区" -> OriginalWorkspace(model, ::navigate)
+                                    "首页" -> OriginalHome(model, ::openFromList)
+                                    "已连接的机型", "连接设备" -> DevicesPage(model, target.page, ::openFromList)
+                                    "工作区" -> OriginalWorkspace(model, ::openFromList)
                                     "设置" -> OriginalSettings(model) {
                                         if (it in listOf("连接安全", "存储路径", "关于")) settingsDialog = it
-                                        else navigate(it)
+                                        else openFromList(it)
                                     }
                                     "笔记", "待办" -> OriginalNotes(model, target.page == "待办", noteAction)
                                     "日历" -> OriginalCalendar(model)
@@ -250,11 +283,39 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             }
         }
 
-        BackHandler(enabled = overlayPresent) {
-            if (!movingRoute) routes.lastOrNull()?.let(::closeRoute)
         }
-        HingeRouteOverlay(routeTransition, rtl, reducedMotion) { route, active ->
-            HingePushedPage(model, route, active, ::navigate) { closeRoute(route) }
+        fun dismiss(route: String) {
+            if (routes.isNotEmpty()) closeRoute(route)
+            else if (page == route) backEmbedded()
+        }
+        BackHandler(enabled = overlayPresent) {
+            if (!movingRoute) visibleRoutes.lastOrNull()?.let(::dismiss)
+        }
+        Box(Modifier.align(Alignment.CenterEnd).width(rightWidth).fillMaxHeight()) {
+            HingeRouteOverlay(routeTransition, rtl, reducedMotion) { route, active ->
+                if (route in embeddedPages) {
+                    Scaffold(topBar = {
+                        HingePageBar(route, { dismiss(route) }) {
+                            if (route == "笔记" || route == "待办") {
+                                IconButton(onClick = { noteAction++ }) { HIcon("Symbols.edit_rounded", "新建$route") }
+                            } else if (route == "已连接的机型" || route == "连接设备") {
+                                IconButton(onClick = { model.refreshDiscovery() }) { HIcon("Symbols.refresh_rounded", "刷新设备发现") }
+                            }
+                        }
+                    }) { padding ->
+                        Box(Modifier.fillMaxSize().padding(padding)) {
+                            when (route) {
+                                "已连接的机型", "连接设备" -> DevicesPage(model, route, ::navigate)
+                                "笔记", "待办" -> CompositionLocalProvider(LocalNotePane provides split) {
+                                    OriginalNotes(model, route == "待办", noteAction)
+                                }
+                                "日历" -> OriginalCalendar(model)
+                                "相册" -> OriginalPhotos(model)
+                            }
+                        }
+                    }
+                } else HingePushedPage(model, route, active, ::navigate) { dismiss(route) }
+            }
         }
 
         val density = androidx.compose.ui.platform.LocalDensity.current

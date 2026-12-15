@@ -11,6 +11,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -105,7 +106,10 @@ internal fun HingeSettingsCard(content: @Composable ColumnScope.() -> Unit) =
 @Composable fun OriginalRow(title: String, subtitle: String? = null, icon: String? = null, iconSlot: Dp = if(LocalHingeCompact.current)20.dp else 24.dp, action: (() -> Unit)? = null, trailing: @Composable (() -> Unit)? = null, titleStyle: TextStyle = MaterialTheme.typography.bodyLarge, subtitleStyle: TextStyle = MaterialTheme.typography.bodySmall, iconColor: Color = MaterialTheme.colorScheme.onSurfaceVariant, verticalInset: Dp = 0.dp, startPadding: Dp = if(LocalHingeCompact.current)12.dp else OriginalRowStartInset, endPadding: Dp = if(LocalHingeCompact.current)12.dp else 24.dp, leading: @Composable (() -> Unit)? = null, minHeight:Dp?=null, modifier: Modifier = Modifier, showActionChevron: Boolean = true, singleLineTitle: Boolean = false) {
     val rowGap=if(LocalHingeCompact.current)10.dp else 16.dp
     val verticalPadding=if(LocalHingeCompact.current)4.dp else 8.dp
-    Row(modifier.fillMaxWidth().then(if(action!=null) Modifier.clickable(onClick=action) else Modifier).heightIn(min=(minHeight?:if(LocalHingeCompact.current)48.dp else if(subtitle==null) 56.dp else 72.dp)+verticalInset*2).padding(start=startPadding,end=endPadding,top=verticalPadding+verticalInset,bottom=verticalPadding+verticalInset),verticalAlignment=Alignment.CenterVertically) {
+    val isCurrent = action != null && LocalSelectedPane.current == title
+    val rowModifier = if (isCurrent) modifier.background(MaterialTheme.colorScheme.secondaryContainer)
+        .semantics { selected = true } else modifier
+    Row(rowModifier.fillMaxWidth().then(if(action!=null) Modifier.clickable(onClick=action) else Modifier).heightIn(min=(minHeight?:if(LocalHingeCompact.current)48.dp else if(subtitle==null) 56.dp else 72.dp)+verticalInset*2).padding(start=startPadding,end=endPadding,top=verticalPadding+verticalInset,bottom=verticalPadding+verticalInset),verticalAlignment=Alignment.CenterVertically) {
         if(leading!=null){leading();Spacer(Modifier.width(rowGap))}
         else if(icon!=null) { Box(Modifier.width(iconSlot), contentAlignment=Alignment.Center) { HIcon(icon,color=iconColor) }; Spacer(Modifier.width(rowGap)) }
         Column(Modifier.weight(1f)) {

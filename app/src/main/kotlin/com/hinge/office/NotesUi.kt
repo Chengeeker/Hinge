@@ -103,7 +103,7 @@ import java.util.UUID
     }
     editing?.let{row->
         var title by remember(row){mutableStateOf(row.text("title"))};var body by remember(row){mutableStateOf(row.text("content"))};var due by remember(row){mutableStateOf((row["dueAt"] as? Number)?.toLong())};var pickDate by remember{mutableStateOf(false)}
-        HingeAlertDialog(onDismissRequest={editing=null},title={Text((if(row.isEmpty())"新建" else "编辑")+noun)},text={Column(Modifier.verticalScroll(rememberScrollState())){
+        NoteEditor(onDismissRequest={editing=null},title={Text((if(row.isEmpty())"新建" else "编辑")+noun)},text={Column(Modifier.verticalScroll(rememberScrollState())){
             HingeTextField(title,{title=it},autofocus=true,label={Text(if(tasks)"待办内容" else "标题")},modifier=Modifier.fillMaxWidth())
             Spacer(Modifier.height(if(tasks)8.dp else 12.dp))
             if(!tasks)HingeTextField(body,{body=it},label={Text("内容")},minLines=4,maxLines=8,modifier=Modifier.fillMaxWidth())
@@ -120,4 +120,33 @@ import java.util.UUID
     }
     deleting?.let{row->HingeAlertDialog(onDismissRequest={deleting=null},title={Text("删除$noun")},text={Text("确定删除“${row.text("title")}”吗？")},dismissButton={TextButton(onClick={deleting=null}){Text("取消")}},confirmButton={HingeFilledButton(onClick={model.run{model.api.call(if(tasks)"deleteTask" else "deleteNote",row.text("id"));deleting=null;revision++}}){Text("确定")}})}
 }
+internal val LocalNotePane = compositionLocalOf { false }
+
+@Composable
+private fun NoteEditor(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    dismissButton: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+) {
+    if (!LocalNotePane.current) {
+        HingeAlertDialog(onDismissRequest = onDismissRequest, title = title, text = text,
+            dismissButton = dismissButton, confirmButton = confirmButton)
+        return
+    }
+    androidx.activity.compose.BackHandler(onBack = onDismissRequest)
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxSize().imePadding().padding(16.dp)) {
+            ProvideTextStyle(MaterialTheme.typography.titleLarge) { title() }
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()) { text() }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                dismissButton()
+                confirmButton()
+            }
+        }
+    }
+}
+
 private fun dateText(value:Long)=Instant.ofEpochMilli(value).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy/M/d"))

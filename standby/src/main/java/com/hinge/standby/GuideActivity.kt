@@ -159,9 +159,14 @@ internal fun StandbyGuide(
     }
 
     val destinations = remember { AssistantPage.entries.map { it.destination } }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val shortWindow = maxHeight < 480.dp
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val keyboard = WindowInsets.ime.getBottom(density) > 0
+    val extraBottom = if (keyboard) 8.dp else 76.dp
     BackdropHost(overlay = {
         LucentHeader(page.title)
-        LucentNavigation(destinations, page.ordinal, { index -> page = AssistantPage.entries[index] },
+        if (!keyboard) LucentNavigation(destinations, page.ordinal, { index -> page = AssistantPage.entries[index] },
             Modifier.align(Alignment.BottomCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)))
     }) {
@@ -170,13 +175,13 @@ internal fun StandbyGuide(
         Column(
             Modifier.align(Alignment.TopCenter)
                 .padding(start = safe.calculateStartPadding(direction), end = safe.calculateEndPadding(direction))
-                .widthIn(max = 640.dp).fillMaxSize()
+                .widthIn(max = if (shortWindow) 720.dp else 640.dp).fillMaxSize()
                 // Keep scroll-to-focus targets above the navigation touch area.
                 .padding(top = safe.calculateTopPadding() + LucentTokens.headerHeight,
-                    bottom = safe.calculateBottomPadding() + 76.dp)
+                    bottom = safe.calculateBottomPadding() + extraBottom)
                 .verticalScroll(scroll)
                 .padding(horizontal = LucentTokens.pageInset)
-                .padding(top = 12.dp, bottom = 20.dp)
+                .padding(top = if (shortWindow) 4.dp else 12.dp, bottom = if (shortWindow) 8.dp else 20.dp)
         ) {
             when (page) {
                 AssistantPage.STATUS -> StatusPage(host, onRefresh, onLaunch) { page = AssistantPage.GUIDE }
@@ -186,6 +191,7 @@ internal fun StandbyGuide(
                 AssistantPage.SETTINGS -> AssistantSettings(host, glass) { editing = true }
             }
         }
+    }
     }
 }
 

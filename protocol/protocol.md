@@ -231,6 +231,14 @@ SECURE_REMOTE_INPUT (0x0051) 载荷为：版本1:uint8、序号:uint64BE、密�
 
 ## Desktop media and authenticated input (0x0084 / HDV1)
 
+### Optional private desktop route and LAN wake-up
+
+An explicit opt-in starts a separate TCP 52839 listener on Windows for private IPv4 or loopback connectors. It shares the exclusive desktop viewer with the dynamic LAN listener. Only this fixed listener accepts `tunnel:true` in hello and echoes it in ready. Both peers require previously pinned certificates. The server also checks current device trust, rejects first pairing and re-verification, and stops forwarding on revocation. This route does not use the ordinary workspace connection, discovery, automatic retries, or the describe request. The phone binds the socket to the chosen VPN and checks the route while streaming. The additional `dataSaver` profile targets 1280 px, 30 FPS and 2 Mbps on this route.
+
+On a LAN desktop session the phone can request `wakeOnLan:true`. With control and system actions granted, ready may include `wakeOnLan` with `mac`, `address` and `prefixLength` for the same-subnet physical Ethernet interface. Missing or null values leave the saved target unchanged. MAC addresses are excluded from discovery and the tunnel. Offline wake-up sends the standard 102-byte magic packet over UDP port 9 to the selected physical subnet broadcast.
+
+### LAN desktop session
+
 `0x0084 DesktopControl` carries bounded JSON only: `describe` with an opaque requestId, and `description` with version 1, enabled, port, name and matching requestId. The media peer connects to the existing Hinge connection's remote address, never a host supplied in this JSON. A disabled Windows desktop-sharing switch does not open a listener.
 
 The dedicated listener uses TLS 1.2/1.3 with a client certificate. Before any image or input, an unknown peer requires both local confirmation and a matching displayed 64-bit code derived from role-ordered server/client certificate fingerprints. Confirmed certificate pins persist; a changed pinned client/server identity fails closed. `verifyIdentity:true` in hello forces confirmation when the client lost its server pin. Existing Hinge trust/connected state remains an additional authorization condition, not cryptographic identity proof.

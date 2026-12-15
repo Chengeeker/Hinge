@@ -1,6 +1,8 @@
 package com.hinge.standby;
 
 final class StandbyPolicy {
+    static final int MAX_HOST_VERSION = 242;
+
     static boolean supports(int version) {
         return (version >= 225 && version <= 234) || usesHostBridge(version);
     }
@@ -10,7 +12,7 @@ final class StandbyPolicy {
     }
 
     static boolean hasModuleSwitch(long version) {
-        return version >= 236 && version <= 241;
+        return version >= 236 && version <= MAX_HOST_VERSION;
     }
 
     static boolean inScope(boolean system, String process, String pkg, boolean first) {

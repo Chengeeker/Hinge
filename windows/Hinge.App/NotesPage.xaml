@@ -4,25 +4,51 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:Hinge.App"
     NavigationCacheMode="Required">
-    <Grid x:Name="RootGrid">
-        <local:HandCursorListView x:Name="NotesList" SizeChanged="NotesList_SizeChanged" AutomationProperties.AutomationId="NotesPage.NotesList" IsItemClickEnabled="True" SelectionMode="None" ItemClick="NotesList_ItemClick"  Margin="{StaticResource HingePageMargin}">
-            <local:HandCursorListView.Header>
-                <StackPanel Spacing="16" Margin="0,0,0,16">
-            <local:HingeWrapPanel Spacing="12" LineSpacing="8" JustifyLastLine="True">
-                <StackPanel Spacing="4">
-                    <TextBlock Text="笔记" Style="{StaticResource HingePageTitleStyle}" />
-                    <TextBlock Text="笔记保存在已连接的 Android 设备上，Windows 端提供完整的查看与编辑入口。" Style="{StaticResource HingePageDescriptionStyle}" />
-                </StackPanel>
-                <local:HingeWrapPanel Spacing="8" LineSpacing="8" JustifyLastLine="False" VerticalAlignment="Center">
-                    <local:HandCursorButton x:Name="RefreshButton" AutomationProperties.AutomationId="NotesPage.RefreshButton" Content="刷新" Click="RefreshButton_Click" />
-                    <local:HandCursorButton x:Name="NewNoteButton" AutomationProperties.AutomationId="NotesPage.NewNoteButton" Content="新建笔记" Click="NewNoteButton_Click" />
-                </local:HingeWrapPanel>
-            </local:HingeWrapPanel>
-
-            <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="False" Severity="Informational" Title="笔记" Message="等待连接设备。" />
-
-                </StackPanel>
-            </local:HandCursorListView.Header>
+    <Grid x:Name="RootGrid" Margin="{StaticResource HingePageMargin}" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <local:HingeWrapPanel Spacing="12">
+            <StackPanel Spacing="4" VerticalAlignment="Center">
+                <TextBlock Text="笔记" Style="{StaticResource HingePageTitleStyle}" />
+                <TextBlock x:Name="Summary" Style="{StaticResource HingeCaptionStyle}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <local:HandCursorButton x:Name="RefreshButton" AutomationProperties.AutomationId="NotesPage.RefreshButton"
+                    Style="{StaticResource HingeIconButtonStyle}" AutomationProperties.Name="刷新笔记" ToolTipService.ToolTip="刷新笔记">
+                    <SymbolIcon Symbol="Refresh" />
+                </local:HandCursorButton>
+                <local:HandCursorButton x:Name="NewNoteButton" AutomationProperties.AutomationId="NotesPage.NewNoteButton"
+                    Content="新建笔记" Click="NewNoteButton_Click" Style="{StaticResource HingeM3FilledButtonStyle}" IsEnabled="False" />
+            </StackPanel>
+        </local:HingeWrapPanel>
+        <Grid Grid.Row="1" x:Name="Filters" ColumnSpacing="12" Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="Search" AutomationProperties.AutomationId="NotesPage.Search" AutomationProperties.Name="搜索笔记"
+                PlaceholderText="搜索标题、正文或笔记本" />
+            <ComboBox x:Name="Filter" Grid.Column="1" AutomationProperties.AutomationId="NotesPage.Filter"
+                AutomationProperties.Name="按笔记本筛选笔记" Width="154" />
+        </Grid>
+        <InfoBar Grid.Row="2" x:Name="StatusInfoBar" IsOpen="False" IsClosable="False" />
+        <TextBlock Grid.Row="3" x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
+            TextAlignment="Center" Style="{StaticResource HingePageDescriptionStyle}" />
+        <local:HandCursorListView Grid.Row="3" x:Name="NotesList" AutomationProperties.AutomationId="NotesPage.NotesList"
+            AutomationProperties.Name="笔记列表" SelectionMode="None" IsItemClickEnabled="True"
+            ItemClick="NotesList_ItemClick" ContainerContentChanging="RowChanging">
+            <local:HandCursorListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource HingeM3ListViewItemStyle}">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                </Style>
+            </local:HandCursorListView.ItemContainerStyle>
+            <local:HandCursorListView.ItemTemplate>
+                <DataTemplate><ContentControl HorizontalContentAlignment="Stretch" /></DataTemplate>
+            </local:HandCursorListView.ItemTemplate>
         </local:HandCursorListView>
     </Grid>
 </Page>

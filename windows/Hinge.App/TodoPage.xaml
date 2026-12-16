@@ -4,25 +4,56 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:Hinge.App"
     NavigationCacheMode="Required">
-    <Grid x:Name="RootGrid">
-        <ListView x:Name="TasksList" SizeChanged="TasksList_SizeChanged" AutomationProperties.AutomationId="TodoPage.TasksList" SelectionMode="None"  Margin="{StaticResource HingePageMargin}">
-            <ListView.Header>
-                <StackPanel Spacing="16" Margin="0,0,0,16">
-            <local:HingeWrapPanel Spacing="12" LineSpacing="8" JustifyLastLine="True">
-                <StackPanel Spacing="4">
-                    <TextBlock Text="待办" Style="{StaticResource HingePageTitleStyle}" />
-                    <TextBlock Text="在电脑上管理手机工作区中的待办事项，完成状态会立即保存到手机。" Style="{StaticResource HingePageDescriptionStyle}" />
-                </StackPanel>
-                <local:HingeWrapPanel Spacing="8" LineSpacing="8" JustifyLastLine="False" VerticalAlignment="Center">
-                    <local:HandCursorButton x:Name="RefreshButton" AutomationProperties.AutomationId="TodoPage.RefreshButton" Content="刷新" Click="RefreshButton_Click" />
-                    <local:HandCursorButton x:Name="NewTaskButton" AutomationProperties.AutomationId="TodoPage.NewTaskButton" Content="新建待办" Click="NewTaskButton_Click" />
-                </local:HingeWrapPanel>
-            </local:HingeWrapPanel>
-
-            <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="False" Severity="Informational" Title="待办" Message="等待连接设备。" />
-
-                </StackPanel>
-            </ListView.Header>
-        </ListView>
+    <Grid x:Name="RootGrid" Margin="{StaticResource HingePageMargin}" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <local:HingeWrapPanel Spacing="12">
+            <StackPanel Spacing="4" VerticalAlignment="Center">
+                <TextBlock Text="待办" Style="{StaticResource HingePageTitleStyle}" />
+                <TextBlock x:Name="Summary" Style="{StaticResource HingeCaptionStyle}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <local:HandCursorButton x:Name="RefreshButton" AutomationProperties.AutomationId="TodoPage.RefreshButton"
+                    Style="{StaticResource HingeIconButtonStyle}" AutomationProperties.Name="刷新待办" ToolTipService.ToolTip="刷新待办">
+                    <SymbolIcon Symbol="Refresh" />
+                </local:HandCursorButton>
+                <local:HandCursorButton x:Name="NewTaskButton" AutomationProperties.AutomationId="TodoPage.NewTaskButton"
+                    Content="新建待办" Click="NewTaskButton_Click" Style="{StaticResource HingeM3FilledButtonStyle}" IsEnabled="False" />
+            </StackPanel>
+        </local:HingeWrapPanel>
+        <Grid Grid.Row="1" x:Name="Filters" ColumnSpacing="12" Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="Search" AutomationProperties.AutomationId="TodoPage.Search" AutomationProperties.Name="搜索待办"
+                PlaceholderText="搜索待办、备注或步骤" />
+            <ComboBox x:Name="Filter" Grid.Column="1" AutomationProperties.AutomationId="TodoPage.Filter"
+                AutomationProperties.Name="按状态筛选待办" Width="154" SelectedIndex="0">
+                <ComboBoxItem Content="未完成" />
+                <ComboBoxItem Content="今天" />
+                <ComboBoxItem Content="重要" />
+                <ComboBoxItem Content="已完成" />
+            </ComboBox>
+        </Grid>
+        <InfoBar Grid.Row="2" x:Name="StatusInfoBar" IsOpen="False" IsClosable="False" />
+        <TextBlock Grid.Row="3" x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
+            TextAlignment="Center" Style="{StaticResource HingePageDescriptionStyle}" />
+        <local:HandCursorListView Grid.Row="3" x:Name="TasksList" AutomationProperties.AutomationId="TodoPage.TasksList"
+            AutomationProperties.Name="待办列表" SelectionMode="None" IsItemClickEnabled="True"
+            ItemClick="TasksList_ItemClick" ContainerContentChanging="RowChanging">
+            <local:HandCursorListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource HingeM3ListViewItemStyle}">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                </Style>
+            </local:HandCursorListView.ItemContainerStyle>
+            <local:HandCursorListView.ItemTemplate>
+                <DataTemplate><ContentControl HorizontalContentAlignment="Stretch" /></DataTemplate>
+            </local:HandCursorListView.ItemTemplate>
+        </local:HandCursorListView>
     </Grid>
 </Page>

@@ -24,8 +24,8 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '8.0.x'
-      - name: Test Windows streaming, transfers, notifications and wireless ADB
-        run: dotnet test windows/Hinge.Tests/Hinge.Tests.csproj --configuration Release --filter 'FullyQualifiedName~Desktop|FullyQualifiedName~TransferHistory|FullyQualifiedName~ExplorerSendMenu|FullyQualifiedName~ShellSendPipe|FullyQualifiedName~PendingFileSend|FullyQualifiedName~SendMenuKeepsConnectedPhones|FullyQualifiedName~NotificationHistoryRefresh|FullyQualifiedName~WirelessAdb'
+      - name: Test Windows workspace, streaming, transfers, notifications and wireless ADB
+        run: dotnet test windows/Hinge.Tests/Hinge.Tests.csproj --configuration Release --filter 'FullyQualifiedName~Desktop|FullyQualifiedName~TransferHistory|FullyQualifiedName~ExplorerSendMenu|FullyQualifiedName~ShellSendPipe|FullyQualifiedName~PendingFileSend|FullyQualifiedName~SendMenuKeepsConnectedPhones|FullyQualifiedName~NotificationHistoryRefresh|FullyQualifiedName~WirelessAdb|FullyQualifiedName~WorkspaceOrganizer'
       - name: Assemble Windows x64
         shell: pwsh
         run: ./scripts/build_release_windows.ps1

@@ -1,262 +1,199 @@
-using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Hinge.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
 
 namespace Hinge.App;
 
 public sealed partial class TodoPage : Page
 {
-    private WorkspaceRemoteClient? _client;
-    private Func<SessionConnection?>? _connectionProvider;
-    private SessionConnection? _connection;
-    private int _loadVersion;
+    private readonly WorkspaceItems<RemoteWorkspaceTask> _tasks;
+    private readonly DispatcherTimer _dayCheck = new() { Interval = TimeSpan.FromMinutes(1) };
+    private DateTime _today;
+    private WorkspaceTaskFilter CurrentFilter => (WorkspaceTaskFilter)Math.Max(Filter.SelectedIndex, 0);
 
     public TodoPage()
     {
         InitializeComponent();
-        NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
+        _tasks = new("待办", TasksList, NewTaskButton, StatusInfoBar,
+            (client, connection) => client.LoadTasksAsync(connection), Display);
+        RefreshButton.Click += async (_, _) => await _tasks.RefreshAsync();
+        Search.TextChanged += (_, _) => Render();
+        Filter.SelectionChanged += (_, _) => Render();
+        Filter.DropDownClosed += (_, _) => DispatcherQueue.TryEnqueue(Render);
+        _dayCheck.Tick += (_, _) => { if (_today != DateTime.Today) Render(); };
+        Loaded += (_, _) => _dayCheck.Start();
+        Unloaded += (_, _) => _dayCheck.Stop();
     }
 
-    private void TasksList_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (TasksList.Header is FrameworkElement header)
-            header.MaxWidth = e.NewSize.Width;
-    }
+    public void Configure(WorkspaceRemoteClient client, Func<SessionConnection?> connectionProvider) =>
+        _tasks.Configure(client, connectionProvider);
 
-    public void Configure(WorkspaceRemoteClient client, Func<SessionConnection?> connectionProvider)
-    {
-        _client = client;
-        _connectionProvider = connectionProvider;
-    }
+    public Task LoadAsync(SessionConnection? connection) => _tasks.LoadAsync(connection);
 
-    public async Task LoadAsync(SessionConnection? connection)
+    private void Display(IReadOnlyList<RemoteWorkspaceTask>? tasks, bool switched)
     {
-        _connection = connection;
-        int version = ++_loadVersion;
-        TasksList.Items.Clear();
-
-        if (_client == null || connection?.IsSessionReady != true)
+        if (switched)
         {
-            SetStatus("等待连接设备", "请先在首页连接 Android 设备。", InfoBarSeverity.Informational);
+            Search.Text = "";
+            Filter.SelectedIndex = 0;
+        }
+        Filters.Visibility = tasks == null ? Visibility.Collapsed : Visibility.Visible;
+        if (tasks == null)
+        {
+            TasksList.ItemsSource = null;
+            Summary.Text = Empty.Text = "";
             return;
         }
-
-        SetStatus("正在读取待办", "从手机工作区读取最新内容…", InfoBarSeverity.Informational);
-        try
-        {
-            var tasks = await _client.LoadTasksAsync(connection);
-            if (version != _loadVersion) return;
-            foreach (var task in tasks.OrderBy(task => task.Completed).ThenBy(task => task.DueAt ?? long.MaxValue))
-            {
-                TasksList.Items.Add(new ListViewItem { Tag = task, Content = BuildTaskRow(task) });
-            }
-            if (tasks.Count == 0)
-            {
-                TasksList.Items.Add(new ListViewItem
-                {
-                    IsHitTestVisible = false,
-                    Content = ThemeBrushes.Text(new TextBlock
-                    {
-                        Text = "还没有待办，点击右上角“新建待办”开始安排工作。",
-                        Padding = new Thickness(12, 24, 12, 24),
-                        Foreground = ThemeBrushes.Secondary(this)
-                    })
-                });
-            }
-            SetStatus("待办已更新", $"共 {tasks.Count} 项待办。", InfoBarSeverity.Success);
-        }
-        catch (Exception exception)
-        {
-            SetStatus("读取待办失败", exception.Message, InfoBarSeverity.Error);
-        }
+        Render();
     }
+
+    private void Render()
+    {
+        if (Filter.IsDropDownOpen || _tasks.Rows is not { } tasks) return;
+        _today = DateTime.Today;
+        var rows = new List<object>();
+        var count = 0;
+        foreach (var group in WorkspaceOrganizer.Tasks(tasks, CurrentFilter, Search.Text, _today))
+        {
+            var label = group.Key switch
+            {
+                WorkspaceTaskGroup.Overdue => "已逾期",
+                WorkspaceTaskGroup.Today => "今天",
+                WorkspaceTaskGroup.Later => "以后",
+                WorkspaceTaskGroup.Completed => "已完成",
+                _ => "无日期"
+            };
+            count += group.Count();
+            rows.Add(new WorkspaceHeading($"{label}  {group.Count()}", group.Key == WorkspaceTaskGroup.Overdue));
+            rows.AddRange(group);
+        }
+        TasksList.ItemsSource = rows;
+        var due = tasks.Count(task => WorkspaceOrganizer.Group(task, _today) == WorkspaceTaskGroup.Overdue);
+        Summary.Text = Search.Text.Trim().Length > 0 ? $"找到 {count} 项待办" :
+            $"{tasks.Count(task => !task.Completed)} 项未完成  ·  {due} 项已逾期  ·  {tasks.Count(task => task.Completed)} 项已完成";
+        Empty.Text = tasks.Count == 0 ? "新建待办，安排日期或拆分步骤。" :
+            count != 0 ? "" : Search.Text.Trim().Length > 0 ? "没有符合条件的待办，试试其他关键词。" :
+            CurrentFilter switch
+            {
+                WorkspaceTaskFilter.Today => "今天没有到期的待办。",
+                WorkspaceTaskFilter.Important => "没有标记为重要的待办。",
+                WorkspaceTaskFilter.Completed => "勾选完成的待办会显示在这里。",
+                _ => "待办都已完成。"
+            };
+    }
+
+    private void RowChanging(ListViewBase sender, ContainerContentChangingEventArgs args) =>
+        WorkspaceControls.Populate(args, item => BuildTaskRow((RemoteWorkspaceTask)item));
 
     private Grid BuildTaskRow(RemoteWorkspaceTask task)
     {
-        var row = new Grid { MinHeight = 64, ColumnSpacing = 14, Padding = new Thickness(8, 8, 4, 8) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var target = _tasks.Connection!;
+        var title = string.IsNullOrWhiteSpace(task.Title) ? "未命名待办" : task.Title;
+        Task Change(RemoteWorkspaceTask updated) => _tasks.ChangeAsync(target, (client, connection) =>
+            client.SaveTaskAsync(connection, updated with { UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }, task.UpdatedAt));
 
-        var checkBox = new HandCursorCheckBox { IsChecked = task.Completed, Tag = task, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(checkBox, string.IsNullOrWhiteSpace(task.Title) ? "未命名待办" : task.Title);
-        AutomationProperties.SetAutomationId(checkBox, $"Todo.Complete.{task.Id}");
-        checkBox.Checked += TaskCheckBox_Changed;
-        checkBox.Unchecked += TaskCheckBox_Changed;
-        Grid.SetColumn(checkBox, 0);
-        row.Children.Add(checkBox);
+        var check = new HandCursorCheckBox { IsChecked = task.Completed, VerticalAlignment = VerticalAlignment.Center, MinWidth = 36 };
+        AutomationProperties.SetName(check, title);
+        AutomationProperties.SetAutomationId(check, $"Todo.Complete.{task.Id}");
+        check.Click += async (_, _) => await Change(task with { Completed = check.IsChecked == true });
 
-        var details = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        details.Children.Add(new TextBlock
+        var star = WorkspaceControls.Icon(task.Important ? Symbol.Favorite : Symbol.UnFavorite,
+            task.Important ? "取消重要标记" : "标记为重要", $"Todo.Important.{task.Id}",
+            async (_, _) => await Change(task with { Important = !task.Important }));
+        var delete = WorkspaceControls.Icon(Symbol.Delete, "删除待办", $"Todo.Delete.{task.Id}", async (_, _) =>
         {
-            Text = string.IsNullOrWhiteSpace(task.Title) ? "未命名待办" : task.Title,
-            Style = (Style)Application.Current.Resources["HingeM3RowTitleStyle"],
-            Opacity = 1
+            if (await MainWindow.ConfirmFileActionAsync(RootGrid.XamlRoot, "删除待办？",
+                $"将从手机删除“{title}”。此操作无法撤销。", "删除", destructive: true))
+                await _tasks.ChangeAsync(target, (client, connection) => client.DeleteTaskAsync(connection, task.Id, task.UpdatedAt));
         });
-        var dueText = task.DueAt is { } due ? $"截止：{FormatTime(due)}" : "未设置截止时间";
-        details.Children.Add(ThemeBrushes.Text(new TextBlock
+        var caption = new[]
         {
-            Text = task.Completed ? $"已完成 · {dueText}" : dueText,
-            Foreground = ThemeBrushes.Secondary(this)
-        }, "HingeM3SupportingStyle"));
-        Grid.SetColumn(details, 1);
-        row.Children.Add(details);
-
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var edit = new HandCursorButton { Content = "编辑", Tag = task };
-        AutomationProperties.SetAutomationId(edit, $"Todo.Edit.{task.Id}");
-        edit.Click += EditButton_Click;
-        var delete = new HandCursorButton { Content = "删除", Tag = task };
-        AutomationProperties.SetAutomationId(delete, $"Todo.Delete.{task.Id}");
-        delete.Click += DeleteButton_Click;
-        actions.Children.Add(edit);
-        actions.Children.Add(delete);
-        Grid.SetColumn(actions, 2);
-        row.Children.Add(actions);
+            WorkspaceOrganizer.LocalTime(task.DueAt) is { } due ? $"{due:yyyy/M/d} 截止" : "",
+            task.Important ? "重要" : "",
+            WorkspaceControls.Progress(task.Steps, true)
+        };
+        var row = WorkspaceControls.Row(title, task.Details, string.Join("  ·  ", caption.Where(value => value.Length > 0)), star, delete, check);
+        AutomationProperties.SetAutomationId(row, $"Todo.Edit.{task.Id}");
         return row;
-    }
-
-    private async void TaskCheckBox_Changed(object sender, RoutedEventArgs e)
-    {
-        if (sender is not CheckBox checkBox ||
-            checkBox.Tag is not RemoteWorkspaceTask task ||
-            checkBox.IsChecked is not bool completed)
-        {
-            return;
-        }
-        await SaveTaskAsync(new RemoteWorkspaceTask
-        {
-            Id = task.Id,
-            Title = task.Title,
-            Completed = completed,
-            DueAt = task.DueAt,
-            UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-        });
     }
 
     private async void NewTaskButton_Click(object sender, RoutedEventArgs e) => await EditTaskAsync(null);
 
-    private async void EditButton_Click(object sender, RoutedEventArgs e)
+    private async void TasksList_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (sender is Button { Tag: RemoteWorkspaceTask task }) await EditTaskAsync(task);
-    }
-
-    private async void DeleteButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: RemoteWorkspaceTask task }) return;
-        var dialog = new ContentDialog
-        {
-            Title = "删除待办？",
-            Content = $"将删除“{(string.IsNullOrWhiteSpace(task.Title) ? "未命名待办" : task.Title)}”。此操作无法撤销。",
-            PrimaryButtonText = "删除",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = RootGrid.XamlRoot
-        };
-        if (await MainWindow.ShowM3ContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
-        var connection = (_connectionProvider is null ? _connection : _connectionProvider());
-        if (_client == null || connection?.IsSessionReady != true)
-        {
-            SetStatus("无法删除", "设备会话已断开。", InfoBarSeverity.Error);
-            return;
-        }
-        try
-        {
-            await _client.DeleteTaskAsync(connection, task.Id);
-            await LoadAsync(connection);
-        }
-        catch (Exception exception)
-        {
-            SetStatus("删除失败", exception.Message, InfoBarSeverity.Error);
-        }
+        if (e.ClickedItem is RemoteWorkspaceTask task) await EditTaskAsync(task);
     }
 
     private async Task EditTaskAsync(RemoteWorkspaceTask? existing)
     {
-        var title = new TextBox { Text = existing?.Title ?? string.Empty, PlaceholderText = "例如：整理会议资料" };
-        var due = new HandCursorDatePicker
+        if (_tasks.Connection is not { } target) return;
+        var task = existing ?? new RemoteWorkspaceTask
         {
-            Style = (Style)Application.Current.Resources["HingeM3DatePickerStyle"],
-            Date = existing?.DueAt is { } value ? DateTimeOffset.FromUnixTimeMilliseconds(value).ToLocalTime() : DateTimeOffset.Now,
+            Id = Guid.NewGuid().ToString("N"),
+            Important = CurrentFilter == WorkspaceTaskFilter.Important,
+            DueAt = CurrentFilter == WorkspaceTaskFilter.Today ? new DateTimeOffset(DateTime.Today).ToUnixTimeMilliseconds() : null
         };
-        var noDue = new HandCursorCheckBox { Content = "不设置截止日期", IsChecked = existing?.DueAt == null };
-        AutomationProperties.SetName(title, "待办内容");
+        var title = new TextBox { Header = "待办内容", Text = task.Title ?? "", PlaceholderText = "例如，整理会议资料" };
+        var details = new TextBox
+        {
+            Header = "备注", Text = task.Details ?? "", PlaceholderText = "补充背景、链接或其他信息",
+            AcceptsReturn = true, MinHeight = 76, MaxHeight = 180, TextWrapping = TextWrapping.Wrap,
+            VerticalContentAlignment = VerticalAlignment.Top
+        };
+        var important = new HandCursorCheckBox { Content = "重要", IsChecked = task.Important };
+        var completed = new HandCursorCheckBox { Content = "已完成", IsChecked = task.Completed };
+        var steps = new WorkspaceSteps(task.Steps);
+        var originalDate = WorkspaceOrganizer.LocalTime(task.DueAt);
+        var due = new HandCursorCalendarDatePicker
+        {
+            Date = originalDate,
+            PlaceholderText = "无截止日期",
+            MinWidth = 152
+        };
         AutomationProperties.SetAutomationId(title, "Todo.Editor.Title");
+        AutomationProperties.SetAutomationId(details, "Todo.Editor.Details");
+        AutomationProperties.SetAutomationId(important, "Todo.Editor.Important");
         AutomationProperties.SetName(due, "截止日期");
         AutomationProperties.SetAutomationId(due, "Todo.Editor.DueDate");
-        var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = "内容" }, "HingeM3LabelStyle"));
-        panel.Children.Add(title);
-        panel.Children.Add(noDue);
-        panel.Children.Add(due);
-        var dialog = new ContentDialog
-        {
-            Title = existing == null ? "新建待办" : "编辑待办",
-            Content = panel,
-            PrimaryButtonText = "保存",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = RootGrid.XamlRoot
-        };
-        if (await MainWindow.ShowM3ContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
-        if (string.IsNullOrWhiteSpace(title.Text))
-        {
-            SetStatus("无法保存", "待办内容不能为空。", InfoBarSeverity.Warning);
-            return;
-        }
-        var task = new RemoteWorkspaceTask
-        {
-            Id = existing?.Id ?? Guid.NewGuid().ToString("N"),
-            Title = title.Text.Trim(),
-            Completed = existing?.Completed == true,
-            DueAt = noDue.IsChecked == true ? null : due.Date.ToUnixTimeMilliseconds(),
-            UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-        };
-        await SaveTaskAsync(task);
-    }
 
-    private async Task SaveTaskAsync(RemoteWorkspaceTask task)
-    {
-        var connection = (_connectionProvider is null ? _connection : _connectionProvider());
-        if (_client == null || connection?.IsSessionReady != true)
+        var dates = new HingeWrapPanel { JustifyLastLine = false, Children = { due } };
+        foreach (var (label, offset) in new (string, int?)[] { ("今天", 0), ("明天", 1), ("清除日期", null) })
         {
-            SetStatus("无法保存", "设备会话已断开。", InfoBarSeverity.Error);
-            return;
+            var button = new HandCursorButton { Content = label };
+            button.Click += (_, _) => due.Date = offset.HasValue ? new DateTimeOffset(DateTime.Today.AddDays(offset.Value)) : null;
+            dates.Children.Add(button);
         }
-        try
+        var panel = new StackPanel
         {
-            var updated = new RemoteWorkspaceTask
+            Spacing = 12,
+            Children =
             {
-                Id = task.Id,
-                Title = task.Title,
-                Completed = task.Completed,
-                DueAt = task.DueAt,
+                title,
+                new HingeWrapPanel { JustifyLastLine = false, Children = { important, completed } },
+                new TextBlock { Text = "截止日期" }, dates, steps.Panel, details
+            }
+        };
+        var saved = await WorkspaceControls.EditAsync(RootGrid.XamlRoot, existing == null ? "新建待办" : "编辑待办", panel, () =>
+        {
+            if (string.IsNullOrWhiteSpace(title.Text)) throw new InvalidOperationException("请输入待办内容。");
+            var updated = task with
+            {
+                Title = title.Text.Trim(),
+                Completed = completed.IsChecked == true,
+                Important = important.IsChecked == true,
+                Details = details.Text.ReplaceLineEndings("\n"),
+                Steps = steps.Text,
+                DueAt = due.Date?.Date == originalDate?.Date ? task.DueAt :
+                    due.Date is { } value ? new DateTimeOffset(value.Date).ToUnixTimeMilliseconds() : null,
                 UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             };
-            await _client.SaveTaskAsync(connection, updated);
-            await LoadAsync(connection);
-        }
-        catch (Exception exception)
+            return _tasks.WriteAsync(target, (client, connection) => client.SaveTaskAsync(connection, updated, existing?.UpdatedAt));
+        });
+        if (saved)
         {
-            SetStatus("保存失败", exception.Message, InfoBarSeverity.Error);
+            if (existing == null && CurrentFilter == WorkspaceTaskFilter.Completed) Filter.SelectedIndex = 0;
+            await _tasks.RefreshAsync();
         }
     }
-
-    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await LoadAsync((_connectionProvider is null ? _connection : _connectionProvider()));
-
-    private void SetStatus(string title, string message, InfoBarSeverity severity)
-    {
-        StatusInfoBar.IsOpen = true;
-        StatusInfoBar.Title = title;
-        StatusInfoBar.Message = message;
-        StatusInfoBar.Severity = severity;
-        StatusInfoBar.IconSource = severity == InfoBarSeverity.Informational
-            ? new FontIconSource { Glyph = "\uE946", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 20, Foreground = ThemeBrushes.AccentText(this) }
-            : null;
-    }
-
-    private static string FormatTime(long milliseconds) =>
-        DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).ToLocalTime().ToString("yyyy/M/d");
 }

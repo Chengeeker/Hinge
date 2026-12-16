@@ -1,241 +1,159 @@
+using Hinge.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Navigation;
-using Hinge.Core;
 
 namespace Hinge.App;
 
 public sealed partial class NotesPage : Page
 {
-    private WorkspaceRemoteClient? _client;
-    private Func<SessionConnection?>? _connectionProvider;
-    private SessionConnection? _connection;
-    private int _loadVersion;
+    private readonly WorkspaceItems<RemoteWorkspaceNote> _notes;
+    private string[] _books = [];
+    private bool _updating;
+    private bool _resetBook;
+    private string? CurrentBook => Filter.SelectedItem is ComboBoxItem book ? book.Tag as string : null;
 
     public NotesPage()
     {
         InitializeComponent();
-        NavigationCacheMode = NavigationCacheMode.Required;
+        _notes = new("笔记", NotesList, NewNoteButton, StatusInfoBar,
+            (client, connection) => client.LoadNotesAsync(connection), Display);
+        RefreshButton.Click += async (_, _) => await _notes.RefreshAsync();
+        Search.TextChanged += (_, _) => Render();
+        Filter.SelectionChanged += (_, _) => Render();
+        Filter.DropDownClosed += (_, _) => DispatcherQueue.TryEnqueue(() => Display(_notes.Rows, false));
     }
 
-    private void NotesList_SizeChanged(object sender, SizeChangedEventArgs e)
+    public void Configure(WorkspaceRemoteClient client, Func<SessionConnection?> connectionProvider) =>
+        _notes.Configure(client, connectionProvider);
+
+    public Task LoadAsync(SessionConnection? connection) => _notes.LoadAsync(connection);
+
+    private void Display(IReadOnlyList<RemoteWorkspaceNote>? notes, bool switched)
     {
-        if (NotesList.Header is FrameworkElement header)
-            header.MaxWidth = e.NewSize.Width;
-    }
-
-    public void Configure(WorkspaceRemoteClient client, Func<SessionConnection?> connectionProvider)
-    {
-        _client = client;
-        _connectionProvider = connectionProvider;
-    }
-
-    public async Task LoadAsync(SessionConnection? connection)
-    {
-        _connection = connection;
-        int version = ++_loadVersion;
-        NotesList.Items.Clear();
-
-        if (_client == null || connection?.IsSessionReady != true)
-        {
-            SetStatus("等待连接设备", "请先在首页连接 Android 设备。", InfoBarSeverity.Informational);
-            return;
-        }
-
-        SetStatus("正在读取笔记", "从手机工作区读取最新内容…", InfoBarSeverity.Informational);
+        _updating = true;
         try
         {
-            var notes = await _client.LoadNotesAsync(connection);
-            if (version != _loadVersion) return;
-            foreach (var note in notes.OrderByDescending(note => note.Pinned).ThenByDescending(note => note.UpdatedAt))
+            if (switched)
             {
-                NotesList.Items.Add(new HandCursorListViewItem
-                {
-                    Tag = note,
-                    Content = BuildNoteRow(note)
-                });
+                Search.Text = "";
+                _resetBook = true;
             }
-
-            if (notes.Count == 0)
+            Filters.Visibility = notes == null ? Visibility.Collapsed : Visibility.Visible;
+            if (notes == null)
             {
-                NotesList.Items.Add(new HandCursorListViewItem
-                {
-                    IsHitTestVisible = false,
-                    Content = ThemeBrushes.Text(new TextBlock
-                    {
-                        Text = "还没有笔记，点击右上角“新建笔记”开始记录。",
-                        Padding = new Thickness(12, 24, 12, 24),
-                        Foreground = ThemeBrushes.Secondary(this)
-                    })
-                });
+                Summary.Text = Empty.Text = "";
+                NotesList.ItemsSource = null;
+                _books = [];
+                return;
             }
-            SetStatus("笔记已更新", $"共 {notes.Count} 条笔记。", InfoBarSeverity.Success);
+            // Never replace the selected native ComboBoxItem while the popup owns it.
+            if (Filter.IsDropDownOpen) return;
+            var books = notes.Select(note => note.Notebook?.Trim() ?? "").Where(name => name.Length > 0)
+                .Distinct().Order(StringComparer.Ordinal).ToArray();
+            if (_resetBook || Filter.Items.Count == 0 || !_books.SequenceEqual(books))
+            {
+                var selected = _resetBook ? null : CurrentBook;
+                _resetBook = false;
+                _books = books;
+                Filter.Items.Clear();
+                Filter.Items.Add(new ComboBoxItem { Content = "全部笔记本" });
+                Filter.Items.Add(new ComboBoxItem { Content = "未分类", Tag = "" });
+                foreach (var book in books) Filter.Items.Add(new ComboBoxItem { Content = book, Tag = book });
+                var index = Array.IndexOf(books, selected);
+                Filter.SelectedIndex = selected == "" ? 1 : index >= 0 ? index + 2 : 0;
+            }
         }
-        catch (Exception exception)
-        {
-            SetStatus("读取笔记失败", exception.Message, InfoBarSeverity.Error);
-        }
+        finally { _updating = false; }
+        Render();
     }
+
+    private void Render()
+    {
+        if (_updating || Filter.IsDropDownOpen || _notes.Rows is not { } notes) return;
+        var matches = WorkspaceOrganizer.Notes(notes, CurrentBook, Search.Text).ToArray();
+        var rows = new List<object>();
+        foreach (var group in matches.GroupBy(note => note.Pinned))
+        {
+            rows.Add(new WorkspaceHeading($"{(group.Key ? "置顶" : "最近编辑")}  {group.Count()}"));
+            rows.AddRange(group);
+        }
+        NotesList.ItemsSource = rows;
+        Summary.Text = $"{matches.Length} / {notes.Count} 条笔记  ·  {_books.Length} 个笔记本";
+        Empty.Text = notes.Count == 0 ? "新建笔记，记录想法或列一份清单。" :
+            matches.Length == 0 ? "没有匹配的笔记，试试其他关键词或笔记本。" : "";
+    }
+
+    private void RowChanging(ListViewBase sender, ContainerContentChangingEventArgs args) =>
+        WorkspaceControls.Populate(args, item => BuildNoteRow((RemoteWorkspaceNote)item));
 
     private Grid BuildNoteRow(RemoteWorkspaceNote note)
     {
-        var row = new Grid { MinHeight = 72, ColumnSpacing = 16, Padding = new Thickness(8, 8, 4, 8) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var text = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock
+        var title = note.Title?.Trim() ?? "";
+        var lines = (note.Content ?? "").ReplaceLineEndings("\n")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Take(3).Select(line => WorkspaceChecklist.Read(line, false).FirstOrDefault().Label ?? line);
+        if (title is "" or "未命名笔记")
         {
-            Text = string.IsNullOrWhiteSpace(note.Title) ? "未命名笔记" : note.Title,
-            Style = (Style)Application.Current.Resources["HingeM3RowTitleStyle"],
-            TextTrimming = TextTrimming.CharacterEllipsis
+            title = lines.FirstOrDefault() ?? "未命名笔记";
+            lines = lines.Skip(1);
+        }
+        var caption = new[]
+        {
+            string.IsNullOrWhiteSpace(note.Notebook) ? "未分类" : note.Notebook,
+            WorkspaceControls.Progress(note.Content, false),
+            WorkspaceOrganizer.LocalTime(note.UpdatedAt)?.ToString("yyyy/M/d HH:mm")
+        };
+        var target = _notes.Connection!;
+        var pin = WorkspaceControls.Icon(note.Pinned ? Symbol.UnPin : Symbol.Pin,
+            note.Pinned ? "取消置顶" : "置顶笔记", $"Notes.Pin.{note.Id}", async (_, _) =>
+                await _notes.ChangeAsync(target, (client, connection) => client.SaveNoteAsync(connection,
+                    note with { Pinned = !note.Pinned, UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }, note.UpdatedAt)));
+        var delete = WorkspaceControls.Icon(Symbol.Delete, "删除笔记", $"Notes.Delete.{note.Id}", async (_, _) =>
+        {
+            if (await MainWindow.ConfirmFileActionAsync(RootGrid.XamlRoot, "删除笔记？",
+                $"将从手机删除“{title}”。此操作无法撤销。", "删除", destructive: true))
+                await _notes.ChangeAsync(target, (client, connection) => client.DeleteNoteAsync(connection, note.Id, note.UpdatedAt));
         });
-        text.Children.Add(ThemeBrushes.Text(new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(note.Content) ? "无正文" : note.Content.Replace('\n', ' '),
-            Foreground = ThemeBrushes.Secondary(this),
-            TextTrimming = TextTrimming.CharacterEllipsis
-        }, "HingeM3SupportingStyle"));
-        text.Children.Add(ThemeBrushes.Text(new TextBlock
-        {
-            Text = FormatTime(note.UpdatedAt) + (note.Pinned ? " · 已置顶" : string.Empty),
-            Foreground = ThemeBrushes.Secondary(this)
-        }, "HingeM3CaptionStyle"));
-        Grid.SetColumn(text, 0);
-        row.Children.Add(text);
-
-        var delete = new HandCursorButton { Content = "删除", Tag = note, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetAutomationId(delete, $"Notes.Delete.{note.Id}");
-        delete.Click += DeleteButton_Click;
-        Grid.SetColumn(delete, 1);
-        row.Children.Add(delete);
-        return row;
+        return WorkspaceControls.Row(title, string.Join("  ", lines.Take(2)),
+            string.Join("  ·  ", caption.Where(value => !string.IsNullOrEmpty(value))), pin, delete);
     }
 
     private async void NewNoteButton_Click(object sender, RoutedEventArgs e) => await EditNoteAsync(null);
 
     private async void NotesList_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is ListViewItem { Tag: RemoteWorkspaceNote note })
-        {
-            await EditNoteAsync(note);
-        }
-    }
-
-    private async void DeleteButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: RemoteWorkspaceNote note }) return;
-        var dialog = new ContentDialog
-        {
-            Title = "删除笔记？",
-            Content = $"将删除“{(string.IsNullOrWhiteSpace(note.Title) ? "未命名笔记" : note.Title)}”。此操作无法撤销。",
-            PrimaryButtonText = "删除",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = RootGrid.XamlRoot
-        };
-        if (await MainWindow.ShowM3ContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
-
-        var connection = (_connectionProvider is null ? _connection : _connectionProvider());
-        if (_client == null || connection?.IsSessionReady != true)
-        {
-            SetStatus("无法删除", "设备会话已断开。", InfoBarSeverity.Error);
-            return;
-        }
-        try
-        {
-            await _client.DeleteNoteAsync(connection, note.Id);
-            await LoadAsync(connection);
-        }
-        catch (Exception exception)
-        {
-            SetStatus("删除失败", exception.Message, InfoBarSeverity.Error);
-        }
+        if (e.ClickedItem is RemoteWorkspaceNote note) await EditNoteAsync(note);
     }
 
     private async Task EditNoteAsync(RemoteWorkspaceNote? existing)
     {
-        var title = new TextBox { Text = existing?.Title ?? string.Empty, PlaceholderText = "标题（可选）" };
-        var content = new TextBox
+        if (_notes.Connection is not { } target) return;
+        var note = existing ?? new RemoteWorkspaceNote { Id = Guid.NewGuid().ToString("N"), Notebook = CurrentBook ?? "" };
+        var title = new TextBox { Header = "标题", Text = note.Title == "未命名笔记" ? "" : note.Title ?? "", PlaceholderText = "可留空，列表显示正文首行" };
+        var book = new ComboBox
         {
-            Text = existing?.Content ?? string.Empty,
-            PlaceholderText = "写下你的内容",
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 150
+            Header = "笔记本", IsEditable = true, HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = _books, Text = note.Notebook ?? "", PlaceholderText = "选择或输入新名称，留空为未分类"
         };
-        var pinned = new HandCursorCheckBox { Content = "置顶", IsChecked = existing?.Pinned == true };
-        AutomationProperties.SetName(title, "笔记标题");
+        var pinned = new HandCursorCheckBox { Content = "置顶", IsChecked = note.Pinned };
         AutomationProperties.SetAutomationId(title, "Notes.Editor.Title");
-        AutomationProperties.SetName(content, "笔记正文");
-        AutomationProperties.SetAutomationId(content, "Notes.Editor.Content");
+        AutomationProperties.SetAutomationId(book, "Notes.Editor.Notebook");
         AutomationProperties.SetAutomationId(pinned, "Notes.Editor.Pinned");
-        var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = "标题" }, "HingeM3LabelStyle"));
-        panel.Children.Add(title);
-        panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = "正文" }, "HingeM3LabelStyle"));
-        panel.Children.Add(content);
-        panel.Children.Add(pinned);
-
-        var dialog = new ContentDialog
+        var content = new WorkspaceNoteContent(note.Content ?? "");
+        var panel = new StackPanel { Spacing = 12, Children = { title, content.Panel, book, pinned } };
+        var saved = await WorkspaceControls.EditAsync(RootGrid.XamlRoot, existing == null ? "新建笔记" : "编辑笔记", panel, () =>
         {
-            Title = existing == null ? "新建笔记" : "编辑笔记",
-            Content = panel,
-            PrimaryButtonText = "保存",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = RootGrid.XamlRoot
-        };
-        if (await MainWindow.ShowM3ContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
-        if (string.IsNullOrWhiteSpace(title.Text) && string.IsNullOrWhiteSpace(content.Text))
-        {
-            SetStatus("无法保存", "标题和正文不能同时为空。", InfoBarSeverity.Warning);
-            return;
-        }
-
-        var connection = (_connectionProvider is null ? _connection : _connectionProvider());
-        if (_client == null || connection?.IsSessionReady != true)
-        {
-            SetStatus("无法保存", "设备会话已断开。", InfoBarSeverity.Error);
-            return;
-        }
-        var note = new RemoteWorkspaceNote
-        {
-            Id = existing?.Id ?? Guid.NewGuid().ToString("N"),
-            Title = string.IsNullOrWhiteSpace(title.Text) ? "未命名笔记" : title.Text.Trim(),
-            Content = content.Text.Trim(),
-            Pinned = pinned.IsChecked == true,
-            UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-        };
-        try
-        {
-            await _client.SaveNoteAsync(connection, note);
-            await LoadAsync(connection);
-        }
-        catch (Exception exception)
-        {
-            SetStatus("保存失败", exception.Message, InfoBarSeverity.Error);
-        }
-    }
-
-    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await LoadAsync((_connectionProvider is null ? _connection : _connectionProvider()));
-
-    private void SetStatus(string title, string message, InfoBarSeverity severity)
-    {
-        StatusInfoBar.IsOpen = true;
-        StatusInfoBar.Title = title;
-        StatusInfoBar.Message = message;
-        StatusInfoBar.Severity = severity;
-        StatusInfoBar.IconSource = severity == InfoBarSeverity.Informational
-            ? new FontIconSource { Glyph = "\uE946", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 20, Foreground = ThemeBrushes.AccentText(this) }
-            : null;
-    }
-
-    private static string FormatTime(long milliseconds)
-    {
-        if (milliseconds <= 0) return "时间未知";
-        return DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).ToLocalTime().ToString("yyyy/M/d HH:mm");
+            if (string.IsNullOrWhiteSpace(title.Text) && string.IsNullOrWhiteSpace(content.Text))
+                throw new InvalidOperationException("请输入标题或正文。");
+            var updated = note with
+            {
+                Title = string.IsNullOrWhiteSpace(title.Text) ? "未命名笔记" : title.Text.Trim(),
+                Content = content.Text, Notebook = book.Text?.Trim() ?? "", Pinned = pinned.IsChecked == true,
+                UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            };
+            return _notes.WriteAsync(target, (client, connection) => client.SaveNoteAsync(connection, updated, existing?.UpdatedAt));
+        });
+        if (saved) await _notes.RefreshAsync();
     }
 }

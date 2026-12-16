@@ -264,42 +264,6 @@ public sealed class RemoteNotificationHistoryPage
         Array.Empty<RemoteNotificationHistoryApplication>();
 }
 
-public sealed class RemoteWorkspaceNote
-{
-    [JsonPropertyName("id")]
-    public string Id { get; set; } = string.Empty;
-
-    [JsonPropertyName("title")]
-    public string Title { get; set; } = string.Empty;
-
-    [JsonPropertyName("content")]
-    public string Content { get; set; } = string.Empty;
-
-    [JsonPropertyName("updatedAt")]
-    public long UpdatedAt { get; set; }
-
-    [JsonPropertyName("pinned")]
-    public bool Pinned { get; set; }
-}
-
-public sealed class RemoteWorkspaceTask
-{
-    [JsonPropertyName("id")]
-    public string Id { get; set; } = string.Empty;
-
-    [JsonPropertyName("title")]
-    public string Title { get; set; } = string.Empty;
-
-    [JsonPropertyName("completed")]
-    public bool Completed { get; set; }
-
-    [JsonPropertyName("dueAt")]
-    public long? DueAt { get; set; }
-
-    [JsonPropertyName("updatedAt")]
-    public long UpdatedAt { get; set; }
-}
-
 public sealed class RemoteDeviceInfo
 {
     [JsonPropertyName("name")]
@@ -674,24 +638,24 @@ public sealed class WorkspaceRemoteClient
             : null;
     }
 
-    public async Task SaveNoteAsync(SessionConnection connection, RemoteWorkspaceNote note)
+    public async Task SaveNoteAsync(SessionConnection connection, RemoteWorkspaceNote note, long? expectedUpdatedAt = null)
     {
-        await InvokeAsync(connection, "saveNote", ToPayload(note));
+        await InvokeAsync(connection, "saveNote", ToPayload(note, expectedUpdatedAt));
     }
 
-    public async Task DeleteNoteAsync(SessionConnection connection, string id)
+    public async Task DeleteNoteAsync(SessionConnection connection, string id, long expectedUpdatedAt)
     {
-        await InvokeAsync(connection, "deleteNote", new Dictionary<string, object?> { ["id"] = id });
+        await InvokeAsync(connection, "deleteNote", ToPayload(new { id }, expectedUpdatedAt));
     }
 
-    public async Task SaveTaskAsync(SessionConnection connection, RemoteWorkspaceTask task)
+    public async Task SaveTaskAsync(SessionConnection connection, RemoteWorkspaceTask task, long? expectedUpdatedAt = null)
     {
-        await InvokeAsync(connection, "saveTask", ToPayload(task));
+        await InvokeAsync(connection, "saveTask", ToPayload(task, expectedUpdatedAt));
     }
 
-    public async Task DeleteTaskAsync(SessionConnection connection, string id)
+    public async Task DeleteTaskAsync(SessionConnection connection, string id, long expectedUpdatedAt)
     {
-        await InvokeAsync(connection, "deleteTask", new Dictionary<string, object?> { ["id"] = id });
+        await InvokeAsync(connection, "deleteTask", ToPayload(new { id }, expectedUpdatedAt));
     }
 
     public async Task PairDeviceAsync(SessionConnection connection, DeviceIdentity identity)
@@ -774,11 +738,13 @@ public sealed class WorkspaceRemoteClient
         return 0;
     }
 
-    private static IReadOnlyDictionary<string, object?> ToPayload<T>(T value)
+    private static IReadOnlyDictionary<string, object?> ToPayload<T>(T value, long? expectedUpdatedAt = null)
     {
         var json = JsonSerializer.SerializeToElement(value, JsonOptions);
-        return json.Deserialize<Dictionary<string, object?>>(JsonOptions)
+        var payload = json.Deserialize<Dictionary<string, object?>>(JsonOptions)
             ?? new Dictionary<string, object?>();
+        if (expectedUpdatedAt.HasValue) payload["expectedUpdatedAt"] = expectedUpdatedAt.Value;
+        return payload;
     }
 
     private async Task<IReadOnlyList<T>> InvokeListAsync<T>(

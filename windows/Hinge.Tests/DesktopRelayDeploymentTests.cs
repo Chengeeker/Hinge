@@ -40,6 +40,7 @@ public class DesktopRelayDeploymentTests
                 case 1: return Ok(new { subdomain = "example" });
                 case 2: return new HttpResponseMessage(HttpStatusCode.NotFound);
                 case 3:
+                {
                     var parts = Assert.IsType<MultipartFormDataContent>(request.Content).ToArray();
                     Assert.Equal(2, parts.Length);
                     var metadata = await parts[0].ReadAsStringAsync();
@@ -63,6 +64,7 @@ public class DesktopRelayDeploymentTests
                     Assert.DoesNotContain(phone!, script);
                     Assert.DoesNotContain(host!, script);
                     return Ok(new { id = relative.Split('/')[1] });
+                }
                 case 4:
                     using (var state = JsonDocument.Parse(await request.Content!.ReadAsStringAsync()))
                     {

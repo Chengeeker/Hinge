@@ -9158,6 +9158,7 @@ public sealed partial class MainWindow : Window
         StopWirelessAdbInventory();
         AdbProcessGate.TryStopPrivateServer();
         _desktopSharingClosed = true;
+        _desktopRelayDeployment?.Cancel();
         _ = StopDesktopSharingAsync();
         ThemeBrushes.PaletteChanged -= IntegratedTitleBar_PaletteChanged;
         AppNavigation.UnregisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, _paneOpenChangedToken);

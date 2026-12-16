@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -21,6 +22,8 @@ public sealed class DesktopMediaServer : IAsyncDisposable
     private readonly X509Certificate2 _certificate;
     private readonly Func<string, bool> _isConnectedTrustedPeer;
     private readonly Func<string, bool>? _isTrustedTunnelPeer;
+    private readonly Func<string, bool>? _isTrustedRelayPeer;
+    private readonly DesktopRelayConfig? _relay;
     private readonly Func<DesktopPairingRequest, CancellationToken, Task<bool>> _approve;
     private readonly Func<string, DesktopStreamRequest, CancellationToken, ValueTask<DesktopStreamViewer>> _prepareViewer;
     private readonly string _pinsPath;
@@ -31,11 +34,13 @@ public sealed class DesktopMediaServer : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _viewer = new(1, 1);
     private Task? _run;
-    private TcpClient? _viewerClient;
+    private IDisposable? _viewerClient;
     private string? _activeDevice;
     private int _port, _disposed;
     private bool _tunnelListening, _activeTunnel;
+    private volatile DesktopRelayState _relayState;
     public int Port => Volatile.Read(ref _port);
+    public DesktopRelayState RelayState => _relayState;
     public bool TunnelListening => Volatile.Read(ref _tunnelListening);
     public bool ActiveTunnel => Volatile.Read(ref _activeTunnel);
     public string? ActiveDeviceId => Volatile.Read(ref _activeDevice);
@@ -56,12 +61,17 @@ public sealed class DesktopMediaServer : IAsyncDisposable
     public DesktopMediaServer(X509Certificate2 certificate, Func<string, bool> isConnectedTrustedPeer,
         Func<DesktopPairingRequest, CancellationToken, Task<bool>> approve,
         Func<string, DesktopStreamRequest, CancellationToken, ValueTask<DesktopStreamViewer>> prepareViewer,
-        string pinsPath, Action<DesktopSystemAction>? systemAction = null, Func<string, bool>? isTrustedTunnelPeer = null)
+        string pinsPath, Action<DesktopSystemAction>? systemAction = null, Func<string, bool>? isTrustedTunnelPeer = null,
+        DesktopRelayConfig? relay = null, Func<string, bool>? isTrustedRelayPeer = null)
     {
         if (!certificate.HasPrivateKey) throw new ArgumentException("Desktop server certificate needs a private key.");
         _certificate = certificate;
         _isConnectedTrustedPeer = isConnectedTrustedPeer;
         _isTrustedTunnelPeer = isTrustedTunnelPeer;
+        if (relay != null && (!relay.IsValid || isTrustedRelayPeer == null))
+            throw new ArgumentException("Invalid desktop relay configuration.");
+        _relay = relay;
+        _isTrustedRelayPeer = isTrustedRelayPeer;
         _approve = approve;
         _prepareViewer = prepareViewer;
         _pinsPath = pinsPath;
@@ -116,6 +126,34 @@ public sealed class DesktopMediaServer : IAsyncDisposable
         _run = TunnelListening
             ? Task.WhenAll(AcceptAsync(_listener, false), AcceptAsync(_tunnelListener!, true))
             : AcceptAsync(_listener, false);
+        if (_relay != null)
+            _run = Task.WhenAll(_run, Task.Run(() => DesktopRelayHost.RunAsync(_relay, SetRelayState,
+                ServeRelayAsync, _stop.Token)));
+    }
+
+    private void SetRelayState(DesktopRelayState state)
+    {
+        _relayState = state;
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    // Called only *after* desktop TLS authentication and any required local confirmation.
+    internal object? RelayReply(string id, bool tunnel, bool overRelay, bool requested)
+    {
+        if (tunnel) return overRelay ? true : null;
+        if (!requested || _relay == null || !_isTrustedRelayPeer!(id)) return null;
+        return new { host = _relay.Host, key = _relay.PhoneKey };
+    }
+
+    internal Task ServeRelayAsync(DesktopRelayStream stream)
+    {
+        // An idle host connection must not reserve the shared single-viewer slot.
+        if (_relay == null || _stop.IsCancellationRequested || !_viewer.Wait(0))
+        {
+            stream.Dispose();
+            return Task.CompletedTask;
+        }
+        return ServeAsync(null, true, stream);
     }
 
     private async Task AcceptAsync(TcpListener listener, bool tunnel)
@@ -127,7 +165,6 @@ public sealed class DesktopMediaServer : IAsyncDisposable
             {
                 TcpClient client = await listener.AcceptTcpClientAsync(_stop.Token);
                 if (!_viewer.Wait(0)) { client.Dispose(); continue; }
-                Volatile.Write(ref _viewerClient, client);
                 active = ServeAsync(client, tunnel);
             }
         }
@@ -140,20 +177,25 @@ public sealed class DesktopMediaServer : IAsyncDisposable
         }
     }
 
-    private async Task ServeAsync(TcpClient client, bool tunnel)
+    private async Task ServeAsync(TcpClient? client, bool tunnel, DesktopRelayStream? relayStream = null)
     {
-        using (client)
+        IDisposable transport = (IDisposable?)client ?? relayStream!;
+        Volatile.Write(ref _viewerClient, transport);
+        using (transport)
         using (var session = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
         {
             string stage = "TLS安全握手";
             try
             {
                 // The connector may be on this PC or another machine on the private network.
-                if (tunnel && (client.Client.RemoteEndPoint is not IPEndPoint source ||
-                    !(IPAddress.IsLoopback(source.Address) || NetworkInterfaceHelper.IsPrivateIPv4(source.Address)))) return;
-                client.NoDelay = true;
-                client.SendBufferSize = 64 * 1024;
-                using var tls = new SslStream(client.GetStream(), false,
+                if (client != null)
+                {
+                    if (tunnel && (client.Client.RemoteEndPoint is not IPEndPoint source ||
+                        !(IPAddress.IsLoopback(source.Address) || NetworkInterfaceHelper.IsPrivateIPv4(source.Address)))) return;
+                    client.NoDelay = true;
+                    client.SendBufferSize = 64 * 1024;
+                }
+                using var tls = new SslStream(client != null ? client.GetStream() : relayStream!, false,
                     (_, certificate, _, _) => certificate != null);
                 using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(session.Token))
                 {
@@ -176,8 +218,11 @@ public sealed class DesktopMediaServer : IAsyncDisposable
                 if (hello.RootElement.GetProperty("version").GetInt32() != 1) throw new InvalidDataException("Unsupported desktop version.");
                 // Route policy comes from the listener. A client flag cannot opt into local pairing on the fixed port.
                 bool requestsTunnel = hello.RootElement.TryGetProperty("tunnel", out var tunnelProperty) && tunnelProperty.GetBoolean();
-                if (tunnel != requestsTunnel) throw new AuthenticationException("Desktop route mismatch.");
-                var isAllowed = tunnel ? _isTrustedTunnelPeer! : _isConnectedTrustedPeer;
+                bool requestsRelay = hello.RootElement.TryGetProperty("desktopRelay", out var relayProperty) &&
+                    relayProperty.ValueKind == JsonValueKind.True;
+                if (tunnel != requestsTunnel || (tunnel && requestsRelay != (relayStream != null)))
+                    throw new AuthenticationException("Desktop route mismatch.");
+                var isAllowed = relayStream != null ? _isTrustedRelayPeer! : tunnel ? _isTrustedTunnelPeer! : _isConnectedTrustedPeer;
                 string id = hello.RootElement.GetProperty("deviceId").GetString() ?? "";
                 string name = hello.RootElement.GetProperty("name").GetString() ?? "Android 手机";
                 if (!ValidId(id) || name.Length is < 1 or > 128 || name.Any(char.IsControl) || !isAllowed(id))
@@ -244,15 +289,17 @@ public sealed class DesktopMediaServer : IAsyncDisposable
                 bool audioAvailable = viewer.Settings?.ShareAudio == true;
                 bool audio = audioAvailable && requestedAudio;
                 bool systemActions = control != null && _systemAction != null;
-                var wakeOnLan = !tunnel && systemActions && hello.RootElement.TryGetProperty("wakeOnLan", out var wake) &&
+                var wakeOnLan = !tunnel && client != null && systemActions && hello.RootElement.TryGetProperty("wakeOnLan", out var wake) &&
                     wake.ValueKind == JsonValueKind.True ? DesktopWakeTarget.Resolve(client) : null;
-                await WriteJsonAsync(tls, new { state = "ready", version = 1, tunnel, wakeOnLan, canControl = control != null,
+                // Only an authenticated LAN desktop session can provision a phone. Never echo credentials remotely.
+                object? desktopRelay = RelayReply(id, tunnel, relayStream != null, requestsRelay);
+                await WriteJsonAsync(tls, new { state = "ready", version = 1, tunnel, desktopRelay, wakeOnLan, canControl = control != null,
                     relativeMouse = control != null, absoluteMouse = control != null,
                     systemActions, mediaHeartbeat, timingProbe,
                     qualityProfiles = viewer.Settings != null, profile = viewer.Settings != null ? profile : "host",
                     framesPerSecond = viewer.Settings?.FramesPerSecond, longestEdge = viewer.Settings?.LongestEdge,
                     bitrate = viewer.Settings?.Bitrate, audioAvailable, audio }, session.Token);
-                Volatile.Write(ref _activeTunnel, tunnel);
+                Volatile.Write(ref _activeTunnel, tunnel && relayStream == null);
                 Volatile.Write(ref _activeDevice, id); StatusChanged?.Invoke(this, EventArgs.Empty);
                 bool StillAllowed() => isAllowed(id);
                 Task video = PumpAsync(viewer.Media, tls, mediaHeartbeat, audio, probes?.Reader, tunnel ? StillAllowed : null, session.Token);
@@ -265,17 +312,17 @@ public sealed class DesktopMediaServer : IAsyncDisposable
                     catch (Exception exception) when (exception is OperationCanceledException or IOException or InvalidDataException or AuthenticationException or TimeoutException) { }
                 }
             }
-            catch (Exception exception) when (exception is IOException or InvalidDataException or SocketException or AuthenticationException or
+            catch (Exception exception) when (exception is IOException or InvalidDataException or SocketException or WebSocketException or AuthenticationException or
                 OperationCanceledException or JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or FormatException or TimeoutException)
             {
                 if (!_stop.IsCancellationRequested && exception is not OperationCanceledException)
-                    Error?.Invoke(this, stage + "：" + exception.Message);
+                    Error?.Invoke(this, stage + "：" + (relayStream == null ? exception.Message : "公网桌面连接已中断，请重试。"));
             }
             finally
             {
                 session.Cancel(); Volatile.Write(ref _activeDevice, null);
                 Volatile.Write(ref _activeTunnel, false);
-                Interlocked.CompareExchange(ref _viewerClient, null, client);
+                Interlocked.CompareExchange(ref _viewerClient, null, transport);
                 _viewer.Release(); StatusChanged?.Invoke(this, EventArgs.Empty);
             }
         }

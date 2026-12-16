@@ -85,6 +85,7 @@ public sealed partial class MainWindow
         page.ApplyDesktopVideo.IsEnabled = page.ShareDesktop.IsEnabled = page.ResetDesktopPeers.IsEnabled = !busy;
         page.RefreshDesktopMonitors.IsEnabled = !busy;
         page.StopDesktop.IsEnabled = page.AllowDesktopTunnel.IsEnabled = !busy && _desktopMediaServer != null;
+        UpdateDesktopRelayUi(page);
     }
 
     private void ConfigureDesktopSharing(RemoteInputSettingsPage page)
@@ -133,6 +134,13 @@ public sealed partial class MainWindow
             finally { SetDesktopSettingsBusy(page, false); }
         };
         page.ShareDesktop.IsOn = _desktopSharingEnabled;
+        page.ManualDesktopTunnel.IsExpanded = _desktopTunnelEnabled;
+        page.AllowDesktopRelay.Toggled += async (_, _) =>
+        {
+            if (_desktopToggleChanging || _desktopSettingsBusy) return;
+            await ChangeDesktopRelayAsync(page, page.AllowDesktopRelay.IsOn);
+        };
+        page.ReplaceDesktopRelay.Click += async (_, _) => await ChangeDesktopRelayAsync(page, true, replace: true);
         page.AllowDesktopTunnel.Toggled += async (_, _) =>
         {
             if (_desktopToggleChanging || _desktopSettingsBusy) return;
@@ -277,11 +285,12 @@ public sealed partial class MainWindow
         try
         {
             if (_desktopSharingClosed || _desktopMediaServer != null) return;
-            if (!_desktopSharingEnabled) _desktopTunnelEnabled = false;
+            if (!_desktopSharingEnabled) _desktopTunnelEnabled = _desktopRelayEnabled = false;
             _desktopSharingError = null;
             _desktopTunnelError = null;
             _desktopEncoderStatus = null;
             _desktopCertificate = await DesktopCertificateStore.LoadOrCreateAsync();
+            await LoadDesktopRelayAsync();
             var source = new NativeDesktopVideoSource();
             if (_desktopSharingClosed) return;
             var settings = _desktopVideoSettings;
@@ -298,7 +307,8 @@ public sealed partial class MainWindow
                 {
                     try { DesktopSystemActions.Execute(action); }
                     catch (Exception error) { throw new IOException("系统操作未能执行：" + error.Message, error); }
-                }, isTrustedTunnelPeer: _desktopTunnelEnabled ? IsDesktopTunnelPeerAllowed : null);
+                }, isTrustedTunnelPeer: _desktopTunnelEnabled ? IsDesktopTunnelPeerAllowed : null,
+                relay: _desktopRelayEnabled ? _desktopRelayConfig : null, isTrustedRelayPeer: IsDesktopRelayPeerAllowed);
             source.EncoderSelected += (_, message) => DispatcherQueue.TryEnqueue(() =>
             {
                 if (_desktopMediaServer != server) return;
@@ -354,7 +364,9 @@ public sealed partial class MainWindow
         _desktopToggleChanging = true;
         page.ShareDesktop.IsOn = _desktopSharingEnabled;
         page.AllowDesktopTunnel.IsOn = _desktopSharingEnabled && _desktopTunnelEnabled;
+        page.AllowDesktopRelay.IsOn = _desktopSharingEnabled && _desktopRelayEnabled;
         _desktopToggleChanging = false;
+        UpdateDesktopRelayUi(page);
         page.StopDesktop.IsEnabled = page.AllowDesktopTunnel.IsEnabled = !_desktopSettingsBusy && _desktopMediaServer != null;
         bool listening = _desktopTunnelEnabled && _desktopMediaServer?.TunnelListening == true;
         if (listening && page.DesktopTunnelSetup.Visibility != Visibility.Visible)
@@ -365,7 +377,7 @@ public sealed partial class MainWindow
             : !_desktopTunnelEnabled
             ? "通过自建 Cloudflare Tunnel 和 WARP 远控，仅限已核验桌面身份的手机。连接会消耗流量。"
             : !listening ? "正在等待桌面共享服务启动。"
-            : _desktopMediaServer?.ActiveTunnel == true ? "正在通过公网远控端口共享桌面，持续消耗网络流量。"
+            : _desktopMediaServer?.ActiveTunnel == true ? "正在通过私网隧道共享桌面，持续消耗网络流量。"
             : $"本机正在监听 TCP {DesktopMediaServer.TunnelPort}，请用手机验证隧道连通性。");
         page.DesktopEncoderStatus.Text = _desktopMediaServer == null ? "未启动桌面编码" :
             _desktopEncoderStatus == null ? "手机连接后显示实际编码器；优先硬件编码，不可用时自动回退。" :
@@ -382,6 +394,8 @@ public sealed partial class MainWindow
         _desktopSharingEnabled = enabled;
         if (!enabled)
         {
+            _desktopRelayEnabled = false;
+            SaveDesktopFlag(DesktopRelayEnabledSettingName, false);
             _desktopTunnelEnabled = false;
             _desktopTunnelError = null;
             SaveDesktopFlag(DesktopTunnelEnabledSettingName, false);

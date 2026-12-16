@@ -10,7 +10,7 @@ using Hinge.Platform;
 
 namespace Hinge.Tests;
 
-public class DesktopMediaServerTests
+public partial class DesktopMediaServerTests
 {
     [Theory]
     [InlineData(true, true, "smooth", 1280)]
@@ -440,9 +440,12 @@ public class DesktopMediaServerTests
         return new X509Certificate2(created.Export(X509ContentType.Pfx), (string?)null, X509KeyStorageFlags.UserKeySet);
     }
 
-    private static async Task<SslStream> ConnectAsync(TcpClient socket, X509Certificate2 identity, CancellationToken token)
+    private static Task<SslStream> ConnectAsync(TcpClient socket, X509Certificate2 identity, CancellationToken token) =>
+        ConnectAsync(socket.GetStream(), identity, token);
+
+    private static async Task<SslStream> ConnectAsync(Stream transport, X509Certificate2 identity, CancellationToken token)
     {
-        var tls = new SslStream(socket.GetStream(), false, (_, _, _, _) => true);
+        var tls = new SslStream(transport, false, (_, _, _, _) => true);
         try
         {
             await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions

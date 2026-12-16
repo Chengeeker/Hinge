@@ -47,8 +47,8 @@ internal fun WorkspaceList(
     val groups = remember(tasks, rows, today, query, notebook, view) {
         workspaceGroups(tasks, rows, today, query, notebook, view)
     }
-    LaunchedEffect(books, loading) {
-        if (!loading && !notebook.isNullOrEmpty() && notebook !in books) notebook = null
+    LaunchedEffect(rows, loading) {
+        if (!loading && notebook != null && rows.none { it.text("notebook").trim() == notebook }) notebook = null
     }
     fun create() {
         focus.clearFocus()
@@ -102,7 +102,7 @@ internal fun WorkspaceList(
                                 contentDescription = if (tasks) "搜索待办" else "搜索笔记"
                             },
                         )
-                        if (tasks || books.isNotEmpty()) {
+                        if ((tasks && rows.isNotEmpty()) || books.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (tasks) {

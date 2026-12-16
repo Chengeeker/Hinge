@@ -7,6 +7,10 @@ import java.time.ZoneId
 internal typealias WorkspaceRow = Map<String, Any?>
 internal const val WORKSPACE_CHANGED = "这条记录已在其他地方修改或删除，请重新打开后再试"
 
+// Null means a new record or a legacy client without conditional writes.
+internal fun workspaceVersionMatches(stored: WorkspaceRow?, expected: Long?): Boolean =
+    expected == null || stored?.number("updatedAt") == expected
+
 internal fun workspaceDate(millis: Long): LocalDate =
     Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
 

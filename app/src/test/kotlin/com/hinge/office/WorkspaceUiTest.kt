@@ -112,7 +112,7 @@ class WorkspaceUiTest {
         compose.onNodeWithContentDescription("完成寄出样书").assertIsDisplayed().assertHasClickAction()
         val title = compose.onNodeWithText("寄出样书", useUnmergedTree = true).assertIsDisplayed()
             .getUnclippedBoundsInRoot()
-        assertTrue(title.left.value >= 0f && title.width.value > 0f && title.right.value <= 320f)
+        assertTrue(title.left.value >= 0f && title.right > title.left && title.right.value <= 320f)
         capture("tasks-narrow-dark")
     }
 

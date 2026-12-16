@@ -14,6 +14,15 @@ class WorkspaceDataTest {
     private val tasks = listOf(task("无日期"), task("明天", 1), task("过期", -2), task("普通", 0),
         task("重要", 0, true), task("已完成", 0, true, true))
 
+    @Test fun existingEditsAndDeletesCannotSilentlyReplaceANewerRecord() {
+        val previous = mapOf("updatedAt" to 40)
+        assertTrue(workspaceVersionMatches(previous, 40L))
+        assertTrue(workspaceVersionMatches(previous, null))
+        assertTrue(workspaceVersionMatches(null, null))
+        assertFalse(workspaceVersionMatches(previous, 39L))
+        assertFalse(workspaceVersionMatches(null, 40L))
+    }
+
     @Test fun dateAndImportanceNeverLeakCompletedItems() {
         val groups = workspaceGroups(true, tasks, today, "", null, TaskView.Open)
         assertEquals(listOf("已逾期", "今天", "以后", "无日期"), groups.keys.toList())

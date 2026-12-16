@@ -535,7 +535,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                     else -> mapOf("opened" to api.call("openNotificationHistoryItem", data))
                 }
                 "saveNote", "saveTask" -> { api.call(name, data); mapOf("saved" to true) }
-                "deleteNote", "deleteTask" -> { api.call(name, data.text("id")); mapOf("deleted" to true) }
+                "deleteNote", "deleteTask" -> { api.call(name, data); mapOf("deleted" to true) }
                 "deviceInfo", "calendarEvents", "calendarCreate", "photoAlbums", "photos", "photosPage", "mediaMetadata", "files", "notificationHistory", "loadNotes", "loadTasks" -> api.call(name, data)
                 else -> error("不支持的工作区命令：$name")
             }

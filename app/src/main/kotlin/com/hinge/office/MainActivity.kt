@@ -4372,7 +4372,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val index = items.indexOfFirst { it["id"]?.toString() == id }
         val previous = items.getOrNull(index)
         val expected = (normalized["expectedUpdatedAt"] as? Number)?.toLong()
-        if (expected != null && previous?.number("updatedAt") != expected) {
+        if (!workspaceVersionMatches(previous, expected)) {
             result.error("conflict", WORKSPACE_CHANGED, null)
             return
         }
@@ -4384,11 +4384,15 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun deleteWorkspaceItem(key: String, arguments: Any?, result: NativeResult) {
         val request = arguments as? Map<*, *>
-        val id = (request?.get("id") ?: arguments)?.toString().orEmpty()
+        val id = if (request == null) arguments as? String else request["id"] as? String
+        if (id.isNullOrBlank()) {
+            result.error("invalid_argument", "数据缺少 id", null)
+            return
+        }
         val expected = (request?.get("expectedUpdatedAt") as? Number)?.toLong()
         val items = readWorkspaceList(key).toMutableList()
         val previous = items.firstOrNull { it.text("id") == id }
-        if (expected != null && previous?.number("updatedAt") != expected) {
+        if (!workspaceVersionMatches(previous, expected)) {
             result.error("conflict", WORKSPACE_CHANGED, null)
             return
         }

@@ -215,14 +215,63 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     }}
 }
 @Composable fun OriginalWorkspace(model: HingeModel, open: (String)->Unit) {
-    var counts by remember { mutableStateOf(listOf(0,0,0,0)) }
-    LaunchedEffect(Unit) { model.run {
-        counts=listOf(runCatching{model.api.call("loadNotes").asRows().size}.getOrDefault(0),runCatching{model.api.call("loadTasks").asRows().count{it["completed"]!=true}}.getOrDefault(0),runCatching{model.api.call("calendarEvents").asRows().size}.getOrDefault(0),runCatching{model.api.call("photoAlbums").asRows().size}.getOrDefault(0))
-    } }
-    OriginalPage(model.settings["floatingCapsuleNavigation"]==true) {
-        Text("笔记、待办、日历和相册集中在这里",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.height(16.dp))
+    var notes by remember { mutableStateOf<List<WorkspaceRow>?>(null) }
+    var tasks by remember { mutableStateOf<List<WorkspaceRow>?>(null) }
+    val today = workspaceToday(model.foreground)
+    LaunchedEffect(model.workspaceRevision) {
+        notes = runCatching { model.api.call("loadNotes").asRows() }.getOrNull()
+        tasks = runCatching { model.api.call("loadTasks").asRows() }.getOrNull()
+    }
+    var events by remember { mutableIntStateOf(0) }
+    var albums by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        events = runCatching { model.api.call("calendarEvents").asRows().size }.getOrDefault(0)
+        albums = runCatching { model.api.call("photoAlbums").asRows().size }.getOrDefault(0)
+    }
+    val noteSummary = remember(notes) {
+        notes?.let { all ->
+            if (all.isEmpty()) "随手记录想法，整理清单"
+            else buildList {
+                add("${all.size} 篇笔记")
+                val books = all.notebooks().size
+                if (books > 0) add("$books 个笔记本")
+                val pinned = all.count { it["pinned"] == true }
+                if (pinned > 0) add("$pinned 篇置顶")
+            }.joinToString(" · ")
+        }
+    }
+    val taskSummary = remember(tasks, today) {
+        tasks?.let { all ->
+            val openTasks = all.filter { it["completed"] != true }
+            val overdue = openTasks.count { it.dueDate()?.isBefore(today) == true }
+            val due = openTasks.count { it.dueDate() == today }
+            when {
+                all.isEmpty() -> "安排日期，拆分步骤"
+                openTasks.isEmpty() -> "${all.size} 项待办都已完成"
+                else -> buildList {
+                    if (overdue > 0) add("逾期 $overdue")
+                    if (due > 0) add("今天 $due")
+                    add("共 ${openTasks.size} 项未完成")
+                }.joinToString(" · ")
+            }
+        }
+    }
+    OriginalPage(model.settings["floatingCapsuleNavigation"] == true) {
         OriginalCard {
-            listOf(Triple("笔记","${counts[0]} 篇笔记，支持新建、编辑和删除","note"),Triple("待办","${counts[1]} 项待完成任务","checklist"),Triple("日历","${counts[2]} 项手机日程","calendar_month"),Triple("相册","${counts[3]} 个相册集，按最新照片显示封面","photo_library"),Triple("通知历史","收集手机应用通知，支持按时间和应用筛选","notifications")).forEach { (title,subtitle,icon)->OriginalRow(title,subtitle,"Symbols.${icon}_rounded",action={open(title)},titleStyle=MaterialTheme.typography.bodyLarge,endPadding=16.dp) }
+            OriginalRow("笔记", noteSummary, "Symbols.note_rounded", action = { open("笔记") },
+                titleStyle = MaterialTheme.typography.titleMedium, iconColor = MaterialTheme.colorScheme.primary, endPadding = 16.dp)
+            OriginalRow("待办", taskSummary, "Symbols.checklist_rounded", action = { open("待办") },
+                titleStyle = MaterialTheme.typography.titleMedium, iconColor = MaterialTheme.colorScheme.primary, endPadding = 16.dp)
+        }
+        Spacer(Modifier.height(16.dp))
+        OriginalCard {
+            listOf(Triple("日历", "$events 项手机日程", "calendar_month"),
+                Triple("相册", "$albums 个相册集，按最新照片显示封面", "photo_library"),
+                Triple("通知历史", "收集手机应用通知，支持按时间和应用筛选", "notifications")
+            ).forEach { (title, subtitle, icon) ->
+                OriginalRow(title, subtitle, "Symbols.${icon}_rounded", action = { open(title) },
+                    titleStyle = MaterialTheme.typography.bodyLarge, endPadding = 16.dp)
+            }
         }
     }
 }

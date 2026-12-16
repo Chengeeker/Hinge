@@ -1,0 +1,115 @@
+package com.hinge.office
+
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+internal typealias WorkspaceRow = Map<String, Any?>
+internal const val WORKSPACE_CHANGED = "这条记录已在其他地方修改或删除，请重新打开后再试"
+
+internal fun workspaceDate(millis: Long): LocalDate =
+    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+
+internal fun workspaceMillis(date: LocalDate): Long =
+    date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+internal fun WorkspaceRow.dueDate() = (get("dueAt") as? Number)?.let { workspaceDate(it.toLong()) }
+
+internal data class WorkspaceStep(val text: String, val done: Boolean)
+
+private val checkLine = Regex("""^[ \t]*- \[([ xX])\](?:[ \t](.*))?$""")
+
+internal fun workspaceCheckLine(line: String): WorkspaceStep? {
+    val match = checkLine.matchEntire(line) ?: return null
+    return WorkspaceStep(match.groupValues[2], match.groupValues[1] != " ")
+}
+
+// Replace just the check mark. Keep indentation, blank lines and Windows line endings.
+internal fun toggleWorkspaceCheck(content: String, lineIndex: Int): String {
+    if (lineIndex < 0) return content
+    var offset = 0
+    content.lineSequence().forEachIndexed { index, line ->
+        if (index == lineIndex) {
+            val mark = checkLine.matchEntire(line)?.groups?.get(1) ?: return content
+            val position = offset + mark.range.first
+            return content.replaceRange(position, position + 1, if (mark.value == " ") "x" else " ")
+        }
+        offset += line.length
+        offset += if (content.startsWith("\r\n", offset)) 2 else 1
+    }
+    return content
+}
+
+internal fun workspaceSteps(raw: String): List<WorkspaceStep> = raw.lineSequence()
+    .filter { it.isNotBlank() }
+    .map { workspaceCheckLine(it) ?: WorkspaceStep(it, false) }.toList()
+
+internal fun workspaceStepsText(steps: List<WorkspaceStep>) =
+    steps.joinToString("\n") { (if (it.done) "- [x] " else "- [ ] ") + it.text }
+
+internal fun WorkspaceRow.displayTitle(): String {
+    val title = text("title").trim()
+    if (title.isNotEmpty() && title != "未命名笔记") return title
+    val first = text("content").lineSequence().firstOrNull { it.isNotBlank() } ?: return "未命名笔记"
+    return (workspaceCheckLine(first)?.text ?: first).trim().ifBlank { "未命名笔记" }
+}
+
+internal fun List<WorkspaceRow>.notebooks(): List<String> =
+    map { it.text("notebook").trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+
+internal enum class TaskView(val label: String) {
+    Open("未完成"), Today("今天"), Important("重要"), Completed("已完成");
+
+    fun accepts(row: WorkspaceRow, today: LocalDate): Boolean {
+        if (row["completed"] == true) return this == Completed
+        return when (this) {
+            Open -> true
+            Today -> row.dueDate() == today
+            Important -> row["important"] == true
+            Completed -> false
+        }
+    }
+}
+
+internal fun workspaceGroups(
+    tasks: Boolean,
+    rows: List<WorkspaceRow>,
+    today: LocalDate,
+    query: String,
+    notebook: String?,
+    view: TaskView,
+): Map<String, List<WorkspaceRow>> {
+    val needle = query.trim()
+    val fields = if (tasks) listOf("title", "details", "steps") else listOf("title", "content", "notebook")
+    val matches = rows.filter { row ->
+        val included = if (tasks) view.accepts(row, today)
+            else notebook == null || row.text("notebook").trim() == notebook
+        included && (needle.isEmpty() || fields.any { row.text(it).contains(needle, ignoreCase = true) })
+    }
+    if (!tasks) {
+        return matches.sortedWith(compareByDescending<WorkspaceRow> { it["pinned"] == true }
+            .thenByDescending { it.number("updatedAt") })
+            .groupBy { if (it["pinned"] == true) "置顶" else "最近编辑" }
+    }
+    if (view == TaskView.Completed) {
+        return matches.sortedByDescending { it.number("updatedAt") }.groupBy { "已完成" }
+    }
+    return matches.sortedWith(compareBy<WorkspaceRow> { it.dueDate() ?: LocalDate.MAX }
+        .thenByDescending { it["important"] == true }.thenByDescending { it.number("updatedAt") })
+        .groupBy {
+            val due = it.dueDate()
+            when {
+                due == null -> "无日期"
+                due < today -> "已逾期"
+                due == today -> "今天"
+                else -> "以后"
+            }
+        }
+}
+
+// Older desktop builds send complete legacy records. Missing optional fields must
+// survive, but an omitted legacy dueAt still means "clear the date".
+internal fun mergeWorkspaceRow(key: String, old: WorkspaceRow, incoming: WorkspaceRow): WorkspaceRow {
+    val extras = if (key == "notes") setOf("notebook") else setOf("important", "details", "steps")
+    return old.filterKeys { it in extras } + incoming
+}

@@ -37,10 +37,18 @@ jobs:
         env:
           JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2
         run: |
-          gradle :app:testDebugUnitTest --tests '*Phone*Test' --tests '*WakeEvidenceTest' --tests '*WakeOnLanTest' --tests '*TunnelTrafficTest' --tests '*RemoteAccessUiTest' --tests '*UiDiscoveryTest' --tests '*ReverseConnectionTest' --tests '*.BackgroundConnectionTest.receiveCore*' --tests '*KeepAlivePageTest' --tests '*CompanionAssociationTest' --tests '*.BackgroundConnectionTest.standbyWithBothSwitchesOff*' --tests '*.BackgroundConnectionTest.idleWithoutSessionCanStillSleepButActiveSendCannot*' --tests '*FeedPrefetchTest' --tests '*FeedTailTest' --tests '*GlassStoreTest' --tests '*ListMenuGlassTest' --tests '*UnifiedGlassChoiceTest' --tests '*SyncedNavigationGlassTest' --tests '*.ReceivedFilePromptTest' --tests '*.BackgroundConnectionTest.foregroundProbeWaitsForReceivingFileUntilProgressStalls*' --tests '*.BackgroundConnectionTest.additionalPhysicalNetworkDoesNotDisconnectTheActiveLanSession*' --tests '*.BackgroundConnectionTest.partialIncomingFrameReportsProgressWithoutAdvancingResumeOffset*' --tests '*.ConnectedDevicesTest' --tests '*.DesktopStreamTest' --tests '*.UnifiedFontSizeTest.longDeviceNamesFitNarrowRowsAndPairingContent' --tests '*.UnifiedFontSizeTest.desktopToolsFit*' --tests '*.UnifiedFontSizeTest.backButtonShowsArrowAndNavigates' --tests '*.UnifiedFontSizeTest.bidirectionalTransfersKeepTheirRowsWhileProgressAlternates' :app:lintRelease :app:assembleRelease --console=plain
+          gradle :app:testDebugUnitTest --tests '*Phone*Test' --tests '*WakeEvidenceTest' --tests '*WakeOnLanTest' --tests '*TunnelTrafficTest' --tests '*Workspace*Test' --tests '*RemoteAccessUiTest' --tests '*UiDiscoveryTest' --tests '*ReverseConnectionTest' --tests '*.BackgroundConnectionTest.receiveCore*' --tests '*KeepAlivePageTest' --tests '*CompanionAssociationTest' --tests '*.BackgroundConnectionTest.standbyWithBothSwitchesOff*' --tests '*.BackgroundConnectionTest.idleWithoutSessionCanStillSleepButActiveSendCannot*' --tests '*FeedPrefetchTest' --tests '*FeedTailTest' --tests '*GlassStoreTest' --tests '*ListMenuGlassTest' --tests '*UnifiedGlassChoiceTest' --tests '*SyncedNavigationGlassTest' --tests '*.ReceivedFilePromptTest' --tests '*.BackgroundConnectionTest.foregroundProbeWaitsForReceivingFileUntilProgressStalls*' --tests '*.BackgroundConnectionTest.additionalPhysicalNetworkDoesNotDisconnectTheActiveLanSession*' --tests '*.BackgroundConnectionTest.partialIncomingFrameReportsProgressWithoutAdvancingResumeOffset*' --tests '*.ConnectedDevicesTest' --tests '*.DesktopStreamTest' --tests '*.UnifiedFontSizeTest.longDeviceNamesFitNarrowRowsAndPairingContent' --tests '*.UnifiedFontSizeTest.desktopToolsFit*' --tests '*.UnifiedFontSizeTest.backButtonShowsArrowAndNavigates' --tests '*.UnifiedFontSizeTest.bidirectionalTransfersKeepTheirRowsWhileProgressAlternates' :app:lintRelease :app:assembleRelease --console=plain
           grep '<testsuite ' app/build/test-results/testDebugUnitTest/TEST-*.xml
           cd app/build/outputs/apk/release
           sha256sum app-release-unsigned.apk > SHA256SUMS
+      - name: Workspace previews
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hinge-workspace-previews
+          path: app/build/parity/workspace-*.png
+          retention-days: 7
+          if-no-files-found: warn
       - name: Remote access previews
         uses: actions/upload-artifact@v7
         with:

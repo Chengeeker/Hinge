@@ -116,6 +116,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     var layer by remember { mutableIntStateOf(0) }
     var tabDirection by remember { mutableIntStateOf(1) }
     var noteAction by remember { mutableIntStateOf(0) }
+    val workspace = remember(model) { WorkspaceSession(model) }
     var settingsDialog by remember { mutableStateOf("") }
 
     fun openEmbedded(target: String, destinationTab: Int, nextMotion: PageMotion) {
@@ -134,13 +135,13 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     }
 
     // Events from the list replace the current selection. Nested routes still push.
-    fun selectTab(index: Int) {
+    fun selectTab(index: Int) = workspace.navigate {
         if (panes != null && routes.isNotEmpty()) routes = arrayListOf()
         openEmbedded(rootTabs[index], index, PageMotion.Tab)
     }
-    fun openFromList(name: String) {
+    fun openFromList(name: String) = workspace.navigate {
         if (panes != null) {
-            if (routes.lastOrNull() == name || routes.isEmpty() && page == name) return
+            if (routes.lastOrNull() == name || routes.isEmpty() && page == name) return@navigate
             routes = arrayListOf()
             if (page !in rootTabs) openEmbedded(rootTabs[tab], tab, PageMotion.Back)
         }
@@ -213,12 +214,12 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             LocalSelectedPane provides front.takeIf { split && visibleRoutes.isNotEmpty() }) {
         Box(Modifier.width(listWidth).fillMaxHeight().clipToBounds()) {
             Scaffold(
-                modifier = if (overlayPresent && !split) Modifier.clearAndSetSemantics {} else Modifier,
+                modifier = if ((overlayPresent || workspace.editing != null) && !split) Modifier.clearAndSetSemantics {} else Modifier,
                 topBar = {
                     HingePageBar(basePage, back = if (basePage in rootTabs) null else ({ backEmbedded() })) {
                         when (basePage) {
                             "笔记", "待办" -> IconButton(onClick = { noteAction++ }) {
-                                HIcon("Symbols.edit_rounded", if (page == "笔记") "新建笔记" else "新建待办")
+                                HIcon("Symbols.add_rounded", if (page == "笔记") "新建笔记" else "新建待办")
                             }
                             "日历", "相册" -> Unit
                             else -> IconButton(onClick = { model.refreshDiscovery() }) {
@@ -271,7 +272,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                         if (it in listOf("连接安全", "存储路径", "关于")) settingsDialog = it
                                         else openFromList(it)
                                     }
-                                    "笔记", "待办" -> OriginalNotes(model, target.page == "待办", noteAction)
+                                    "笔记", "待办" -> OriginalNotes(model, target.page == "待办", noteAction, workspace, floating)
                                     "日历" -> OriginalCalendar(model)
                                     "相册" -> OriginalPhotos(model)
                                 }
@@ -291,13 +292,14 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         BackHandler(enabled = overlayPresent) {
             if (!movingRoute) visibleRoutes.lastOrNull()?.let(::dismiss)
         }
-        Box(Modifier.align(Alignment.CenterEnd).width(rightWidth).fillMaxHeight()) {
+        val detail = Modifier.align(Alignment.CenterEnd).width(rightWidth).fillMaxHeight()
+        Box(if (workspace.editing != null) detail.clearAndSetSemantics {} else detail) {
             HingeRouteOverlay(routeTransition, rtl, reducedMotion) { route, active ->
                 if (route in embeddedPages) {
                     Scaffold(topBar = {
                         HingePageBar(route, { dismiss(route) }) {
                             if (route == "笔记" || route == "待办") {
-                                IconButton(onClick = { noteAction++ }) { HIcon("Symbols.edit_rounded", "新建$route") }
+                                IconButton(onClick = { noteAction++ }) { HIcon("Symbols.add_rounded", "新建$route") }
                             } else if (route == "已连接的机型" || route == "连接设备") {
                                 IconButton(onClick = { model.refreshDiscovery() }) { HIcon("Symbols.refresh_rounded", "刷新设备发现") }
                             }
@@ -306,9 +308,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                         Box(Modifier.fillMaxSize().padding(padding)) {
                             when (route) {
                                 "已连接的机型", "连接设备" -> DevicesPage(model, route, ::navigate)
-                                "笔记", "待办" -> CompositionLocalProvider(LocalNotePane provides split) {
-                                    OriginalNotes(model, route == "待办", noteAction)
-                                }
+                                "笔记", "待办" -> OriginalNotes(model, route == "待办", noteAction, workspace, false)
                                 "日历" -> OriginalCalendar(model)
                                 "相册" -> OriginalPhotos(model)
                             }
@@ -318,13 +318,14 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             }
         }
 
+        WorkspaceEditorLayer(workspace, detail)
         val density = androidx.compose.ui.platform.LocalDensity.current
         val ime = WindowInsets.ime
         val nav = WindowInsets.navigationBars
-        val capsuleVisible = !overlayPresent && floating && ime.getBottom(density) == 0
+        val capsuleVisible = workspace.editing == null && !overlayPresent && floating && ime.getBottom(density) == 0
         val bottom = when {
             capsuleVisible -> (if (nav.getBottom(density) > 0) 6.dp else 14.dp) + 76.dp
-            !overlayPresent && !floating -> 80.dp
+            workspace.editing == null && !overlayPresent && !floating -> 80.dp
             else -> 0.dp
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter)

@@ -4370,14 +4370,29 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val items = readWorkspaceList(key).toMutableList()
         val normalized = item.entries.associate { (entryKey, value) -> entryKey.toString() to value }
         val index = items.indexOfFirst { it["id"]?.toString() == id }
-        if (index >= 0) items[index] = normalized else items.add(normalized)
+        val previous = items.getOrNull(index)
+        val expected = (normalized["expectedUpdatedAt"] as? Number)?.toLong()
+        if (expected != null && previous?.number("updatedAt") != expected) {
+            result.error("conflict", WORKSPACE_CHANGED, null)
+            return
+        }
+        val updated = mergeWorkspaceRow(key, previous.orEmpty(), normalized - "expectedUpdatedAt")
+        if (index >= 0) items[index] = updated else items.add(updated)
         saveWorkspaceList(key, items)
         result.success(true)
     }
 
     private fun deleteWorkspaceItem(key: String, arguments: Any?, result: NativeResult) {
-        val id = arguments?.toString().orEmpty()
-        val items = readWorkspaceList(key).filter { it["id"]?.toString() != id }
+        val request = arguments as? Map<*, *>
+        val id = (request?.get("id") ?: arguments)?.toString().orEmpty()
+        val expected = (request?.get("expectedUpdatedAt") as? Number)?.toLong()
+        val items = readWorkspaceList(key).toMutableList()
+        val previous = items.firstOrNull { it.text("id") == id }
+        if (expected != null && previous?.number("updatedAt") != expected) {
+            result.error("conflict", WORKSPACE_CHANGED, null)
+            return
+        }
+        items.removeAll { it.text("id") == id }
         saveWorkspaceList(key, items)
         result.success(true)
     }
@@ -4389,6 +4404,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             .edit()
             .putString(key, array.toString())
             .apply()
+        runOnUiThread { model.workspaceRevision++ }
     }
 
     private fun jsonObjectToMap(value: JSONObject): Map<String, Any?> {

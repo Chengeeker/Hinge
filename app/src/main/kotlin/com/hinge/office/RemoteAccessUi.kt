@@ -86,7 +86,12 @@ internal fun TunnelSettings(model: HingeModel, active: Boolean, open: (String) -
     var usage by remember { mutableStateOf(TunnelTraffic.read(context)) }
     var editing by remember { mutableStateOf(false) }
     var choice by remember { mutableStateOf("") }
+    var advanced by remember { mutableStateOf(false) }
+    var useWarp by remember { mutableStateOf(false) }
     val computers = model.recentDevices.filter { WakeOnLan.trustedComputer(model.recentDevices, it.text("deviceId")) != null }
+    val configured = remember(active, model.foreground, computers) {
+        computers.map { it.text("deviceId") }.filter { DesktopRelayStore.configured(context, it) }.toSet()
+    }
     val enabled = model.settings["phoneRemoteControlEnabled"] == true
     LaunchedEffect(active, model.foreground) {
         if (active && model.foreground) {
@@ -97,24 +102,34 @@ internal fun TunnelSettings(model: HingeModel, active: Boolean, open: (String) -
         }
     }
     OriginalPage(topPadding = 12.dp) {
-        TrafficSummary(usage) { editing = true }
-        Spacer(Modifier.height(20.dp))
-        Text("选择电脑", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.height(8.dp))
-        HingeSettingsCard {
-            when {
-                !enabled -> OriginalRow("未启用手机远控", "请返回上一页开启「启用手机远控电脑」。")
-                computers.isEmpty() -> OriginalRow("还没有已配对的电脑", "请先在局域网打开电脑桌面，在两端核对身份码。")
-                else -> computers.forEach { peer ->
-                    val id = peer.text("deviceId")
-                    OriginalRow(connectedDeviceLabel(peer, computers), TunnelTraffic.address(context, id)
-                        .ifBlank { model.wakeAddress(id) }.ifBlank { "填写 Tunnel 私网地址" },
-                        "Icons.computer_outlined", action = { choice = id }, singleLineTitle = true)
-                }
+        val devices: @Composable () -> Unit = {
+            RelayComputers(enabled, computers, configured) { useWarp = false; choice = it }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth >= 720.dp) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Column(Modifier.weight(1f)) { devices() }
+                Column(Modifier.weight(1f)) { TrafficSummary(usage) { editing = true } }
+            } else Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                devices()
+                TrafficSummary(usage) { editing = true }
             }
         }
         Spacer(Modifier.height(16.dp))
-        TunnelSetupGuide()
+        HingeSettingsCard {
+            OriginalRow("高级连接", if (advanced) "收起私网设置" else "使用已有的私网路由",
+                "Icons.vpn_lock", action = { advanced = !advanced }, trailing = {
+                    HIcon(if (advanced) "Symbols.expand_less_rounded" else "Symbols.expand_more_rounded")
+                })
+            if (advanced) {
+                if (enabled) computers.forEach { peer ->
+                    val id = peer.text("deviceId")
+                    OriginalRow(connectedDeviceLabel(peer, computers), TunnelTraffic.address(context, id)
+                        .ifBlank { model.wakeAddress(id) }.ifBlank { "填写 Tunnel 私网地址" },
+                        "Icons.computer_outlined", action = { useWarp = true; choice = id }, singleLineTitle = true)
+                }
+                TunnelSetupGuide()
+            }
+        }
     }
     if (editing) BudgetDialog(usage.budget, { editing = false }) {
         TunnelTraffic.configure(context, it)
@@ -125,16 +140,44 @@ internal fun TunnelSettings(model: HingeModel, active: Boolean, open: (String) -
     if (peer != null && enabled && active) {
         BasicAlertDialog(onDismissRequest = { choice = "" }) {
             TunnelConfirmForm(connectedDeviceLabel(peer, computers),
-                TunnelTraffic.address(context, choice).ifBlank { model.wakeAddress(choice) },
+                if (useWarp) TunnelTraffic.address(context, choice).ifBlank { model.wakeAddress(choice) } else null,
                 usage, dismiss = { choice = "" }) { host ->
-                val route = TunnelRoute.select(context, host)
-                model.selectedPeer = peer + mapOf("remoteAddress" to host, "tunnel" to route,
+                val route = if (useWarp) TunnelRoute.select(context, host) else TunnelRoute.relay(context, choice)
+                model.selectedPeer = peer + mapOf("remoteAddress" to route.host, "tunnel" to route,
                     "connectionId" to "tunnel-${UUID.randomUUID()}")
                 model.desktop = emptyMap()
                 choice = ""
                 open("电脑桌面")
             }
         }
+    }
+}
+
+@Composable
+internal fun RelayComputers(enabled: Boolean, computers: List<Map<String, Any?>>, configured: Set<String>,
+                            select: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("选择电脑", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleMedium)
+        HingeSettingsCard {
+            when {
+                !enabled -> OriginalRow("未启用手机远控", "请返回上一页开启「启用手机远控电脑」。")
+                computers.isEmpty() -> OriginalRow("还没有已配对的电脑", "请先在局域网打开电脑桌面，在两端核对身份码。")
+                else -> computers.sortedByDescending { it.text("deviceId") in configured }.forEach { peer ->
+                    val id = peer.text("deviceId")
+                    val ready = id in configured
+                    OriginalRow(connectedDeviceLabel(peer, computers),
+                        if (ready) "已同步公网配置 · 点击连接" else "等待同步公网配置",
+                        "Icons.computer_outlined", singleLineTitle = true,
+                        iconColor = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        action = if (ready) ({ select(id) }) else null)
+                }
+            }
+        }
+        Text(if (configured.isEmpty() || configured.size < computers.size)
+            "首次使用时，在 Windows 端开启「公网远控」并完成部署，然后在同一局域网重新打开一次电脑桌面。手机会自动同步配置。"
+        else "连接时，电脑需保持开机并运行 Hinge。更换中继后，请在局域网重新打开一次电脑桌面。",
+            Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -149,7 +192,7 @@ internal fun TrafficSummary(usage: TunnelUsage, edit: () -> Unit) {
                 Text("月预算 ${trafficSize(usage.budget)} · 剩余 ${trafficSize(usage.remaining)}")
                 if (usage.overBudget) Text("已达月预算，继续使用会消耗流量", color = MaterialTheme.colorScheme.error)
             }
-            Text("按本机自然月估算双向数据，不含隧道等网络开销。Cloudflare 未公布 Tunnel 固定月流量包，预算仅作提醒。", style = MaterialTheme.typography.bodySmall)
+            Text("按本机自然月估算双向数据，不含网络封装开销。个人预算仅作提醒，与云服务的免费额度分开计算。", style = MaterialTheme.typography.bodySmall)
             HingeOutlinedButton(onClick = edit) { Text(if (usage.budget > 0) "调整月预算" else "设置月预算") }
         }
     }
@@ -170,23 +213,28 @@ private fun BudgetDialog(budget: Long, dismiss: () -> Unit, save: (Long) -> Unit
 }
 
 @Composable
-internal fun TunnelConfirmForm(name: String, initialAddress: String, usage: TunnelUsage,
+internal fun TunnelConfirmForm(name: String, initialAddress: String?, usage: TunnelUsage,
                            dismiss: () -> Unit, connect: (String) -> Unit) {
-    var address by remember { mutableStateOf(initialAddress) }
+    val relay = initialAddress == null
+    var address by remember { mutableStateOf(initialAddress.orEmpty()) }
     var error by remember { mutableStateOf("") }
     var validate by remember { mutableStateOf(false) }
-    val valid = WakeOnLan.isLanAddress(address)
+    val valid = relay || WakeOnLan.isLanAddress(address)
     AccessForm("公网远控会消耗流量", "继续连接", dismiss, confirm = {
         validate = true
         if (valid) try { connect(address.trim()) }
-        catch (failure: Exception) { error = failure.message ?: "请检查 WARP 后重试" }
+        catch (failure: Exception) { error = failure.message ?: "请检查公网配置后重试" }
     }) {
         Text(name, style = MaterialTheme.typography.titleMedium)
         Text("默认省流档 2 Mbps，纯视频约 0.9 GB/小时。开启声音或提高画质会增加用量，运营商可能收费。")
         if (usage.budget > 0) Text(if (usage.overBudget) "已达本月预算，继续连接将超出预算" else "本月预算剩余 ${trafficSize(usage.remaining)}",
             color = if (usage.overBudget) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-        Text("请确认已连接自己的 Cloudflare One（WARP）。Hinge 使用系统 VPN 路由，无法核实服务商。", style = MaterialTheme.typography.bodySmall)
-        PrivateAddressField(address, { address = it; error = "" }, validate && !valid)
+        if (relay) {
+            Text("将通过电脑端配置的中继连接，画面和操作全程加密。云服务免费计划有使用限制，达到上限后可能断开。", style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text("请确认已连接自己的 Cloudflare One（WARP）。Hinge 使用系统 VPN 路由，无法核实服务商。", style = MaterialTheme.typography.bodySmall)
+            PrivateAddressField(address, { address = it; error = "" }, validate && !valid)
+        }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     }
 }
@@ -194,14 +242,12 @@ internal fun TunnelConfirmForm(name: String, initialAddress: String, usage: Tunn
 @Composable
 private fun TunnelSetupGuide() {
     val uri = LocalUriHandler.current
-    HingeSettingsCard {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("首次设置", style = MaterialTheme.typography.titleMedium)
-            Text("1. 在同一局域网打开电脑桌面，核对两端身份码。电脑端开启桌面共享和「允许公网远控」。")
-            Text("2. 在自己的 Cloudflare Zero Trust 免费计划中创建 Tunnel，在电脑运行 cloudflared，添加这台电脑的私网 IPv4 /32 路由。")
-            Text("3. 在 Gateway 开启 TCP 代理，只允许本人访问该地址的 TCP 52839，阻止其他访问。无需公网域名或路由器端口映射。")
-            Text("4. 手机用 Cloudflare One Client 加入同一组织，分流包含目标 IP，连接 WARP 后选电脑。公网远控需要电脑已开机并运行 Hinge。")
-            TextButton(onClick = { uri.openUri("https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/private-net/cloudflared/connect-cidr/") }) { Text("查看 Cloudflare 配置指南") }
-        }
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Cloudflare Tunnel 与 WARP", style = MaterialTheme.typography.titleMedium)
+        Text("1. 在同一局域网打开电脑桌面，核对两端身份码。电脑端开启桌面共享和「允许通过私网隧道远控」。")
+        Text("2. 在自己的 Cloudflare Zero Trust 免费计划中创建 Tunnel，在电脑运行 cloudflared，添加这台电脑的私网 IPv4 /32 路由。")
+        Text("3. 在 Gateway 开启 TCP 代理，只允许本人访问该地址的 TCP 52839，阻止其他访问。无需公网域名或路由器端口映射。")
+        Text("4. 手机用 Cloudflare One Client 加入同一组织，分流包含目标 IP，连接 WARP 后选电脑。公网远控需要电脑已开机并运行 Hinge。")
+        TextButton(onClick = { uri.openUri("https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/private-net/cloudflared/connect-cidr/") }) { Text("查看 Cloudflare 配置指南") }
     }
 }

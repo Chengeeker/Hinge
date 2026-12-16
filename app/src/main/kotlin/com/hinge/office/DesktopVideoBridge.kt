@@ -48,7 +48,8 @@ internal class DesktopVideoBridge(
                         val profile = call.argument<String>("profile") ?: "host"
                         val audio = call.argument<Boolean>("audio") == true
                         val tunnel = call.argument<TunnelRoute>("tunnel")
-                        require(tunnel == null || (host == tunnel.host && port == TunnelRoute.PORT))
+                        require(tunnel == null || (host == tunnel.host && port == tunnel.port &&
+                            (tunnel.relayPeer == null || tunnel.relayPeer == peer)))
                         require(host.length in 1..256 && port in 1..65535 && peer.length in 1..256 && localId.length in 1..256 && name.length in 1..128) { "桌面连接参数无效" }
                         stop()
                         stage = "创建桌面显示Surface"
@@ -135,6 +136,7 @@ internal class DesktopVideoBridge(
         private val stopped = AtomicBoolean(false)
         private val failed = AtomicBoolean(false)
         private val socket = Socket()
+        private val relay = tunnel?.relayPeer?.let { DesktopRelaySocket() }
         val confirmation = CompletableFuture<Boolean>()
         val released = CompletableFuture<Void>()
         private val received = AtomicLong(0)
@@ -224,6 +226,7 @@ internal class DesktopVideoBridge(
             // Abort the transport off-main, even if TLS is blocked reading or writing.
             Thread({
                 try { socket.close() } catch (_: IOException) { }
+                relay?.close()
             }, "HingeDesktopStop").start()
             scheduler.shutdownNow()
             inputWriter.shutdownNow(); inputs.clear()
@@ -265,13 +268,19 @@ internal class DesktopVideoBridge(
                 check(tunnel == null || knownServer) { "请先在局域网打开电脑桌面并核对身份码" }
                 stage = "连接电脑桌面服务"
                 if (stopped.get()) return
-                if (tunnel != null) {
-                    stage = "连接私网桌面，请检查 WARP 和电脑端公网远控开关"
-                    tunnel.bind(context, socket)
+                if (relay != null) {
+                    stage = "连接公网中继"
+                    relay.connect(context, peer, socket)
                 } else {
-                    bindLocalDesktop(context, socket)
+                    if (tunnel != null) {
+                        stage = "连接私网桌面，请检查 WARP 和电脑端公网远控开关"
+                        tunnel.bind(context, socket)
+                    } else {
+                        bindLocalDesktop(context, socket)
+                    }
+                    socket.connect(InetSocketAddress(host, port), 5000)
                 }
-                socket.connect(InetSocketAddress(host, port), 5000)
+                if (stopped.get()) return
                 val tls = identity.sslContext(peer, requireKnown = tunnel != null).socketFactory.createSocket(socket, host, port, true) as SSLSocket
                 tlsSocket = tls
                 tls.enabledProtocols = tls.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
@@ -289,6 +298,7 @@ internal class DesktopVideoBridge(
                 writeJson(output, JSONObject().put("version", 1).put("deviceId", localId).put("name", name)
                     .put("verifyIdentity", !known).put("mediaHeartbeat", true).put("timingProbe", true)
                     .put("wakeOnLan", tunnel == null).put("tunnel", tunnel != null)
+                    .put("desktopRelay", tunnel == null || relay != null)
                     .put("profile", profile).put("audio", requestAudio))
                 var reply = readJson(input)
                 if (reply.optString("state") == "verify") {
@@ -312,9 +322,17 @@ internal class DesktopVideoBridge(
                 } else if (!known) throw IOException("首次桌面连接缺少身份确认")
                 if (reply.optString("state") != "ready" || stopped.get()) throw IOException("电脑未允许桌面共享")
                 check(reply.optBoolean("tunnel", false) == (tunnel != null)) { "桌面连接方式不一致" }
+                check(tunnel == null || (reply.opt("desktopRelay") == true) == (relay != null)) { "公网远控通道不一致" }
                 stage = "接收电脑桌面"
-                if (tunnel == null) identity.confirmServer(peer, DesktopClientIdentity.fingerprint(server.encoded))
-                else TunnelTraffic.saveAddress(context, peer, host)
+                var relaySyncFailed = false
+                if (tunnel == null) {
+                    val pin = DesktopClientIdentity.fingerprint(server.encoded)
+                    synchronized(DesktopRelayStore) {
+                        if (stopped.get()) return
+                        identity.confirmServer(peer, pin)
+                        relaySyncFailed = !DesktopRelayStore.sync(context, peer, pin, reply)
+                    }
+                } else if (relay == null) TunnelTraffic.saveAddress(context, peer, host)
                 tls.soTimeout = if (reply.optBoolean("mediaHeartbeat", false)) 6500 else 0
                 val audioEnabled = requestAudio && reply.optBoolean("audio", false)
                 val timingProbe = reply.optBoolean("timingProbe", false)
@@ -326,6 +344,7 @@ internal class DesktopVideoBridge(
                     "profile" to reply.optString("profile", "host"), "framesPerSecond" to reply.optInt("framesPerSecond"),
                     "longestEdge" to reply.optInt("longestEdge"), "bitrate" to reply.optInt("bitrate"),
                     "audioAvailable" to reply.optBoolean("audioAvailable", false))
+                if (relaySyncFailed) streamOptions = streamOptions + ("relaySyncFailed" to true)
                 WakeOnLan.fromDesktop(reply, socket.localAddress, socket.inetAddress, tunnel != null)?.let {
                     streamOptions = streamOptions + mapOf("wakeOnLan" to it, "wakePeerId" to peer)
                 }

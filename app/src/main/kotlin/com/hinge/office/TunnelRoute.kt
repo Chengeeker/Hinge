@@ -31,22 +31,35 @@ internal fun bindLocalDesktop(context: Context, socket: Socket) {
 }
 
 /** Only created after an explicit, foreground confirmation. Never part of LAN peer history. */
-internal class TunnelRoute private constructor(val host: String, private val network: Network) {
+internal class TunnelRoute private constructor(
+    val host: String, private val network: Network?, val relayPeer: String? = null,
+) {
+    val port get() = if (relayPeer == null) PORT else 443
     private val bytes = AtomicLong()
     val sessionBytes get() = bytes.get()
     fun record(count: Long) { bytes.addAndGet(count) }
 
     fun bind(context: Context, socket: Socket) {
         requireCurrent(context)
-        network.bindSocket(socket)
+        checkNotNull(network).bindSocket(socket)
     }
 
     fun requireCurrent(context: Context) {
-        check(vpn(context, host) == network) { "私网连接已变化，请检查 WARP 并重新确认连接" }
+        if (relayPeer != null) {
+            check(DesktopRelayStore.configured(context, relayPeer)) { "公网配置已清除，请在局域网重新打开电脑桌面" }
+        } else {
+            check(network != null && vpn(context, host) == network) { "私网连接已变化，请检查 WARP 并重新确认连接" }
+        }
     }
 
     companion object {
         const val PORT = 52839
+
+        // The real endpoint and key are opened on the transport thread only.
+        fun relay(context: Context, peer: String): TunnelRoute {
+            check(DesktopRelayStore.configured(context, peer)) { "请在局域网重新打开电脑桌面，同步公网配置" }
+            return TunnelRoute("127.0.0.1", null, peer)
+        }
 
         fun select(context: Context, host: String): TunnelRoute {
             require(host == host.trim() && WakeOnLan.isLanAddress(host)) { "请输入电脑的私有 IPv4 地址" }

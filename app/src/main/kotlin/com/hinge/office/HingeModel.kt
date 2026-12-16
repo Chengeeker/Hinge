@@ -134,6 +134,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         subscriptions += api.listen("hinge/native_connection/events") { onNative(it.asMap()) }
         subscriptions += api.listen("hinge/desktop_video/events") { value ->
             val event = value.asMap()
+            if (event["relaySyncFailed"] == true) message = "公网配置未能保存，请检查电脑端设置后重新打开局域网桌面"
             val target = event["wakeOnLan"] as? WakeTarget
             if (target == null) {
                 desktop = desktop + event

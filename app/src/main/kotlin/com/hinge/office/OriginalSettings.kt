@@ -129,7 +129,7 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
             HingeSettingsCard { OriginalRow("启用手机远控电脑","开启后，可用此手机控制已连接的 Windows 电脑。","Icons.touch_app_outlined",trailing={Switch(enabled,{model.run{model.saveSetting("phoneRemoteControlEnabled",it)}})}) }
             Spacer(Modifier.height(12.dp))
             HingeSettingsCard {
-                OriginalRow("公网远控", "通过自建 Cloudflare 私网连接，查看流量和预算", "Icons.cloud_outlined", action={ open("公网远控") })
+                OriginalRow("公网远控", "连接已配对电脑，查看流量和预算", "Icons.cloud_outlined", action={ open("公网远控") })
             }
             Spacer(Modifier.height(12.dp));HingeSettingsCard {Column(Modifier.padding(16.dp)){Text("当前状态",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp));Text(if(!enabled)"已关闭" else if(computers.isEmpty())"已开启 · 等待 Windows 电脑连接" else "已开启 · ${computers.size} 台电脑在线",style=MaterialTheme.typography.bodyLarge);Spacer(Modifier.height(8.dp));Text("单指滑动移鼠标，轻点左键，双指右键/滚动。电脑桌面长按后移动可拖拽，抬手即松开。")}}
             Spacer(Modifier.height(20.dp));Text("已连接的 Windows 电脑",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp))

@@ -54,10 +54,9 @@ internal class DesktopClientIdentity(context: Context) {
 
     fun certificate(): X509Certificate = store.getCertificate(alias) as X509Certificate
     fun knowsServer(peerId: String): Boolean = preferences.contains(pinKey(peerId))
-    fun forgetServer(peerId: String) { check(preferences.edit().remove(pinKey(peerId)).commit()) }
-    private fun pinKey(peerId: String): String {
-        require(peerId.isNotBlank() && peerId.length <= 256)
-        return fingerprint(peerId.toByteArray(Charsets.UTF_8))
+    fun forgetServer(peerId: String) = synchronized(DesktopRelayStore) {
+        val id = pinKey(peerId)
+        check(preferences.edit().remove(id).remove(DesktopRelayStore.entry(id)).commit())
     }
 
     fun confirmServer(peerId: String, pin: String) {
@@ -93,6 +92,11 @@ internal class DesktopClientIdentity(context: Context) {
     }
 
     companion object {
+        fun pinKey(peerId: String): String {
+            require(peerId.isNotBlank() && peerId.length <= 256)
+            return fingerprint(peerId.toByteArray(Charsets.UTF_8))
+        }
+
         fun fingerprint(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02X".format(it.toInt() and 0xff) }
 

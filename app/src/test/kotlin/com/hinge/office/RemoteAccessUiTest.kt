@@ -34,6 +34,54 @@ class RemoteAccessUiTest {
     @get:Rule val rules: org.junit.rules.TestRule = org.junit.rules.RuleChain.outerRule(register).around(compose)
     private val usage = TunnelUsage(YearMonth.of(2026, 12), 3 * GB, 10 * GB)
 
+    @Test fun automaticRelayNeedsNoAddressAndStillRequiresAnExplicitTrafficConfirmation() {
+        var choice by mutableStateOf("")
+        var calls = 0
+        val computers = listOf(mapOf("deviceId" to "a", "name" to "客厅电脑"),
+            mapOf("deviceId" to "b", "name" to "书房电脑"))
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                    if (choice.isEmpty()) {
+                        RelayComputers(true, computers, setOf("b")) { choice = it }
+                    } else {
+                        TunnelConfirmForm("书房电脑", null, usage, { choice = "" }) { calls++ }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("等待同步公网配置").assertExists()
+        compose.onNodeWithText("已同步公网配置 · 点击连接").assertExists()
+        capture("relay-devices")
+        compose.onNodeWithText("书房电脑").performClick()
+        compose.runOnIdle { assertEquals("b", choice); assertEquals(0, calls) }
+        compose.onNodeWithText("公网远控会消耗流量").assertIsDisplayed()
+        compose.onNodeWithText("本月预算剩余 7.00 GB").assertExists()
+        compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        capture("relay-confirm")
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle { assertEquals(0, calls) }
+        compose.onNodeWithText("书房电脑").performClick()
+        compose.onNodeWithText("继续连接").performClick()
+        compose.runOnIdle { assertEquals(1, calls) }
+    }
+
+    @Test fun onlyExplicitRemovalFromThePinnedPeerClearsTheStoredRelay() {
+        val context = compose.activity
+        val peer = "paired"
+        val id = DesktopClientIdentity.pinKey(peer)
+        val prefs = context.getSharedPreferences("desktop_peer_pins", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString(id, "pin").putString(DesktopRelayStore.entry(id), "test").apply()
+        val removed = org.json.JSONObject().put("desktopRelay", org.json.JSONObject.NULL)
+        assertTrue(DesktopRelayStore.configured(context, peer))
+        assertFalse(DesktopRelayStore.sync(context, peer, "different", removed))
+        assertTrue(DesktopRelayStore.sync(context, peer, "pin", org.json.JSONObject()))
+        assertTrue(DesktopRelayStore.configured(context, peer))
+        assertTrue(DesktopRelayStore.sync(context, peer, "pin", removed))
+        assertFalse(DesktopRelayStore.configured(context, peer))
+        assertTrue(prefs.contains(id))
+    }
+
     @Test fun budgetAndExplicitConfirmationBeforeConnecting() {
         var open by mutableStateOf(false)
         var calls = 0

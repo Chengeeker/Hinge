@@ -125,7 +125,7 @@ class RemoteController(private val model: HingeModel, val peer: Map<String, Any?
                     WakeOnLan.trustedComputer(model.recentDevices, peer.text("deviceId")) != null) {
                     "请先启用手机远控并在局域网信任电脑"
                 }
-                TunnelRoute.PORT
+                tunnel.port
             } else {
                 val description=model.describeDesktop(peer.text("connectionId"))
                 check(description["enabled"]==true){"请在电脑的“设置 → 投屏与远控 → 手机远控电脑”开启桌面共享"}

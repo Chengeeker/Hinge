@@ -55,6 +55,9 @@
         android:usesCleartextTraffic="true"
         android:name=".HingeApplication"
         android:icon="@drawable/app_icon">
+        <!-- Stable across releases. API 1 covers activate(Application), status V2,
+             the opt-in switch and system companion wake V1. -->
+        <meta-data android:name="com.hinge.office.STANDBY_API" android:value="1" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

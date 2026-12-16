@@ -1,9 +1,11 @@
 package com.hinge.office
 
+import android.app.Application
 import android.companion.CompanionDeviceManager
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
+import java.lang.reflect.Modifier
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -27,6 +29,31 @@ class CompanionAssociationTest {
         shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP, true)
         manager = context.getSystemService(CompanionDeviceManager::class.java)
         context.getSharedPreferences("hinge_companion", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @Test @Config(sdk = [35])
+    fun declaredStandbyApiMatchesTheHelperEntryPointsAndRequiresConsent() {
+        val flags = PackageManager.GET_META_DATA or PackageManager.GET_RECEIVERS or
+            PackageManager.GET_SERVICES or PackageManager.MATCH_DISABLED_COMPONENTS
+        val host = context.packageManager.getPackageInfo(
+            "com.hinge.office", PackageManager.PackageInfoFlags.of(flags.toLong())
+        )
+        val metadata = checkNotNull(host.applicationInfo?.metaData)
+        assertEquals(1, metadata.getInt("com.hinge.office.STANDBY_API"))
+
+        // Use the exact class and method names resolved by the independently shipped helper.
+        val create = Class.forName("com.hinge.office.HingeApplication").getDeclaredMethod("onCreate")
+        val activate = Class.forName("com.hinge.office.HingeStandby")
+            .getDeclaredMethod("activate", Application::class.java)
+        assertEquals(Void.TYPE, create.returnType)
+        assertEquals(Void.TYPE, activate.returnType)
+        assertTrue(Modifier.isPublic(activate.modifiers) && Modifier.isStatic(activate.modifiers))
+
+        val receiver = host.receivers.orEmpty().single { it.name == "com.hinge.office.HingeSystemWakeReceiver" }
+        assertFalse(receiver.exported)
+        assertFalse(receiver.enabled)
+        val service = host.services.orEmpty().single { it.name == "com.hinge.office.HingeCompanionDeviceService" }
+        assertEquals("android.permission.BIND_COMPANION_DEVICE_SERVICE", service.permission)
     }
 
     @Test fun systemWakeRejectsRevokedMismatchedAndExpiredAssociations() {

@@ -4370,13 +4370,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val items = readWorkspaceList(key).toMutableList()
         val normalized = item.entries.associate { (entryKey, value) -> entryKey.toString() to value }
         val index = items.indexOfFirst { it["id"]?.toString() == id }
-        val previous = items.getOrNull(index)
-        val expected = (normalized["expectedUpdatedAt"] as? Number)?.toLong()
-        if (!workspaceVersionMatches(previous, expected)) {
+        val updated = prepareWorkspaceSave(key, items.getOrNull(index), normalized)
+        if (updated == null) {
             result.error("conflict", WORKSPACE_CHANGED, null)
             return
         }
-        val updated = mergeWorkspaceRow(key, previous.orEmpty(), normalized - "expectedUpdatedAt")
         if (index >= 0) items[index] = updated else items.add(updated)
         saveWorkspaceList(key, items)
         result.success(true)

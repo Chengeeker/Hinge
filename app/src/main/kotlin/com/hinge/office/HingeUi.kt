@@ -116,7 +116,9 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     var layer by remember { mutableIntStateOf(0) }
     var tabDirection by remember { mutableIntStateOf(1) }
     var noteAction by remember { mutableIntStateOf(0) }
-    val workspace = remember(model) { WorkspaceSession(model) }
+    val noteList = rememberSaveable(saver = WorkspaceListState.Saver) { WorkspaceListState() }
+    val taskList = rememberSaveable(saver = WorkspaceListState.Saver) { WorkspaceListState() }
+    val workspace = remember(model, noteList, taskList) { WorkspaceSession(model, noteList, taskList) }
     var settingsDialog by remember { mutableStateOf("") }
 
     fun openEmbedded(target: String, destinationTab: Int, nextMotion: PageMotion) {
@@ -272,7 +274,8 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                         if (it in listOf("连接安全", "存储路径", "关于")) settingsDialog = it
                                         else openFromList(it)
                                     }
-                                    "笔记", "待办" -> OriginalNotes(model, target.page == "待办", noteAction, workspace, floating)
+                                    "笔记", "待办" -> OriginalNotes(model, target.page == "待办", noteAction, workspace,
+                                        floating, active = target.page == basePage)
                                     "日历" -> OriginalCalendar(model)
                                     "相册" -> OriginalPhotos(model)
                                 }
@@ -308,7 +311,8 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                         Box(Modifier.fillMaxSize().padding(padding)) {
                             when (route) {
                                 "已连接的机型", "连接设备" -> DevicesPage(model, route, ::navigate)
-                                "笔记", "待办" -> OriginalNotes(model, route == "待办", noteAction, workspace, false)
+                                "笔记", "待办" -> OriginalNotes(model, route == "待办", noteAction, workspace,
+                                    floating = false, active = route in visibleRoutes)
                                 "日历" -> OriginalCalendar(model)
                                 "相册" -> OriginalPhotos(model)
                             }

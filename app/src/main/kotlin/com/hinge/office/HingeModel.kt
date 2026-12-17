@@ -542,7 +542,11 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             sendJson(connection, 0x81, mapOf("commandId" to id, "success" to true, "payload" to result))
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            sendJson(connection, 0x81, mapOf("commandId" to id, "success" to false, "error" to (e.message ?: "操作失败")))
+            val reply = mutableMapOf<String, Any>(
+                "commandId" to id, "success" to false, "error" to (e.message ?: "操作失败"),
+            )
+            if (e is NativeFailure && e.code == "conflict") reply["errorCode"] = e.code
+            sendJson(connection, 0x81, reply)
         }
     }
     private suspend fun syncGameProfile(connection:String,bytes:ByteArray){

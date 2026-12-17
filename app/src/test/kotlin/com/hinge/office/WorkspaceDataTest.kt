@@ -1,5 +1,7 @@
 package com.hinge.office
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import java.time.LocalDate
 import org.junit.Assert.*
 import org.junit.Test
@@ -57,6 +59,43 @@ class WorkspaceDataTest {
         assertEquals(content, toggleWorkspaceCheck(content, 9))
         assertNull(workspaceCheckLine("正文 - [ ] 行中间"))
         assertEquals("- [ ] 先写\n- [x] 已完成", workspaceStepsText(workspaceSteps("先写\r\n\n- [X] 已完成")))
+    }
+
+    @Test fun emptyMarkersAreNotNoteTextOrFallbackTitles() {
+        val empty = " \r\n  - [ ] \r\t- [x]\t  \n- [X]\n-\t\n- \n-"
+        assertNull(firstWorkspaceNoteText(empty))
+        assertEquals("未命名笔记", mapOf("content" to empty).displayTitle())
+        assertEquals("相机", mapOf("content" to (empty + "\n\t- [X]\t相机")).displayTitle())
+        assertEquals("保留标题", mapOf("content" to empty, "title" to "保留标题").displayTitle())
+        assertEquals("-3°C", firstWorkspaceNoteText("-3°C"))
+        assertEquals("[x]正文", firstWorkspaceNoteText("- [x]正文"))
+        assertEquals("正文", firstWorkspaceNoteText("- 正文"))
+    }
+
+    @Test fun formattingRecognizesTheSameIndentedChecksAsPreview() {
+        val raw = "  - [x] Done"
+        assertEquals(WorkspaceStep("Done", true), workspaceCheckLine(raw))
+        val removed = formatWorkspaceList(TextFieldValue(raw, TextRange(raw.length)), checklist = true)
+        assertEquals(TextFieldValue("  Done", TextRange(6)), removed)
+        val mixed = "\t- [X]\t甲\r  乙\r\n- 丙\n\t- [x]"
+        val formatted = formatWorkspaceList(TextFieldValue(mixed, TextRange(0, mixed.length)), true)
+        assertEquals("\t- [X]\t甲\r  - [ ] 乙\r\n- [ ] 丙\n\t- [x]", formatted.text)
+        assertEquals("\t甲\r  乙\r\n丙\n\t", formatWorkspaceList(formatted, true).text)
+        assertEquals("\t- 甲\r  - 乙\r\n- 丙\n\t- ", formatWorkspaceList(formatted, false).text)
+        assertEquals("\t- [ ]\t甲\r  乙\r\n- 丙\n\t- [x]", toggleWorkspaceCheck(mixed, 0))
+    }
+
+    @Test fun formatAndReturnRespectCrLfAndIndentation() {
+        fun end(text: String) = TextFieldValue(text, TextRange(text.length))
+        val text = "前\r  甲\r\n后"
+        val line = formatWorkspaceList(TextFieldValue(text, TextRange(2, 7)), true)
+        assertEquals("前\r  - [ ] 甲\r\n后", line.text)
+        val checked = "前\r \t- [X]\t甲"
+        val continued = end(checked + "\r\n \t- [ ]\t")
+        assertEquals(continued, continueWorkspaceList(end(checked), end(checked + "\r\n")))
+        assertEquals(end(checked + "\r\n"), continueWorkspaceList(continued, end(continued.text + "\n")))
+        assertEquals(end("  - 甲\n  - "), continueWorkspaceList(end("  - 甲"), end("  - 甲\n")))
+        assertEquals(end("\t- [ ]\t甲\n"), continueWorkspaceList(end("\t- [ ]\t甲\n  - [x]"), end("\t- [ ]\t甲\n  - [x]\n")))
     }
 
     @Test fun legacyDesktopEditsPreserveFieldsButCanClearDueDates() {

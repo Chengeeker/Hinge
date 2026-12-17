@@ -53,7 +53,9 @@ internal fun WorkspaceEditor(
     }
     var confirmExit by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
-    val valid = title.isNotBlank() || (!tasks && body.text.isNotBlank())
+    val valid = remember(tasks, title, body.text) {
+        title.isNotBlank() || (!tasks && firstWorkspaceNoteText(body.text) != null)
+    }
 
     fun requestExit() {
         if (saving) {

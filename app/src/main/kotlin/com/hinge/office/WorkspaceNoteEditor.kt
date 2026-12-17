@@ -94,7 +94,7 @@ internal fun WorkspaceNoteEditor(
                     ) {
                         HIcon("Symbols.folder_rounded", "笔记本", size = 20.dp)
                         Text(
-                            notebook.ifBlank { "未分类" }, Modifier.weight(1f, fill = false).padding(horizontal = 6.dp),
+                            workspaceBookLabel(notebook), Modifier.weight(1f, fill = false).padding(horizontal = 6.dp),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         HIcon("Symbols.expand_more_rounded", size = 20.dp)
@@ -155,7 +155,7 @@ private fun NotebookPicker(
                             .padding(horizontal = 4.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(book.ifBlank { "未分类" }, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        Text(workspaceBookLabel(book), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                         if (book == current) HIcon("Symbols.check_rounded", "已选中", color = MaterialTheme.colorScheme.primary)
                     }
                 }
@@ -179,7 +179,11 @@ private fun NotePreview(text: String, enabled: Boolean, onToggle: (Int) -> Unit)
         }.toList()
     }
     val paragraphs = remember(text) {
-        text.lineSequence().map { if (it.startsWith("- ")) "• " + it.drop(2) else it }.toList()
+        text.lineSequence().map { line ->
+            val marker = workspaceListMarker(line)
+            if (marker != null && marker.checkIndex == null) line.replaceRange(marker.start, marker.end, "• ")
+            else line
+        }.toList()
     }
     if (checks.isNotEmpty()) {
         Text(
@@ -217,54 +221,73 @@ private fun NotePreview(text: String, enabled: Boolean, onToggle: (Int) -> Unit)
 
 private const val CHECK_PREFIX = "- [ ] "
 private const val BULLET_PREFIX = "- "
+private val lineBreaks = charArrayOf('\r', '\n')
 
 // Format whole selected lines. A second tap removes the same kind of list.
 internal fun formatWorkspaceList(value: TextFieldValue, checklist: Boolean): TextFieldValue {
     val text = value.text
-    val start = text.lastIndexOf('\n', value.selection.min - 1) + 1
-    val last = maxOf(value.selection.min, value.selection.max - 1)
-    val end = text.indexOf('\n', last).let { if (it < 0) text.length else it }
-    val lines = text.substring(start, end).split('\n')
+    // A selection boundary inside CRLF must not put a marker between its two characters.
+    fun boundary(index: Int) = if (index > 0 && text.startsWith("\r\n", index - 1)) index - 1 else index
+    val first = boundary(value.selection.min)
+    val start = text.lastIndexOfAny(lineBreaks, first - 1) + 1
+    val last = boundary(maxOf(first, value.selection.max - 1))
+    val end = text.indexOfAny(lineBreaks, last).let { if (it < 0) text.length else it }
+    val lines = text.substring(start, end).lines()
     val prefix = if (checklist) CHECK_PREFIX else BULLET_PREFIX
-    val markers = lines.map {
-        when {
-            it.startsWith(CHECK_PREFIX) || it.startsWith("- [x] ", ignoreCase = true) -> it.take(CHECK_PREFIX.length)
-            it.startsWith(BULLET_PREFIX) -> BULLET_PREFIX
-            else -> ""
+    val markers = lines.map(::workspaceListMarker)
+    fun matches(marker: WorkspaceListMarker?) = marker != null && (marker.checkIndex != null) == checklist
+    val remove = markers.all(::matches)
+    var cursor = first
+    val result = buildString {
+        var offset = start
+        lines.forEachIndexed { index, line ->
+            if (index != 0) {
+                val next = offset + if (text.startsWith("\r\n", offset)) 2 else 1
+                append(text, offset, next)
+                offset = next
+            }
+            val marker = markers[index]
+            if (!remove && matches(marker)) {
+                append(line) // Preserve checked items when converting a mixed selection.
+            } else {
+                val indent = marker?.start ?: line.takeWhile { it == ' ' || it == '\t' }.length
+                val body = marker?.end ?: indent
+                val replacement = if (remove) "" else prefix
+                append(line, 0, indent)
+                append(replacement)
+                append(line, body, line.length)
+                if (value.selection.collapsed && first >= offset + indent) {
+                    cursor = offset + indent + replacement.length + (first - offset - body).coerceAtLeast(0)
+                }
+            }
+            offset += line.length
         }
     }
-    val remove = markers.all { it.length == prefix.length }
-    val result = lines.mapIndexed { index, line ->
-        val marker = markers[index]
-        when {
-            remove -> line.drop(marker.length)
-            marker.length == prefix.length -> line
-            else -> prefix + line.drop(marker.length)
-        }
-    }.joinToString("\n")
-    val delta = result.length - (end - start)
-    val selection = if (value.selection.collapsed) {
-        TextRange((value.selection.start + delta).coerceIn(start, start + result.length))
-    } else TextRange(start, start + result.length)
+    val selection = if (value.selection.collapsed) TextRange(cursor) else TextRange(start, start + result.length)
     return TextFieldValue(text.replaceRange(start, end, result), selection)
 }
 
 // Continue only a single Return at the end of an item. Pasting and splitting text stay literal.
 internal fun continueWorkspaceList(old: TextFieldValue, next: TextFieldValue): TextFieldValue {
     val cursor = old.selection.start
-    if (!old.selection.collapsed || next.text.length != old.text.length + 1 ||
-        next.text.getOrNull(cursor) != '\n' || next.selection != TextRange(cursor + 1) ||
-        (cursor < old.text.length && old.text[cursor] != '\n')
+    val inserted = next.text.length - old.text.length
+    if (!old.selection.collapsed || inserted !in 1..2 || next.selection != TextRange(cursor + inserted) ||
+        (cursor < old.text.length && old.text[cursor] !in lineBreaks) ||
+        (cursor > 0 && old.text.startsWith("\r\n", cursor - 1))
     ) return next
-    val start = old.text.lastIndexOf('\n', cursor - 1) + 1
+    if (inserted == 2 && !next.text.startsWith("\r\n", cursor) ||
+        inserted == 1 && next.text[cursor] !in lineBreaks
+    ) return next
+    val start = old.text.lastIndexOfAny(lineBreaks, cursor - 1) + 1
     val line = old.text.substring(start, cursor)
-    val prefix = when {
-        line.startsWith(CHECK_PREFIX) || line.startsWith("- [x] ", ignoreCase = true) -> CHECK_PREFIX
-        line.startsWith(BULLET_PREFIX) -> BULLET_PREFIX
-        else -> return next
-    }
-    if (line.drop(prefix.length).isBlank()) {
+    val marker = workspaceListMarker(line) ?: return next
+    if (line.substring(marker.end).isBlank()) {
         return TextFieldValue(old.text.removeRange(start, cursor), TextRange(start))
     }
-    return TextFieldValue(next.text.replaceRange(cursor + 1, cursor + 1, prefix), TextRange(cursor + 1 + prefix.length))
+    val prefix = line.take(marker.end).let {
+        val mark = marker.checkIndex
+        if (mark == null) it else it.replaceRange(mark, mark + 1, " ")
+    }
+    val position = cursor + inserted
+    return TextFieldValue(next.text.replaceRange(position, position, prefix), TextRange(position + prefix.length))
 }

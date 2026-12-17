@@ -79,6 +79,83 @@ class WorkspaceUiTest {
         compose.runOnIdle { assertEquals("n2", opened) }
     }
 
+    @Test fun emptyChecklistNeedsRealContentOrATitle() {
+        show { WorkspaceEditor(false, emptyMap(), emptyList(), false, {}, {}, null) }
+        compose.onNodeWithText("清单").performClick()
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("笔记标题").performTextReplacement("购物清单")
+        compose.onNodeWithText("保存").assertIsEnabled()
+    }
+
+    @Test fun changingListHostKeepsSearchAndNotebookAcrossLoading() {
+        val state = WorkspaceListState()
+        var split by mutableStateOf(false)
+        var loading by mutableStateOf(false)
+        show {
+            key(split) {
+                WorkspaceList(false, if (loading) emptyList() else notes, today, false, {}, {}, {},
+                    state = state, loading = loading)
+            }
+        }
+        compose.onNodeWithText("工作  1").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("转接头")
+        compose.runOnIdle { split = true; loading = true }
+        compose.runOnIdle { loading = false }
+        compose.onNodeWithText("分享会准备").assertIsDisplayed()
+        compose.onNodeWithText("周末露营").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals("转接头", state.query)
+            assertEquals("工作", state.notebook)
+        }
+    }
+
+    @Test fun creationWaitsForItsRowThenRevealsItBeyondTheFirstScreen() {
+        val state = WorkspaceListState().apply { view = TaskView.Completed; query = "邮票" }
+        val overdue = (1..24).map { tasks.first() + ("id" to "due-$it") }
+        var rows by mutableStateOf<List<WorkspaceRow>>(tasks + overdue)
+        val added = mapOf("id" to "new", "title" to "新建待办", "completed" to false)
+        show { WorkspaceList(true, rows, today, false, {}, {}, {}, state = state) }
+        compose.onNodeWithText("购买邮票").assertIsDisplayed()
+        compose.runOnIdle { state.created(true, added, today) }
+        compose.runOnIdle {
+            assertEquals(TaskView.Open, state.view)
+            assertEquals("", state.query)
+            assertEquals("new", state.revealId)
+            rows = rows + added
+        }
+        compose.onNodeWithText("新建待办").assertIsDisplayed()
+        compose.runOnIdle { assertNull(state.revealId) }
+    }
+
+    @Test fun creatingOnlyClearsIncompatibleFilters() {
+        val state = WorkspaceListState().apply { view = TaskView.Today; query = "反馈" }
+        state.created(true, tasks[1], today)
+        assertEquals(TaskView.Today, state.view)
+        assertEquals("反馈", state.query)
+        state.created(true, tasks.last(), today)
+        assertEquals(TaskView.Completed, state.view)
+        assertEquals("", state.query)
+        val books = WorkspaceListState().apply { notebook = "生活"; query = "露营" }
+        books.created(false, notes.first(), today)
+        assertEquals("生活", books.notebook)
+        assertEquals("露营", books.query)
+        books.created(false, notes[1], today)
+        assertNull(books.notebook)
+        assertEquals("", books.query)
+        assertNotEquals(workspaceBookLabel("未分类"), workspaceBookLabel(""))
+        assertNotEquals(workspaceBookLabel("全部"), "全部")
+    }
+
+    @Test fun deletingTheLastTaskDoesNotLeaveAnInvisibleCompletedFilter() {
+        val state = WorkspaceListState().apply { view = TaskView.Completed }
+        var rows by mutableStateOf(listOf(tasks.last()))
+        show { WorkspaceList(true, rows, today, false, {}, {}, {}, state = state) }
+        compose.onNodeWithText("购买邮票").assertIsDisplayed()
+        compose.runOnIdle { rows = emptyList() }
+        compose.onNodeWithText("添加待办").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(TaskView.Open, state.view) }
+    }
+
     @Test fun importantViewExcludesCompletedTasksAndKeepsStepsWhenCheckingOff() {
         var changed: Map<String, Any?>? = null
         show {

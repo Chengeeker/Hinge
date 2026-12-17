@@ -14,7 +14,13 @@ import java.time.LocalDate
 import java.util.UUID
 
 // Keep a single editor outside both navigation hosts so a resize cannot replace a draft.
-internal class WorkspaceSession(private val model: HingeModel) {
+internal class WorkspaceSession(
+    private val model: HingeModel,
+    private val noteList: WorkspaceListState,
+    private val taskList: WorkspaceListState,
+) {
+    fun list(tasks: Boolean) = if (tasks) taskList else noteList
+
     data class Edit(val tasks: Boolean, val row: WorkspaceRow, val notebooks: List<String>)
     var editing by mutableStateOf<Edit?>(null)
         private set
@@ -53,6 +59,8 @@ internal class WorkspaceSession(private val model: HingeModel) {
         model.run {
             try {
                 model.api.call(method, payload)
+                // Both creation and saving a conflict as a copy receive a fresh ID.
+                if (!delete && id.isEmpty()) list(tasks).created(tasks, payload, LocalDate.now())
                 close()
             } catch (failure: NativeFailure) {
                 if (failure.code == "conflict" && editing != null && !delete) conflict = row
@@ -130,12 +138,14 @@ internal fun OriginalNotes(
     createAction: Int,
     session: WorkspaceSession,
     floating: Boolean,
+    active: Boolean,
 ) {
     var rows by remember(tasks) { mutableStateOf<List<WorkspaceRow>?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf("") }
     val today = workspaceToday(model.foreground)
-    LaunchedEffect(tasks, model.workspaceRevision, retry) {
+    LaunchedEffect(tasks, model.workspaceRevision, retry, active) {
+        if (!active) return@LaunchedEffect
         try {
             val data = model.api.call(if (tasks) "loadTasks" else "loadNotes")
             rows = withContext(Dispatchers.Default) { data.asRows() }
@@ -160,6 +170,7 @@ internal fun OriginalNotes(
                     tasks, content.orEmpty(), today, session.saving, open,
                     onChange = { session.write(tasks, it) }, onCreate = open,
                     createAction = createAction, floating = floating, loading = content == null,
+                    state = session.list(tasks), active = active,
                 )
             }
         }

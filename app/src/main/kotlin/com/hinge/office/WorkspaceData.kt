@@ -21,11 +21,20 @@ internal fun WorkspaceRow.dueDate() = (get("dueAt") as? Number)?.let { workspace
 
 internal data class WorkspaceStep(val text: String, val done: Boolean)
 
-private val checkLine = Regex("""^[ \t]*- \[([ xX])\](?:[ \t](.*))?$""")
+// Keep marker offsets into the original line. Null checkIndex denotes a plain bullet.
+internal data class WorkspaceListMarker(val start: Int, val end: Int, val checkIndex: Int?)
+
+private val listPrefix = Regex("""^([ \t]*)-(?: \[([ xX])\])?(?:[ \t]|$)""")
+
+internal fun workspaceListMarker(line: String): WorkspaceListMarker? {
+    val match = listPrefix.find(line) ?: return null
+    return WorkspaceListMarker(match.groupValues[1].length, match.value.length, match.groups[2]?.range?.first)
+}
 
 internal fun workspaceCheckLine(line: String): WorkspaceStep? {
-    val match = checkLine.matchEntire(line) ?: return null
-    return WorkspaceStep(match.groupValues[2], match.groupValues[1] != " ")
+    val marker = workspaceListMarker(line) ?: return null
+    val index = marker.checkIndex ?: return null
+    return WorkspaceStep(line.substring(marker.end), line[index] != ' ')
 }
 
 // Replace just the check mark. Keep indentation, blank lines and Windows line endings.
@@ -34,9 +43,8 @@ internal fun toggleWorkspaceCheck(content: String, lineIndex: Int): String {
     var offset = 0
     content.lineSequence().forEachIndexed { index, line ->
         if (index == lineIndex) {
-            val mark = checkLine.matchEntire(line)?.groups?.get(1) ?: return content
-            val position = offset + mark.range.first
-            return content.replaceRange(position, position + 1, if (mark.value == " ") "x" else " ")
+            val position = offset + (workspaceListMarker(line)?.checkIndex ?: return content)
+            return content.replaceRange(position, position + 1, if (content[position] == ' ') "x" else " ")
         }
         offset += line.length
         offset += if (content.startsWith("\r\n", offset)) 2 else 1
@@ -51,11 +59,15 @@ internal fun workspaceSteps(raw: String): List<WorkspaceStep> = raw.lineSequence
 internal fun workspaceStepsText(steps: List<WorkspaceStep>) =
     steps.joinToString("\n") { (if (it.done) "- [x] " else "- [ ] ") + it.text }
 
+// Empty toolbar markers don't count as text, including when an old note starts with one.
+internal fun firstWorkspaceNoteText(content: String): String? = content.lineSequence()
+    .map { line -> line.substring(workspaceListMarker(line)?.end ?: 0).trim() }
+    .firstOrNull { it.isNotEmpty() }
+
 internal fun WorkspaceRow.displayTitle(): String {
     val title = text("title").trim()
     if (title.isNotEmpty() && title != "未命名笔记") return title
-    val first = text("content").lineSequence().firstOrNull { it.isNotBlank() } ?: return "未命名笔记"
-    return (workspaceCheckLine(first)?.text ?: first).trim().ifBlank { "未命名笔记" }
+    return firstWorkspaceNoteText(text("content")) ?: "未命名笔记"
 }
 
 internal fun List<WorkspaceRow>.notebooks(): List<String> =
@@ -116,4 +128,20 @@ internal fun workspaceGroups(
 internal fun mergeWorkspaceRow(key: String, old: WorkspaceRow, incoming: WorkspaceRow): WorkspaceRow {
     val extras = if (key == "notes") setOf("notebook") else setOf("important", "details", "steps")
     return old.filterKeys { it in extras } + incoming
+}
+
+// Called on the serial workspace worker. The phone owns revision times, even for desktop edits.
+internal fun prepareWorkspaceSave(
+    key: String,
+    previous: WorkspaceRow?,
+    incoming: WorkspaceRow,
+    now: Long = System.currentTimeMillis(),
+): WorkspaceRow? {
+    if (incoming["expectMissing"] == true && previous != null) return null
+    val expected = (incoming["expectedUpdatedAt"] as? Number)?.toLong()
+    if (!workspaceVersionMatches(previous, expected)) return null
+    val last = previous?.number("updatedAt") ?: 0L
+    val revision = if (last >= now && last < Long.MAX_VALUE) last + 1 else now
+    val data = incoming - "expectedUpdatedAt" - "expectMissing" + ("updatedAt" to revision)
+    return mergeWorkspaceRow(key, previous.orEmpty(), data)
 }

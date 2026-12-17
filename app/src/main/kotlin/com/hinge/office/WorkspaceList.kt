@@ -8,6 +8,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +26,64 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+// Single-pane and split-pane lists can overlap during the transition. Keep the filters and
+// position above both hosts, but let each grid own its layout and scroll machinery.
+internal class WorkspaceListState {
+    var query by mutableStateOf("")
+    var notebook by mutableStateOf<String?>(null)
+    var view by mutableStateOf(TaskView.Open)
+    var firstIndex = 0
+    var firstOffset = 0
+    var revealId by mutableStateOf<String?>(null)
+
+    fun created(tasks: Boolean, row: WorkspaceRow, today: LocalDate) {
+        if (tasks && !view.accepts(row, today)) {
+            view = if (row["completed"] == true) TaskView.Completed else TaskView.Open
+        }
+        if (!tasks && notebook != row.text("notebook").trim()) notebook = null
+        if (query.isNotBlank() && workspaceGroups(tasks, listOf(row), today, query, notebook, view).isEmpty()) {
+            query = ""
+        }
+        revealId = row.text("id")
+    }
+
+    companion object {
+        val Saver = mapSaver(
+            save = { state: WorkspaceListState ->
+                mapOf("query" to state.query, "notebook" to state.notebook, "view" to state.view.name,
+                    "index" to state.firstIndex, "offset" to state.firstOffset)
+            },
+            restore = { values ->
+                WorkspaceListState().apply {
+                    query = values["query"] as String
+                    notebook = values["notebook"] as String?
+                    view = TaskView.valueOf(values["view"] as String)
+                    firstIndex = values["index"] as Int
+                    firstOffset = values["offset"] as Int
+                }
+            },
+        )
+    }
+}
+
+internal fun workspaceBookLabel(book: String) = when (book) {
+    "" -> "未分类"
+    "未分类", "全部" -> "「$book」"
+    else -> book
+}
+
+// The tools and each group heading occupy one grid item, including in two-column mode.
+private fun Map<String, List<WorkspaceRow>>.gridIndexOf(id: String): Int? {
+    var index = 1
+    for (group in values) {
+        index++
+        val offset = group.indexOfFirst { it.text("id") == id }
+        if (offset >= 0) return index + offset
+        index += group.size
+    }
+    return null
+}
+
 @Composable
 internal fun WorkspaceList(
     tasks: Boolean,
@@ -37,19 +96,14 @@ internal fun WorkspaceList(
     createAction: Int = 0,
     floating: Boolean = false,
     loading: Boolean = false,
+    state: WorkspaceListState = rememberSaveable(tasks, saver = WorkspaceListState.Saver) { WorkspaceListState() },
+    active: Boolean = true,
 ) {
-    var query by rememberSaveable(tasks) { mutableStateOf("") }
-    var notebook by rememberSaveable(tasks) { mutableStateOf<String?>(null) }
-    var view by rememberSaveable(tasks) { mutableStateOf(TaskView.Open) }
+    var query by state::query
+    var notebook by state::notebook
+    var view by state::view
     val books = remember(rows, tasks) { if (tasks) emptyList() else rows.notebooks() }
     val focus = LocalFocusManager.current
-    val scroll = rememberLazyGridState()
-    val groups = remember(tasks, rows, today, query, notebook, view) {
-        workspaceGroups(tasks, rows, today, query, notebook, view)
-    }
-    LaunchedEffect(rows, loading) {
-        if (!loading && notebook != null && rows.none { it.text("notebook").trim() == notebook }) notebook = null
-    }
     fun create() {
         focus.clearFocus()
         val defaults = when {
@@ -60,11 +114,48 @@ internal fun WorkspaceList(
         }
         onCreate(defaults)
     }
-    var lastAction by remember { mutableIntStateOf(createAction) }
-    LaunchedEffect(createAction, loading) {
-        if (!loading && lastAction != createAction) {
+    var lastAction by remember(tasks) { mutableIntStateOf(createAction) }
+    LaunchedEffect(createAction, loading, active) {
+        if (active && !loading && lastAction != createAction) {
             lastAction = createAction
             create()
+        }
+    }
+    if (loading) {
+        Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        return
+    }
+    val scroll = rememberLazyGridState(state.firstIndex, state.firstOffset)
+    val groups = remember(tasks, rows, today, query, notebook, view) {
+        workspaceGroups(tasks, rows, today, query, notebook, view)
+    }
+    if (active) {
+        LaunchedEffect(scroll, state) {
+            snapshotFlow { scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset }.collect { (index, offset) ->
+                state.firstIndex = index
+                state.firstOffset = offset
+            }
+        }
+        LaunchedEffect(rows) {
+            if (rows.isEmpty()) {
+                query = ""
+                view = TaskView.Open
+            }
+            if (notebook != null && rows.none { it.text("notebook").trim() == notebook }) notebook = null
+        }
+        val revealId = state.revealId
+        LaunchedEffect(groups, revealId) {
+            if (revealId == null) return@LaunchedEffect
+            // A write can finish before the refreshed snapshot arrives. Wait for the actual ID.
+            val index = groups.gridIndexOf(revealId) ?: return@LaunchedEffect
+            val layout = scroll.layoutInfo
+            if (layout.visibleItemsInfo.none { it.key == "item:$revealId" &&
+                    it.offset.y >= 0 && it.offset.y + it.size.height <= layout.viewportEndOffset }) {
+                scroll.requestScrollToItem(if (index == 2) 0 else index)
+            }
+            state.revealId = null
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -80,8 +171,7 @@ internal fun WorkspaceList(
         ) {
             item(key = "tools", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
-                    if (loading) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
-                    else if (rows.isNotEmpty() || query.isNotEmpty()) {
+                    if (rows.isNotEmpty() || query.isNotEmpty()) {
                         OutlinedTextField(
                             value = query, onValueChange = { query = it }, singleLine = true,
                             leadingIcon = { HIcon("Symbols.search_rounded") },
@@ -115,10 +205,13 @@ internal fun WorkspaceList(
                                     }
                                 } else {
                                     val bookCounts = remember(rows) { rows.groupingBy { it.text("notebook").trim() }.eachCount() }
-                                    WorkspaceFilter("全部", rows.size, notebook == null) { notebook = null }
+                                    WorkspaceFilter("全部", rows.size, notebook == null) {
+                                        focus.clearFocus()
+                                        notebook = null
+                                    }
                                     (books + "").forEach { book ->
                                         val count = bookCounts[book] ?: 0
-                                        if (count > 0) WorkspaceFilter(book.ifBlank { "未分类" }, count, notebook == book) {
+                                        if (count > 0) WorkspaceFilter(workspaceBookLabel(book), count, notebook == book) {
                                             focus.clearFocus()
                                             notebook = book
                                         }
@@ -129,7 +222,7 @@ internal fun WorkspaceList(
                     }
                 }
             }
-            if (groups.isEmpty() && !loading) {
+            if (groups.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     val searching = query.isNotBlank()
                     val empty = when {

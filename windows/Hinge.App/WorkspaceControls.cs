@@ -9,6 +9,18 @@ internal sealed record WorkspaceHeading(string Text, bool Overdue = false);
 
 internal static class WorkspaceControls
 {
+    internal static void Reveal(ListView list, object item)
+    {
+        // Search and filter changes can schedule one last render. Ignore stale rows after navigation.
+        list.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!list.IsLoaded || list.ItemsSource is not List<object> rows ||
+                !rows.Any(row => ReferenceEquals(row, item))) return;
+            list.UpdateLayout();
+            list.ScrollIntoView(item);
+        });
+    }
+
     internal static void Populate(ContainerContentChangingEventArgs args, Func<object, UIElement> row)
     {
         if (args.ItemContainer.ContentTemplateRoot is not ContentControl host) return;
@@ -85,11 +97,12 @@ internal static class WorkspaceControls
         return items.Length == 0 ? string.Empty : $"{(steps ? "步骤" : "清单")} {items.Count(item => item.Done)}/{items.Length}";
     }
 
-    internal static async Task<bool> EditAsync(XamlRoot root, string title, StackPanel fields, Func<Task> save)
+    internal static async Task<bool> EditAsync(XamlRoot root, string title, StackPanel fields, Func<bool, Task> save)
     {
         var error = ThemeBrushes.Text(new TextBlock
         {
             Visibility = Visibility.Collapsed,
+            TextWrapping = TextWrapping.Wrap,
             Foreground = ThemeBrushes.Error(fields)
         });
         var scroll = new ScrollViewer
@@ -113,26 +126,50 @@ internal static class WorkspaceControls
         };
         dialog.Resources["ContentDialogMaxWidth"] = 684d;
         ThemeBrushes.ApplyLogicalControlResources(fields);
+        var offerCopy = false;
+        var failed = false;
+        var confirmingDiscard = false;
+        dialog.Closing += (_, args) =>
+        {
+            if (args.Result == ContentDialogResult.Primary) return;
+            if (!dialog.IsPrimaryButtonEnabled)
+            {
+                args.Cancel = true;
+                return;
+            }
+            if (!failed || confirmingDiscard) return;
+            args.Cancel = true;
+            confirmingDiscard = true;
+            dialog.CloseButtonText = "放弃草稿";
+            error.Text = "更改还未保存。再次关闭会放弃草稿。";
+        };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             var deferral = args.GetDeferral();
+            var copy = offerCopy;
+            offerCopy = confirmingDiscard = false;
             try
             {
                 dialog.IsPrimaryButtonEnabled = scroll.IsEnabled = false;
                 dialog.PrimaryButtonText = "保存中…";
+                dialog.CloseButtonText = "取消";
                 error.Visibility = Visibility.Collapsed;
-                await save();
+                await save(copy);
+                failed = false;
             }
             catch (Exception failure)
             {
-                args.Cancel = true;
-                error.Text = failure.Message;
+                failed = args.Cancel = true;
+                offerCopy = failure is WorkspaceConflictException;
+                error.Text = offerCopy
+                    ? "这条记录已在其他设备修改或删除。另存副本可以保留当前内容，不会覆盖手机上的修改。"
+                    : failure.Message;
                 error.Visibility = Visibility.Visible;
             }
             finally
             {
                 dialog.IsPrimaryButtonEnabled = scroll.IsEnabled = true;
-                dialog.PrimaryButtonText = "保存";
+                dialog.PrimaryButtonText = offerCopy ? "另存副本" : "保存";
                 deferral.Complete();
             }
         };

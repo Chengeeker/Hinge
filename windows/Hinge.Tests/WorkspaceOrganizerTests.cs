@@ -10,6 +10,96 @@ public class WorkspaceOrganizerTests
         new DateTimeOffset(Today.AddDays(days).AddHours(hours)).ToUnixTimeMilliseconds();
 
     [Fact]
+    public void EmptyChecklistCannotCountAsNoteBodyOrLeaveTheDeletePromptBlank()
+    {
+        const string empty = "  - [ ] \r\n  - [x]\t  \r- [X]\n\t-   ";
+        Assert.Empty(WorkspaceOrganizer.NoteLines(empty));
+        var note = new RemoteWorkspaceNote { Title = "未命名笔记", Content = empty };
+        Assert.Equal(("未命名笔记", ""), WorkspaceOrganizer.NoteSummary(note));
+        Assert.Equal(("机票", "住宿  晚饭"), WorkspaceOrganizer.NoteSummary(note with
+        {
+            Content = empty + "\n  - [X] 机票\n- 住宿\r晚饭"
+        }));
+        Assert.Equal(new[] { "-3", "[o]", "[x]" }, WorkspaceOrganizer.NoteLines("-3\n- [o]\n[x]"));
+        Assert.NotEqual(WorkspaceOrganizer.BookLabel(""), WorkspaceOrganizer.BookLabel("未分类"));
+        Assert.NotEqual("全部笔记本", WorkspaceOrganizer.BookLabel("全部笔记本"));
+    }
+
+    [Fact]
+    public void SavedTaskAppearsInChosenFilterIncludingExplicitCompletion()
+    {
+        var active = new RemoteWorkspaceTask { Title = "待办", DueAt = At(1) };
+        var done = active with { Completed = true };
+        foreach (var view in Enum.GetValues<WorkspaceTaskFilter>())
+        {
+            Assert.Equal(WorkspaceTaskFilter.Completed, WorkspaceOrganizer.FilterForSavedTask(done, view, Today));
+            Assert.Equal(WorkspaceTaskFilter.Open, WorkspaceOrganizer.FilterForSavedTask(active, view, Today));
+        }
+        var today = active with { DueAt = At(0), Important = true };
+        foreach (var view in new[] { WorkspaceTaskFilter.Today, WorkspaceTaskFilter.Important })
+            Assert.Equal(view, WorkspaceOrganizer.FilterForSavedTask(today, view, Today));
+    }
+
+    [Fact]
+    public void DraftIsBoundToEstablishedTrustedAndroidIdentityAcrossReconnects()
+    {
+        var draft = new WorkspaceDraft<RemoteWorkspaceNote>("A", null);
+        var phone = new SessionPeerInfo("A", "手机", "android");
+        Assert.True(draft.CanWrite(phone with { Name = "重连后名称" }, "A", true, true));
+        Assert.False(draft.CanWrite(phone with { DeviceId = "B" }, "B", true, true));
+        Assert.False(draft.CanWrite(phone with { DeviceId = "B" }, "A", true, true));
+        Assert.False(draft.CanWrite(phone, "B", true, true));
+        Assert.False(draft.CanWrite(phone, "A", false, true));
+        Assert.False(draft.CanWrite(phone, "A", true, false));
+        Assert.False(draft.CanWrite(phone with { Platform = "windows" }, "A", true, true));
+        Assert.False(draft.CanWrite(null, null, true, true));
+    }
+
+    [Fact]
+    public async Task ConflictLeavesTheOriginalUntouchedAndRetryDoesNotDuplicateTheCopy()
+    {
+        var original = new RemoteWorkspaceTask { Id = "task", UpdatedAt = 7 };
+        var draft = new WorkspaceDraft<RemoteWorkspaceTask>("A", original);
+        var edited = original with { Title = "准备", Steps = "- [x] 通知", Details = "备注" };
+        Task<RemoteWorkspaceTask?> NoRead() => throw new Exception("Unexpected reload");
+        await Assert.ThrowsAsync<WorkspaceConflictException>(() => draft.SaveAsync(edited, NoRead, revision =>
+        {
+            Assert.Equal(7L, revision);
+            throw new WorkspaceConflictException();
+        }));
+        draft.SaveAsCopy();
+        Assert.NotEqual(original.Id, draft.Id);
+        var copy = edited with { Id = draft.Id, Title = "准备（副本）" };
+        await Assert.ThrowsAsync<TimeoutException>(() => draft.SaveAsync(copy, NoRead, revision =>
+        {
+            Assert.Null(revision);
+            throw new TimeoutException();
+        }));
+        await draft.SaveAsync(copy, () => Task.FromResult<RemoteWorkspaceTask?>(copy with { UpdatedAt = 10 }),
+            _ => throw new Exception("Already saved on phone"));
+        Assert.Equal(copy.Id, draft.Id);
+    }
+
+    [Fact]
+    public async Task LostAcknowledgementDoesNotOverwriteSubsequentPhoneEdits()
+    {
+        var draft = new WorkspaceDraft<RemoteWorkspaceNote>("A", null);
+        var value = new RemoteWorkspaceNote { Id = draft.Id, Content = "草稿" };
+        await Assert.ThrowsAsync<IOException>(() => draft.SaveAsync(value, () => throw new Exception(),
+            _ => throw new IOException()));
+        var phone = value with { UpdatedAt = 42 };
+        var changed = value with { Content = "继续编辑" };
+        await Assert.ThrowsAsync<WorkspaceConflictException>(() => draft.SaveAsync(changed,
+            () => Task.FromResult<RemoteWorkspaceNote?>(phone with { Content = "手机已修改" }),
+            _ => throw new Exception("Must not overwrite")));
+        await draft.SaveAsync(changed, () => Task.FromResult<RemoteWorkspaceNote?>(phone), revision =>
+        {
+            Assert.Equal(42L, revision);
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
     public void LegacyRecordsAreUnfiledAndNewFieldsSurviveQuickActions()
     {
         var note = JsonSerializer.Deserialize<RemoteWorkspaceNote>(

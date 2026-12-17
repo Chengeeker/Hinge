@@ -498,7 +498,7 @@ public sealed partial class MainWindow : Window
         };
         _trayManager = new Win32TrayManager();
         _wakeAdvertiser = new BluetoothWakeAdvertiser();
-        _workspaceRemoteClient = new WorkspaceRemoteClient();
+        _workspaceRemoteClient = new WorkspaceRemoteClient(_trustStore);
         _previewCache = new PreviewCache();
         _cloudRelayClient = new CloudRelayClient();
         _cloudRelayTransferService = new CloudRelayTransferService(_cloudRelayClient);

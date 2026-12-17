@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace Hinge.Core;
 
-public sealed record RemoteWorkspaceNote
+public sealed record RemoteWorkspaceNote : IWorkspaceItem<RemoteWorkspaceNote>
 {
     [JsonPropertyName("id")] public string Id { get; init; } = string.Empty;
     [JsonPropertyName("title")] public string Title { get; init; } = string.Empty;
@@ -10,9 +10,11 @@ public sealed record RemoteWorkspaceNote
     [JsonPropertyName("updatedAt")] public long UpdatedAt { get; init; }
     [JsonPropertyName("pinned")] public bool Pinned { get; init; }
     [JsonPropertyName("notebook")] public string Notebook { get; init; } = string.Empty;
+
+    public bool SameContent(RemoteWorkspaceNote other) => this == (other with { UpdatedAt = UpdatedAt });
 }
 
-public sealed record RemoteWorkspaceTask
+public sealed record RemoteWorkspaceTask : IWorkspaceItem<RemoteWorkspaceTask>
 {
     [JsonPropertyName("id")] public string Id { get; init; } = string.Empty;
     [JsonPropertyName("title")] public string Title { get; init; } = string.Empty;
@@ -22,6 +24,8 @@ public sealed record RemoteWorkspaceTask
     [JsonPropertyName("important")] public bool Important { get; init; }
     [JsonPropertyName("details")] public string Details { get; init; } = string.Empty;
     [JsonPropertyName("steps")] public string Steps { get; init; } = string.Empty;
+
+    public bool SameContent(RemoteWorkspaceTask other) => this == (other with { UpdatedAt = UpdatedAt });
 }
 
 public enum WorkspaceTaskFilter { Open, Today, Important, Completed }
@@ -29,6 +33,47 @@ public enum WorkspaceTaskGroup { Overdue, Today, Later, Undated, Completed }
 
 public static class WorkspaceOrganizer
 {
+    public static string BookLabel(string? book) => (book?.Trim() ?? "") switch
+    {
+        "" => "未分类",
+        "全部笔记本" or "未分类" => $"笔记本「{book!.Trim()}」",
+        var label => label
+    };
+
+    public static IEnumerable<string> NoteLines(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) yield break;
+        using var reader = new StringReader(text);
+        while (reader.ReadLine() is { } raw)
+        {
+            var line = raw.Trim();
+            if (line is "" or "-") continue;
+            var label = WorkspaceChecklist.Read(line, false).FirstOrDefault().Label?.Trim() ??
+                (line.StartsWith("- ") || line.StartsWith("-\t") ? line[2..].Trim() : line);
+            if (label.Length > 0) yield return label;
+        }
+    }
+
+    public static (string Title, string Preview) NoteSummary(RemoteWorkspaceNote note)
+    {
+        var title = note.Title?.Trim() ?? "";
+        var lines = NoteLines(note.Content).Take(3).ToArray();
+        var useFirst = title is "" or "未命名笔记";
+        return (useFirst ? lines.FirstOrDefault() ?? "未命名笔记" : title,
+            string.Join("  ", lines.Skip(useFirst ? 1 : 0).Take(2)));
+    }
+
+    public static WorkspaceTaskFilter FilterForSavedTask(RemoteWorkspaceTask task, WorkspaceTaskFilter current, DateTime today)
+    {
+        if (task.Completed) return WorkspaceTaskFilter.Completed;
+        return current switch
+        {
+            WorkspaceTaskFilter.Today when Group(task, today) == WorkspaceTaskGroup.Today => current,
+            WorkspaceTaskFilter.Important when task.Important => current,
+            _ => WorkspaceTaskFilter.Open
+        };
+    }
+
     // A null filter means all books. An empty string selects only unfiled notes.
     public static IEnumerable<RemoteWorkspaceNote> Notes(
         IEnumerable<RemoteWorkspaceNote> notes, string? notebook, string search)
@@ -58,9 +103,7 @@ public static class WorkspaceOrganizer
     {
         var term = search.Trim();
         var results = tasks.Where(task =>
-            task.Completed == (filter == WorkspaceTaskFilter.Completed) &&
-            (filter != WorkspaceTaskFilter.Important || task.Important) &&
-            (filter != WorkspaceTaskFilter.Today || Group(task, today) == WorkspaceTaskGroup.Today) &&
+            FilterForSavedTask(task, filter, today) == filter &&
             (Matches(task.Title, term) || Matches(task.Details, term) || Matches(task.Steps, term)));
         var sorted = filter == WorkspaceTaskFilter.Completed
             ? results.OrderByDescending(task => task.UpdatedAt)

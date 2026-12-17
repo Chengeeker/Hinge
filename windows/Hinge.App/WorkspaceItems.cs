@@ -4,11 +4,12 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Hinge.App;
 
-// Retain the session that supplied an item while an edit or confirmation dialog is open.
+// Quick actions stay tied to the original session. A draft can resume on the same trusted phone.
 internal sealed class WorkspaceItems<T>(
     string name, ListView list, Button add, InfoBar status,
     Func<WorkspaceRemoteClient, SessionConnection, Task<IReadOnlyList<T>>> fetch,
-    Action<IReadOnlyList<T>?, bool> display)
+    Func<WorkspaceRemoteClient, SessionConnection, T, long?, Task> saveItem,
+    Action<IReadOnlyList<T>?, bool> display) where T : class, IWorkspaceItem<T>
 {
     private WorkspaceRemoteClient? _client;
     private Func<SessionConnection?>? _selected;
@@ -69,8 +70,37 @@ internal sealed class WorkspaceItems<T>(
     private bool IsCurrent(SessionConnection target) =>
         target.IsSessionReady && ReferenceEquals(target, Connection) && ReferenceEquals(target, _selected?.Invoke());
 
-    // The editor handles failures inline so a rejected change never dismisses its draft.
-    internal async Task WriteAsync(SessionConnection target, Func<WorkspaceRemoteClient, SessionConnection, Task> save)
+    internal async Task<T?> EditAsync(XamlRoot root, StackPanel fields, T? original, Func<WorkspaceDraft<T>, T> read)
+    {
+        if (Connection is not { EstablishedPeer: { } peer } source || !IsCurrent(source) ||
+            (original != null && Rows?.Any(item => ReferenceEquals(item, original)) != true)) return null;
+        var draft = new WorkspaceDraft<T>(peer.DeviceId, original);
+        bool Allowed(SessionConnection current) =>
+            IsCurrent(current) && draft.CanWrite(current.EstablishedPeer, current.RemoteDeviceId,
+                current.IsPairingAuthenticated, _client?.IsTrusted(peer.DeviceId) == true);
+
+        var saved = await WorkspaceControls.EditAsync(root, (original == null ? "新建" : "编辑") + name, fields, async copy =>
+        {
+            if (copy) draft.SaveAsCopy();
+            var value = read(draft);
+            if (Connection is not { } current || !Allowed(current))
+                throw new InvalidOperationException("请重新连接原手机，再点保存。草稿会保留在此处。");
+
+            await WriteAsync(current, (client, connection) => draft.SaveAsync(value,
+                async () => (await fetch(client, connection)).FirstOrDefault(row => row.Id == draft.Id),
+                expected =>
+                {
+                    // The retry read can span a device switch or disconnect.
+                    if (!Allowed(connection)) throw new InvalidOperationException("手机连接已变化，请连接原手机后重试。");
+                    return saveItem(client, connection, value, expected);
+                }));
+        });
+        if (!saved || Connection is not { } active || !Allowed(active)) return null;
+        await LoadAsync(active);
+        return Allowed(active) ? Rows?.FirstOrDefault(item => item.Id == draft.Id) : null;
+    }
+
+    private async Task WriteAsync(SessionConnection target, Func<WorkspaceRemoteClient, SessionConnection, Task> save)
     {
         if (_client == null || !IsCurrent(target))
             throw new InvalidOperationException("原手机连接已断开或已切换，请保留编辑内容并重新打开原设备。");
@@ -98,6 +128,13 @@ internal sealed class WorkspaceItems<T>(
         catch (Exception error)
         {
             if (!ReferenceEquals(target, Connection)) return;
+            if (error is WorkspaceConflictException && IsCurrent(target))
+            {
+                await LoadAsync(target);
+                if (IsCurrent(target) && !status.IsOpen)
+                    Show($"未更新{name}", "记录已在其他设备修改或删除。已重新读取手机上的内容。", InfoBarSeverity.Warning);
+                return;
+            }
             display(Rows, false);
             Show($"更新{name}失败", error.Message, InfoBarSeverity.Error);
         }

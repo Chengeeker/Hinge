@@ -16,7 +16,8 @@ public sealed partial class TodoPage : Page
     {
         InitializeComponent();
         _tasks = new("待办", TasksList, NewTaskButton, StatusInfoBar,
-            (client, connection) => client.LoadTasksAsync(connection), Display);
+            (client, connection) => client.LoadTasksAsync(connection),
+            (client, connection, task, expected) => client.SaveTaskAsync(connection, task, expected), Display);
         RefreshButton.Click += async (_, _) => await _tasks.RefreshAsync();
         Search.TextChanged += (_, _) => Render();
         Filter.SelectionChanged += (_, _) => Render();
@@ -127,10 +128,8 @@ public sealed partial class TodoPage : Page
 
     private async Task EditTaskAsync(RemoteWorkspaceTask? existing)
     {
-        if (_tasks.Connection is not { } target) return;
         var task = existing ?? new RemoteWorkspaceTask
         {
-            Id = Guid.NewGuid().ToString("N"),
             Important = CurrentFilter == WorkspaceTaskFilter.Important,
             DueAt = CurrentFilter == WorkspaceTaskFilter.Today ? new DateTimeOffset(DateTime.Today).ToUnixTimeMilliseconds() : null
         };
@@ -174,12 +173,13 @@ public sealed partial class TodoPage : Page
                 new TextBlock { Text = "截止日期" }, dates, steps.Panel, details
             }
         };
-        var saved = await WorkspaceControls.EditAsync(RootGrid.XamlRoot, existing == null ? "新建待办" : "编辑待办", panel, () =>
+        var saved = await _tasks.EditAsync(RootGrid.XamlRoot, panel, existing, draft =>
         {
             if (string.IsNullOrWhiteSpace(title.Text)) throw new InvalidOperationException("请输入待办内容。");
-            var updated = task with
+            return task with
             {
-                Title = title.Text.Trim(),
+                Id = draft.Id,
+                Title = title.Text.Trim() + (draft.IsCopy ? "（副本）" : ""),
                 Completed = completed.IsChecked == true,
                 Important = important.IsChecked == true,
                 Details = details.Text.ReplaceLineEndings("\n"),
@@ -188,12 +188,12 @@ public sealed partial class TodoPage : Page
                     due.Date is { } value ? new DateTimeOffset(value.Date).ToUnixTimeMilliseconds() : null,
                 UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             };
-            return _tasks.WriteAsync(target, (client, connection) => client.SaveTaskAsync(connection, updated, existing?.UpdatedAt));
         });
-        if (saved)
-        {
-            if (existing == null && CurrentFilter == WorkspaceTaskFilter.Completed) Filter.SelectedIndex = 0;
-            await _tasks.RefreshAsync();
-        }
+        if (saved == null) return;
+        var today = DateTime.Today;
+        var filter = WorkspaceOrganizer.FilterForSavedTask(saved, CurrentFilter, today);
+        Filter.SelectedIndex = (int)filter;
+        if (!WorkspaceOrganizer.Tasks([saved], filter, Search.Text, today).Any()) Search.Text = "";
+        WorkspaceControls.Reveal(TasksList, saved);
     }
 }

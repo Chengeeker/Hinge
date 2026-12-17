@@ -276,8 +276,10 @@ public sealed class RemoteDeviceInfo
     public string Model { get; set; } = string.Empty;
 }
 
-public sealed class WorkspaceRemoteClient
+public sealed class WorkspaceRemoteClient(TrustStore trustStore)
 {
+    internal bool IsTrusted(string deviceId) => trustStore.IsTrusted(deviceId);
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true
@@ -744,6 +746,7 @@ public sealed class WorkspaceRemoteClient
         var payload = json.Deserialize<Dictionary<string, object?>>(JsonOptions)
             ?? new Dictionary<string, object?>();
         if (expectedUpdatedAt.HasValue) payload["expectedUpdatedAt"] = expectedUpdatedAt.Value;
+        else payload["expectMissing"] = true;
         return payload;
     }
 
@@ -889,7 +892,11 @@ public sealed class WorkspaceRemoteClient
                 string message = root.TryGetProperty("error", out var error)
                     ? error.GetString() ?? "远端操作失败"
                     : "远端操作失败";
-                completion.TrySetException(new InvalidOperationException(message));
+                // Hosts before structured errors returned just the localized conflict message.
+                var conflict = root.TryGetProperty("errorCode", out var code) && code.ValueKind == JsonValueKind.String
+                    ? code.GetString() == "conflict"
+                    : message == "这条记录已在其他地方修改或删除，请重新打开后再试";
+                completion.TrySetException(conflict ? new WorkspaceConflictException() : new InvalidOperationException(message));
             }
         }
         catch (JsonException exception)

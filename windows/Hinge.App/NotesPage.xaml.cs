@@ -17,7 +17,8 @@ public sealed partial class NotesPage : Page
     {
         InitializeComponent();
         _notes = new("笔记", NotesList, NewNoteButton, StatusInfoBar,
-            (client, connection) => client.LoadNotesAsync(connection), Display);
+            (client, connection) => client.LoadNotesAsync(connection),
+            (client, connection, note, expected) => client.SaveNoteAsync(connection, note, expected), Display);
         RefreshButton.Click += async (_, _) => await _notes.RefreshAsync();
         Search.TextChanged += (_, _) => Render();
         Filter.SelectionChanged += (_, _) => Render();
@@ -59,7 +60,7 @@ public sealed partial class NotesPage : Page
                 Filter.Items.Clear();
                 Filter.Items.Add(new ComboBoxItem { Content = "全部笔记本" });
                 Filter.Items.Add(new ComboBoxItem { Content = "未分类", Tag = "" });
-                foreach (var book in books) Filter.Items.Add(new ComboBoxItem { Content = book, Tag = book });
+                foreach (var book in books) Filter.Items.Add(new ComboBoxItem { Content = WorkspaceOrganizer.BookLabel(book), Tag = book });
                 var index = Array.IndexOf(books, selected);
                 Filter.SelectedIndex = selected == "" ? 1 : index >= 0 ? index + 2 : 0;
             }
@@ -89,18 +90,10 @@ public sealed partial class NotesPage : Page
 
     private Grid BuildNoteRow(RemoteWorkspaceNote note)
     {
-        var title = note.Title?.Trim() ?? "";
-        var lines = (note.Content ?? "").ReplaceLineEndings("\n")
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Take(3).Select(line => WorkspaceChecklist.Read(line, false).FirstOrDefault().Label ?? line);
-        if (title is "" or "未命名笔记")
-        {
-            title = lines.FirstOrDefault() ?? "未命名笔记";
-            lines = lines.Skip(1);
-        }
+        var (title, preview) = WorkspaceOrganizer.NoteSummary(note);
         var caption = new[]
         {
-            string.IsNullOrWhiteSpace(note.Notebook) ? "未分类" : note.Notebook,
+            WorkspaceOrganizer.BookLabel(note.Notebook),
             WorkspaceControls.Progress(note.Content, false),
             WorkspaceOrganizer.LocalTime(note.UpdatedAt)?.ToString("yyyy/M/d HH:mm")
         };
@@ -115,7 +108,7 @@ public sealed partial class NotesPage : Page
                 $"将从手机删除“{title}”。此操作无法撤销。", "删除", destructive: true))
                 await _notes.ChangeAsync(target, (client, connection) => client.DeleteNoteAsync(connection, note.Id, note.UpdatedAt));
         });
-        return WorkspaceControls.Row(title, string.Join("  ", lines.Take(2)),
+        return WorkspaceControls.Row(title, preview,
             string.Join("  ·  ", caption.Where(value => !string.IsNullOrEmpty(value))), pin, delete);
     }
 
@@ -128,8 +121,7 @@ public sealed partial class NotesPage : Page
 
     private async Task EditNoteAsync(RemoteWorkspaceNote? existing)
     {
-        if (_notes.Connection is not { } target) return;
-        var note = existing ?? new RemoteWorkspaceNote { Id = Guid.NewGuid().ToString("N"), Notebook = CurrentBook ?? "" };
+        var note = existing ?? new RemoteWorkspaceNote { Notebook = CurrentBook ?? "" };
         var title = new TextBox { Header = "标题", Text = note.Title == "未命名笔记" ? "" : note.Title ?? "", PlaceholderText = "可留空，列表显示正文首行" };
         var book = new ComboBox
         {
@@ -142,18 +134,23 @@ public sealed partial class NotesPage : Page
         AutomationProperties.SetAutomationId(pinned, "Notes.Editor.Pinned");
         var content = new WorkspaceNoteContent(note.Content ?? "");
         var panel = new StackPanel { Spacing = 12, Children = { title, content.Panel, book, pinned } };
-        var saved = await WorkspaceControls.EditAsync(RootGrid.XamlRoot, existing == null ? "新建笔记" : "编辑笔记", panel, () =>
+        var saved = await _notes.EditAsync(RootGrid.XamlRoot, panel, existing, draft =>
         {
-            if (string.IsNullOrWhiteSpace(title.Text) && string.IsNullOrWhiteSpace(content.Text))
+            var body = content.Text;
+            if (string.IsNullOrWhiteSpace(title.Text) && !WorkspaceOrganizer.NoteLines(body).Any())
                 throw new InvalidOperationException("请输入标题或正文。");
             var updated = note with
             {
+                Id = draft.Id,
                 Title = string.IsNullOrWhiteSpace(title.Text) ? "未命名笔记" : title.Text.Trim(),
-                Content = content.Text, Notebook = book.Text?.Trim() ?? "", Pinned = pinned.IsChecked == true,
+                Content = body, Notebook = book.Text?.Trim() ?? "", Pinned = pinned.IsChecked == true,
                 UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             };
-            return _notes.WriteAsync(target, (client, connection) => client.SaveNoteAsync(connection, updated, existing?.UpdatedAt));
+            return draft.IsCopy ? updated with { Title = WorkspaceOrganizer.NoteSummary(updated).Title + "（副本）" } : updated;
         });
-        if (saved) await _notes.RefreshAsync();
+        if (saved == null) return;
+        if (CurrentBook != null && CurrentBook != (saved.Notebook?.Trim() ?? "")) Filter.SelectedIndex = 0;
+        if (!WorkspaceOrganizer.Notes([saved], null, Search.Text).Any()) Search.Text = "";
+        WorkspaceControls.Reveal(NotesList, saved);
     }
 }

@@ -10,14 +10,16 @@ Hinge 是一个局域网优先的 Android + Windows 跨设备工作台，支持�
 - [中文更新日志与文件校验](docs/CHANGELOG_v3.11.2.md) · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.11.2)
 - 3.0.0 完整变更：[v3.0.0 中文更新日志](docs/CHANGELOG_v3.0.0.md)
 
+以上下载链接对应正式版 v3.11.2。主线 Android 3.12.0、Windows 3.5.0 增加了 Cloud Relay 断点恢复和空闲退避，尚未发布。
+
 ## 这是什么
 
-Hinge 不依赖账号或 Hinge 官方云服务。设备发现、会话和文件传输默认发生在同一局域网中；用户可以自行部署可选的 Cloud Relay，把已经信任的设备之间的文件异步放入自己的 Cloudflare Worker + R2。Windows 端负责桌面文件管理和系统集成，Android 端负责手机数据、后台连接与移动端工作区。
+Hinge 不依赖账号或 Hinge 官方云服务。设备发现、会话和文件传输默认发生在同一局域网中。用户也可以自行部署 Cloud Relay，让已信任的设备异步收发加密文件。Windows 端负责桌面文件管理和系统集成，Android 端负责手机数据、后台连接与移动端工作区。
 
 项目的设计原则是：
 
 - LAN-first：局域网直连优先，不把用户数据上传到项目服务器；
-- 可选 Cloud Relay：只有用户主动配置并开启自己的 Worker 后，LAN 不可用时才上传加密文件；Hinge 不托管 Relay，也不支持互联网首次配对；
+- 可选 Cloud Relay：仅在用户开启自己的中转服务且局域网不可用时上传加密文件。Hinge 不托管 Relay，也不支持互联网首次配对。
 - 原生体验：Windows 桌面端与系统文件、托盘和资源管理器集成，媒体文件交给 Windows 默认关联应用打开；Android 使用 Kotlin、Jetpack Compose 和 Android 原生服务；
 - 事实优先：Mock、回环测试和真实手机验收分开记录，不把自动化测试当作所有机型都已验证。
 
@@ -96,7 +98,7 @@ Android 首页、工作区和设置使用卡片底色与留白分组，去掉功
 - 文件分类不只依赖手机厂商返回的 MIME：对常见文档、压缩包、安装包和媒体扩展名做统一回退识别，未知类型在需要时再读取文件头；
 - 大型工作区/同步控制数据支持双方协商的 ZLIB 压缩，旧版本会自动回退到普通控制帧；
 - 文件传输沿用 LAN TCP 帧协议，支持时使用边读边校验的 SHA-256、3 个 2 MiB 内部缓冲块有限 read-ahead 和最终帧直写，减少传输前整文件预扫描、重复复制和磁盘/网络空转；这 2 MiB 是内部预读缓冲块，不是协议文件帧大小。Windows v1.4.5 的默认文件数据块为 32 MiB；Android 接收端支持并在握手中公布 payload 上限，旧对端未公布能力时仍按 16 MiB 协议上限兼容；
-- Cloud Relay 文件中转可在设置中开启：使用用户自建的 Cloudflare Worker + 私有 R2 和独立的 [Hinge-Relay](https://github.com/Chengeeker/Hinge-Relay)，客户端在上传前用 AES-256-GCM 加密元数据和每个 8 MiB 文件分块；Android 通知栏显示云上传/下载进度，局域网恢复前，已上传文件会显示为“等待设备接收”；
+- Cloud Relay 文件中转可在设置中开启：使用自建的 [Hinge-Relay](https://github.com/Chengeeker/Hinge-Relay)。客户端在上传前用 AES-256-GCM 加密元数据和每个 8 MiB 文件分块。Android 通知栏显示云上传及下载进度。收到对方的确认前，已上传文件会显示为“等待设备接收”。
 - Windows 首页传输状态会显示测得的有效字节速率，Android 原生连接诊断会记录耗时、字节数和吞吐，方便区分 Wi-Fi、手机写盘与协议处理瓶颈；
 - 宫格/列表视图、类型筛选、排序、多选、保存、删除、目录进入/返回和分页加载；
 - 相册和图片缩略图按批次加载，首次只取前 200 项，继续滚动时再读取后续内容；
@@ -132,7 +134,11 @@ Android 首页、工作区和设置使用卡片底色与留白分组，去掉功
 
 ### 可选 Cloud Relay
 
-Cloud Relay 不是 Hinge 官方服务。需要先把 [`Hinge-Relay`](https://github.com/Chengeeker/Hinge-Relay) 导入自己的 GitHub 仓库，在 Cloudflare Worker 中绑定私有 R2、设置 `RELAY_ADMIN_TOKEN` 后部署；再在 Windows 和 Android 的 Cloud Relay 设置中填写 Worker 地址、使用同一个 Relay 密钥，并分别注册两个已经在 Hinge 中信任的设备。Relay 密钥不会上传 Worker；文件名、大小和摘要在客户端加密后才进入 R2。剪贴板同步仅使用可选的无线 ADB 本地通道，不使用 `/v1/clipboard` Relay API。
+先按 [Hinge-Relay 部署指南](https://github.com/Chengeeker/Hinge-Relay/blob/main/docs/HOSTING.md) 自建一个服务。可选 Workers 或 Pages Functions 配合私有 R2，也可在常开主机用 Node.js 24 和 SQLite 独立部署。使用 Pages 需另设定时清理。
+
+Windows 和 Android 先在局域网互相信任。两端填写同一个 HTTPS 服务根地址和同一把文件加密密钥，使用管理员令牌分别注册。加密密钥只留在设备上。更换服务前请先收完旧文件，换地址后重新注册。新存储不会自动带入旧任务。
+
+主线客户端遇到临时网络错误会有限重试。上传中断后，向相同设备重新发送未修改的同一文件，Relay 2.0 可跳过已确认的分块。空闲时收件检查会逐步放慢，最长间隔通常为五分钟。剪贴板同步仍走无线 ADB 本地通道。
 
 Cloud Relay 只做异步文件中转：当 LAN 会话可用时仍走原有 TCP；没有 LAN 时，文件等待接收端轮询，Android 被系统完全停止时不会承诺即时唤醒。部署、API、更新同步和密钥边界见独立项目的 [README](https://github.com/Chengeeker/Hinge-Relay#readme) 与 [协议说明](protocol/cloud-relay.md)。
 
@@ -185,7 +191,7 @@ scripts/                 构建、防火墙和卸载脚本
 
 - [第三方许可证登记](THIRD_PARTY_LICENSES.md)：实际随项目发布或参与构建的依赖清单；
 - [协议说明](protocol/protocol.md)：跨端帧和传输约定；
-- [Cloud Relay 协议说明](protocol/cloud-relay.md)：独立 Worker/R2 API、端到端加密格式和信任边界；
+- [Cloud Relay 协议说明](protocol/cloud-relay.md)：文件 API、端到端加密格式和信任边界；
 - [Hinge-Relay 独立项目](https://github.com/Chengeeker/Hinge-Relay)：部署、GitHub 同步和 Cloudflare 配置；
 - [安全策略](SECURITY.md)：局域网边界、报告问题和敏感配置；
 - [更新日志](CHANGELOG.md)：面向用户的版本变更。

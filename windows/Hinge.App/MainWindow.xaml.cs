@@ -196,6 +196,8 @@ public sealed partial class MainWindow : Window
     private CloudRelaySettings _cloudRelaySettings;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cloudRelayPollTimer;
     private bool _cloudRelayPollInFlight;
+    private readonly CloudRelayPollSchedule _cloudRelaySchedule = new();
+    private CancellationTokenSource _cloudRelayConfiguration = new();
     private readonly Dictionary<string, string> _remotePairingCodes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly SemaphoreSlim _contentDialogGate = new(1, 1);
     private readonly SemaphoreSlim _remoteMediaReceiveGate = new(1, 1);
@@ -2198,8 +2200,21 @@ public sealed partial class MainWindow : Window
         page.Key.Text = _cloudRelaySettings.RelayEncryptionKey;
         page.AdminToken.Password = string.Empty;
         page.Status.Text = _cloudRelaySettings.IsConfigured
-            ? "已配置；局域网不可用时可使用异步中转。"
-            : "未配置 Cloud Relay";
+            ? "已配置，局域网不可用时可使用异步中转。"
+            : _cloudRelaySettings.DeviceToken.Length > 0 ? "已注册，Cloud Relay 已关闭。" : "未配置 Cloud Relay";
+        void ShowRelayDraftStatus()
+        {
+            var draft = _cloudRelaySettings.WithConfiguration(page.Endpoint.Text, page.Key.Text, page.Enabled.IsOn);
+            page.Status.Text = draft.DeviceToken.Length > 0
+                ? "当前地址和密钥已注册。"
+                : "请在核对地址和密钥后注册此设备。保存更改将清除旧设备令牌。";
+        }
+        page.Endpoint.TextChanged += (_, _) =>
+        {
+            page.AdminToken.Password = string.Empty;
+            ShowRelayDraftStatus();
+        };
+        page.Key.TextChanged += (_, _) => ShowRelayDraftStatus();
         page.Enabled.Toggled += CloudRelayEnabled_Toggled;
         page.GenerateKey.Click += GenerateCloudRelayKey_Click;
         page.CopyKey.Click += CopyCloudRelayKey_Click;
@@ -2257,9 +2272,9 @@ public sealed partial class MainWindow : Window
     private void CloudRelayEnabled_Toggled(object sender, RoutedEventArgs e)
     {
         if (_cloudRelaySettingsPage == null) return;
-        SaveCloudRelayFromPage();
+        if (!SaveCloudRelayFromPage()) return;
         _cloudRelaySettingsPage.Status.Text = _cloudRelaySettings.Enabled
-            ? "Cloud Relay 已开启；局域网连接仍然优先。"
+            ? _cloudRelaySettings.IsConfigured ? "Cloud Relay 已开启，局域网连接仍然优先。" : "请先注册此设备。"
             : "Cloud Relay 已关闭，文件只走原有局域网路径。";
     }
 
@@ -2267,7 +2282,7 @@ public sealed partial class MainWindow : Window
     {
         if (_cloudRelaySettingsPage == null) return;
         _cloudRelaySettingsPage.Key.Text = CloudRelayCrypto.GenerateEncryptionKey();
-        _cloudRelaySettingsPage.Status.Text = "已生成新密钥；请在另一台已信任设备导入同一密钥。";
+        _cloudRelaySettingsPage.Status.Text = "已生成新密钥。请在已信任的两台设备使用同一密钥并分别重新注册。";
     }
 
     private void CopyCloudRelayKey_Click(object sender, RoutedEventArgs e)
@@ -2281,53 +2296,66 @@ public sealed partial class MainWindow : Window
 
     private void SaveCloudRelay_Click(object sender, RoutedEventArgs e)
     {
-        SaveCloudRelayFromPage();
+        if (!SaveCloudRelayFromPage()) return;
         if (_cloudRelaySettingsPage != null)
         {
-            _cloudRelaySettingsPage.Status.Text = _cloudRelaySettings.IsConfigured
+            _cloudRelaySettingsPage.Status.Text = _cloudRelaySettings.DeviceToken.Length > 0
                 ? "Cloud Relay 配置已保存。"
-                : "配置已保存，但地址、设备 Token 或密钥仍不完整。";
+                : "已保存配置。首次使用或更改地址、密钥后，需重新注册此设备。";
         }
     }
 
-    private void SaveCloudRelayFromPage()
+    private bool SaveCloudRelayFromPage()
     {
-        if (_cloudRelaySettingsPage == null) return;
+        var page = _cloudRelaySettingsPage;
+        if (page == null) return false;
         try
         {
-            string key = _cloudRelaySettingsPage.Key.Text.Trim();
+            string key = page.Key.Text.Trim();
             if (key.Length > 0) CloudRelayCrypto.DecodeKey(key);
-            _cloudRelaySettings = new CloudRelaySettings
-            {
-                Enabled = _cloudRelaySettingsPage.Enabled.IsOn,
-                Endpoint = _cloudRelaySettingsPage.Endpoint.Text.Trim(),
-                DeviceToken = _cloudRelaySettings.DeviceToken,
-                RelayEncryptionKey = key
-            };
-            SaveCloudRelaySettings(_cloudRelaySettings);
+            ApplyCloudRelaySettings(_cloudRelaySettings.WithConfiguration(page.Endpoint.Text, key, page.Enabled.IsOn));
+            return true;
         }
         catch (Exception exception)
         {
-            _cloudRelaySettingsPage.Status.Text = $"Relay 密钥无效：{exception.Message}";
+            page.Enabled.Toggled -= CloudRelayEnabled_Toggled;
+            page.Enabled.IsOn = _cloudRelaySettings.Enabled;
+            page.Enabled.Toggled += CloudRelayEnabled_Toggled;
+            page.Status.Text = $"保存失败：{exception.Message}";
+            return false;
         }
+    }
+
+    private void ApplyCloudRelaySettings(CloudRelaySettings settings)
+    {
+        if (settings == _cloudRelaySettings) return;
+        SaveCloudRelaySettings(settings);
+        _cloudRelaySettings = settings;
+        _cloudRelayConfiguration.Cancel();
+        _cloudRelayConfiguration.Dispose();
+        _cloudRelayConfiguration = new CancellationTokenSource();
+        _cloudRelayPollTimer?.Stop();
+        if (settings.IsConfigured) _ = PollCloudRelayAsync();
     }
 
     private async void RegisterCloudRelay_Click(object sender, RoutedEventArgs e)
     {
-        if (_cloudRelaySettingsPage == null) return;
-        string endpoint = _cloudRelaySettingsPage.Endpoint.Text.Trim();
-        string adminToken = _cloudRelaySettingsPage.AdminToken.Password.Trim();
-        string key = _cloudRelaySettingsPage.Key.Text.Trim();
+        var page = _cloudRelaySettingsPage;
+        if (page == null) return;
+        string endpoint = page.Endpoint.Text.Trim();
+        string adminToken = page.AdminToken.Password.Trim();
+        string key = page.Key.Text.Trim();
         if (endpoint.Length == 0 || adminToken.Length == 0 || key.Length == 0)
         {
-            _cloudRelaySettingsPage.Status.Text = "注册前请填写 Worker 地址、部署 Token 和 Relay 密钥。";
+            page.Status.Text = "注册前请填写 Relay 地址、部署 Token 和 Relay 密钥。";
             return;
         }
 
+        page.IsEnabled = false;
         try
         {
             string relayDeviceId = CloudRelayCrypto.ComputeRelayDeviceId(key, _localIdentity.DeviceId);
-            _cloudRelaySettingsPage.Status.Text = "正在注册此设备…";
+            page.Status.Text = "正在注册此设备…";
             var credentials = await _cloudRelayClient.RegisterAsync(
                 endpoint,
                 adminToken,
@@ -2335,22 +2363,24 @@ public sealed partial class MainWindow : Window
                 _localIdentity.Name,
                 "windows",
                 Constants.AppVersion);
-            _cloudRelaySettings = new CloudRelaySettings
+            ApplyCloudRelaySettings(new CloudRelaySettings
             {
                 Enabled = true,
                 Endpoint = endpoint,
                 DeviceToken = credentials.DeviceToken,
                 RelayEncryptionKey = key
-            };
-            SaveCloudRelaySettings(_cloudRelaySettings);
-            _cloudRelaySettingsPage.Enabled.IsOn = true;
-            _cloudRelaySettingsPage.AdminToken.Password = string.Empty;
-            _cloudRelaySettingsPage.Status.Text = "设备已注册；部署 Token 已从输入框清除。";
+            });
+            page.Enabled.Toggled -= CloudRelayEnabled_Toggled;
+            page.Enabled.IsOn = true;
+            page.Enabled.Toggled += CloudRelayEnabled_Toggled;
+            page.AdminToken.Password = string.Empty;
+            page.Status.Text = "设备已注册；部署 Token 已从输入框清除。";
         }
         catch (Exception exception)
         {
-            _cloudRelaySettingsPage.Status.Text = $"注册失败：{exception.Message}";
+            page.Status.Text = $"注册失败：{exception.Message}";
         }
+        finally { page.IsEnabled = true; }
     }
 
     private async void TestCloudRelay_Click(object sender, RoutedEventArgs e)
@@ -2359,19 +2389,20 @@ public sealed partial class MainWindow : Window
         string endpoint = _cloudRelaySettingsPage.Endpoint.Text.Trim();
         if (endpoint.Length == 0)
         {
-            _cloudRelaySettingsPage.Status.Text = "请先填写 Worker 地址。";
+            _cloudRelaySettingsPage.Status.Text = "请先填写 Relay 地址。";
             return;
         }
         try
         {
-            bool healthy = await _cloudRelayClient.CheckHealthAsync(endpoint);
-            _cloudRelaySettingsPage.Status.Text = healthy
-                ? "Worker 可用。"
-                : "Worker 返回了非成功状态。";
+            _cloudRelaySettingsPage.Status.Text = "正在检查 Relay 版本…";
+            var health = await _cloudRelayClient.GetHealthAsync(endpoint);
+            if (_cloudRelaySettingsPage.Endpoint.Text.Trim() != endpoint) return;
+            _cloudRelaySettingsPage.Status.Text = $"Hinge Relay {health.RelayVersion} · API v{health.ApiVersion} 可用。未测试设备注册或文件读写。";
         }
         catch (Exception exception)
         {
-            _cloudRelaySettingsPage.Status.Text = $"测试失败：{exception.Message}";
+            if (_cloudRelaySettingsPage.Endpoint.Text.Trim() == endpoint)
+                _cloudRelaySettingsPage.Status.Text = $"测试失败：{exception.Message}";
         }
     }
 
@@ -4210,16 +4241,15 @@ public sealed partial class MainWindow : Window
 
     private static void SaveCloudRelaySettings(CloudRelaySettings settings)
     {
-        WriteUserSetting(CloudRelayEnabledSettingName, settings.Enabled ? 1 : 0);
-        WriteUserSetting(
-            CloudRelayEndpointSettingName,
-            string.IsNullOrWhiteSpace(settings.Endpoint) ? null : settings.Endpoint.Trim());
-        WriteUserSetting(
-            CloudRelayDeviceTokenSettingName,
-            string.IsNullOrWhiteSpace(settings.DeviceToken) ? null : settings.DeviceToken.Trim());
-        WriteUserSetting(
-            CloudRelayEncryptionKeySettingName,
-            string.IsNullOrWhiteSpace(settings.RelayEncryptionKey) ? null : settings.RelayEncryptionKey.Trim());
+        // Invalidate the credential first. A partial write cannot bind an old token to a new URL.
+        using var key = Registry.CurrentUser.CreateSubKey(UserSettingsRegistryPath, writable: true)
+            ?? throw new IOException("无法保存 Cloud Relay 配置。");
+        key.DeleteValue(CloudRelayDeviceTokenSettingName, throwOnMissingValue: false);
+        key.SetValue(CloudRelayEndpointSettingName, settings.Endpoint.Trim());
+        key.SetValue(CloudRelayEncryptionKeySettingName, settings.RelayEncryptionKey.Trim());
+        key.SetValue(CloudRelayEnabledSettingName, settings.Enabled ? 1 : 0);
+        if (settings.DeviceToken.Length > 0)
+            key.SetValue(CloudRelayDeviceTokenSettingName, settings.DeviceToken.Trim());
     }
 
     private static string LoadWindowTheme()
@@ -8403,43 +8433,49 @@ public sealed partial class MainWindow : Window
     private void StartCloudRelayPolling()
     {
         _cloudRelayPollTimer = DispatcherQueue.CreateTimer();
-        _cloudRelayPollTimer.Interval = TimeSpan.FromSeconds(30);
+        _cloudRelayPollTimer.IsRepeating = false;
         _cloudRelayPollTimer.Tick += (_, _) => _ = PollCloudRelayAsync();
-        _cloudRelayPollTimer.Start();
         _ = PollCloudRelayAsync();
+    }
+
+    private void ScheduleCloudRelayPoll(bool active, Exception? failure = null)
+    {
+        if (_cloudRelayPollTimer == null || !_cloudRelaySettings.IsConfigured || _allowClose) return;
+        _cloudRelayPollTimer.Stop();
+        _cloudRelayPollTimer.Interval = _cloudRelaySchedule.Next(active, failure);
+        _cloudRelayPollTimer.Start();
     }
 
     private async Task PollCloudRelayAsync()
     {
-        if (_cloudRelayPollInFlight || !_cloudRelaySettings.IsConfigured) return;
+        var settings = _cloudRelaySettings;
+        if (_cloudRelayPollInFlight || !settings.IsConfigured || _allowClose) return;
         _cloudRelayPollInFlight = true;
+        var token = _cloudRelayConfiguration.Token;
+        bool active = false;
+        Exception? failure = null;
         try
         {
-            var allowedSenderRelayIds = _trustStore.GetAllTrustedDevices()
+            var trustedSenders = _trustStore.GetAllTrustedDevices()
                 .Where(device => device.TrustState == TrustState.Trusted)
-                .Select(device => CloudRelayCrypto.ComputeRelayDeviceId(
-                    _cloudRelaySettings.RelayEncryptionKey,
-                    device.DeviceId))
-                .ToHashSet(StringComparer.Ordinal);
+                .DistinctBy(device => device.DeviceId)
+                .ToDictionary(device => CloudRelayCrypto.ComputeRelayDeviceId(
+                    settings.RelayEncryptionKey, device.DeviceId), device => device, StringComparer.Ordinal);
             var received = await _cloudRelayTransferService.ReceiveInboxAsync(
-                _cloudRelaySettings,
-                _localIdentity.DeviceId,
-                _receiveDirectory,
-                cancellationToken: CancellationToken.None,
-                allowedSenderRelayDeviceIds: allowedSenderRelayIds);
+                settings, _localIdentity.DeviceId, _receiveDirectory,
+                cancellationToken: token,
+                allowedSenderRelayDeviceIds: trustedSenders.Keys.ToHashSet(StringComparer.Ordinal),
+                onFailure: error => failure = error);
+            active = received.Count > 0;
             foreach (var item in received)
             {
-                string senderDeviceId = FindTrustedDeviceIdByRelayId(
-                    item.SenderRelayDeviceId) ?? string.Empty;
-                var trusted = string.IsNullOrWhiteSpace(senderDeviceId)
-                    ? null
-                    : _trustStore.GetDevice(senderDeviceId);
+                var trusted = trustedSenders[item.SenderRelayDeviceId];
                 _transferHistoryStore.Upsert(new TransferHistoryRecord
                 {
                     Id = $"cloud-receive-{item.TransferId}",
                     TransferId = item.TransferId,
-                    DeviceId = senderDeviceId,
-                    DeviceName = trusted?.Name ?? "Cloud Relay 设备",
+                    DeviceId = trusted.DeviceId,
+                    DeviceName = trusted.Name,
                     FileName = item.FileName,
                     FilePath = item.FilePath,
                     Direction = TransferDirection.Receive,
@@ -8452,73 +8488,55 @@ public sealed partial class MainWindow : Window
                 _trayManager.ShowNotification("Hinge", $"Cloud Relay 已收到文件：{item.FileName}");
             }
 
-            var receipts = await _cloudRelayClient.GetReceiptsAsync(
-                _cloudRelaySettings,
-                _localIdentity.DeviceId);
+            if (failure is HttpRequestException or OperationCanceledException or CloudRelayException { ShouldPausePolling: true })
+                return;
+            token.ThrowIfCancellationRequested();
+            var waiting = _transferHistoryStore.GetAll().Where(record =>
+                record.Direction == TransferDirection.Send && record.State == TransferState.AwaitingPickup &&
+                record.TransferId.Length > 0).ToList();
+            if (waiting.Count == 0) return;
+            active = true;
+            string sender = CloudRelayCrypto.ComputeRelayDeviceId(settings.RelayEncryptionKey, _localIdentity.DeviceId);
+            var receipts = await _cloudRelayClient.GetReceiptsAsync(settings, _localIdentity.DeviceId, token);
             foreach (var receipt in receipts)
             {
-                var record = _transferHistoryStore.GetAll().FirstOrDefault(item =>
-                    string.Equals(item.TransferId, receipt.TransferId, StringComparison.OrdinalIgnoreCase));
-                if (record != null && record.State == TransferState.AwaitingPickup)
+                token.ThrowIfCancellationRequested();
+                if (receipt.Status != "delivered" || receipt.Version != 1 || receipt.SenderRelayDeviceId != sender ||
+                    !Guid.TryParseExact(receipt.TransferId, "D", out _)) continue;
+                var record = waiting.FirstOrDefault(item => item.TransferId == receipt.TransferId);
+                if (record == null || receipt.ReceiverRelayDeviceId !=
+                    CloudRelayCrypto.ComputeRelayDeviceId(settings.RelayEncryptionKey, record.DeviceId)) continue;
+                var current = _transferHistoryStore.GetAll().FirstOrDefault(item => item.Id == record.Id);
+                if (current?.State != TransferState.AwaitingPickup || current.TransferId != receipt.TransferId) continue;
+                _transferHistoryStore.Upsert(current with
                 {
-                    _transferHistoryStore.Upsert(record with
-                    {
-                        State = TransferState.Completed,
-                        BytesTransferred = record.TotalBytes,
-                        UpdatedAtUtc = DateTimeOffset.UtcNow,
-                        Error = string.Empty
-                    });
+                    State = TransferState.Completed,
+                    BytesTransferred = current.TotalBytes,
+                    UpdatedAtUtc = DateTimeOffset.UtcNow,
+                    Error = string.Empty
+                });
+                if (!_transferHistoryStore.GetAll().Any(item => item.Id == current.Id && item.State == TransferState.Completed))
+                    continue;
+                try
+                {
+                    await _cloudRelayClient.DeleteReceiptAsync(settings, _localIdentity.DeviceId, receipt.TransferId, token);
                 }
-                await _cloudRelayClient.DeleteReceiptAsync(
-                    _cloudRelaySettings,
-                    _localIdentity.DeviceId,
-                    receipt.TransferId);
-            }
-
-            if (received.Count > 0 || receipts.Count > 0)
-            {
-                DispatcherQueue.TryEnqueue(RefreshTransferHistory);
+                catch (CloudRelayException ex) when (!ex.ShouldPausePolling) { failure = ex; }
             }
         }
-        catch (CloudRelayException)
-        {
-            // The relay is optional and may be temporarily unreachable. Keep
-            // manifests/receipts on the server for the next poll.
-        }
-        catch
-        {
-            // A malformed or partially downloaded cloud item must not stop
-            // the WinUI connection and tray services.
-        }
+        catch (Exception exception) { failure = exception; }
         finally
         {
+            if (active) DispatcherQueue.TryEnqueue(RefreshTransferHistory);
             _cloudRelayPollInFlight = false;
-        }
-    }
-
-    private string? FindTrustedDeviceIdByRelayId(string? relayDeviceId)
-    {
-        if (string.IsNullOrWhiteSpace(relayDeviceId)) return null;
-        foreach (var trusted in _trustStore.GetAllTrustedDevices())
-        {
-            try
+            if (settings != _cloudRelaySettings) _ = PollCloudRelayAsync();
+            else
             {
-                if (string.Equals(
-                        CloudRelayCrypto.ComputeRelayDeviceId(
-                            _cloudRelaySettings.RelayEncryptionKey,
-                            trusted.DeviceId),
-                        relayDeviceId,
-                        StringComparison.Ordinal))
-                {
-                    return trusted.DeviceId;
-                }
-            }
-            catch
-            {
-                return null;
+                ScheduleCloudRelayPoll(active, failure);
+                if (failure is CloudRelayException relayError && _cloudRelaySettingsPage != null)
+                    _cloudRelaySettingsPage.Status.Text = relayError.Message;
             }
         }
-        return null;
     }
 
     private async Task<TransferBatchResult?> SendFilesViaCloudAsync(
@@ -8527,15 +8545,17 @@ public sealed partial class MainWindow : Window
         CancellationToken cancellationToken,
         string? pendingId = null)
     {
-        if (!_cloudRelaySettings.IsConfigured || !_trustStore.IsTrusted(deviceId)) return null;
+        var settings = _cloudRelaySettings;
+        if (!settings.IsConfigured || !_trustStore.IsTrusted(deviceId)) return null;
+        using var transfer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cloudRelayConfiguration.Token);
         bool registered;
         try
         {
             registered = await _cloudRelayClient.IsPeerRegisteredAsync(
-                _cloudRelaySettings,
+                settings,
                 _localIdentity.DeviceId,
                 deviceId,
-                cancellationToken);
+                transfer.Token);
         }
         catch
         {
@@ -8555,7 +8575,7 @@ public sealed partial class MainWindow : Window
         foreach (var path in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!FileRouteAllowed(deviceId)) break;
+            if (!FileRouteAllowed(deviceId) || transfer.IsCancellationRequested) break;
             var fileInfo = new FileInfo(path);
             var trusted = _trustStore.GetDevice(deviceId);
             var history = FindTransferHistory(pendingId, path) ?? new TransferHistoryRecord
@@ -8587,8 +8607,10 @@ public sealed partial class MainWindow : Window
                 $"file_send_started route=cloud pendingId={pendingId ?? "none"} " +
                 $"sizeBytes={fileInfo.Length}");
 #endif
+            bool finished = false;
             var progressReporter = new Progress<TransferProgress>(progress =>
             {
+                if (finished || progress.State != TransferState.Transferring) return;
                 _transferHistoryStore.Upsert(history with
                 {
                     TransferId = progress.TransferId,
@@ -8601,13 +8623,15 @@ public sealed partial class MainWindow : Window
             });
             try
             {
-                string transferId = await _cloudRelayTransferService.SendFileAsync(
-                    _cloudRelaySettings,
+                var result = await _cloudRelayTransferService.SendWithStatusAsync(
+                    settings,
                     _localIdentity.DeviceId,
                     deviceId,
                     path,
                     progress: progressReporter,
-                    cancellationToken: cancellationToken);
+                    cancellationToken: transfer.Token);
+                finished = true;
+                string transferId = result.TransferId;
 #if HINGE_TRANSFER_DIAGNOSTICS
                 App.LogLifecycle(
                     $"file_send_timing route=cloud transferId={transferId} " +
@@ -8617,12 +8641,13 @@ public sealed partial class MainWindow : Window
                 _transferHistoryStore.Upsert(history with
                 {
                     TransferId = transferId,
-                    State = TransferState.AwaitingPickup,
+                    State = result.Delivered ? TransferState.Completed : TransferState.AwaitingPickup,
                     BytesTransferred = fileInfo.Length,
                     TotalBytes = fileInfo.Length,
                     UpdatedAtUtc = DateTimeOffset.UtcNow
                 });
                 RefreshTransferHistory();
+                ScheduleCloudRelayPoll(active: true);
                 completed++;
                 completedPaths.Add(path);
             }
@@ -8660,6 +8685,7 @@ public sealed partial class MainWindow : Window
                 RefreshTransferHistory();
                 failures.Add($"{fileInfo.Name}：{exception.Message}");
             }
+            finally { finished = true; }
         }
 
         return new TransferBatchResult(completed, failures, "Cloud Relay", completedPaths);
@@ -9179,6 +9205,7 @@ public sealed partial class MainWindow : Window
         _sessionManager.Dispose();
         _transferManager.Dispose();
         _cloudRelayPollTimer?.Stop();
+        _cloudRelayConfiguration.Cancel();
         _cloudRelayClient.Dispose();
         _notificationManager.Dispose();
         _remoteInputManager.Dispose();

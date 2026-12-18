@@ -30,6 +30,21 @@ public sealed record CloudRelaySettings
     public string DeviceToken { get; init; } = string.Empty;
     public string RelayEncryptionKey { get; init; } = string.Empty;
 
+    // A device credential belongs to one deployment and one derived device ID.
+    public CloudRelaySettings WithConfiguration(string endpoint, string encryptionKey, bool enabled)
+    {
+        endpoint = endpoint.Trim().TrimEnd('/');
+        encryptionKey = encryptionKey.Trim();
+        return this with
+        {
+            Endpoint = endpoint,
+            RelayEncryptionKey = encryptionKey,
+            Enabled = enabled,
+            DeviceToken = Endpoint.Trim().TrimEnd('/') == endpoint && RelayEncryptionKey == encryptionKey
+                ? DeviceToken : string.Empty
+        };
+    }
+
     [JsonIgnore]
     public bool IsConfigured => Enabled &&
         Uri.TryCreate(Endpoint, UriKind.Absolute, out var endpoint) &&
@@ -46,7 +61,35 @@ public sealed record CloudRelayUploadSession(
     string TransferId,
     string UploadId,
     int PartSize,
-    int PartCount);
+    int PartCount,
+    CloudRelayUploadedPart[]? UploadedParts = null,
+    long? CreatedAt = null,
+    long? ExpiresAt = null);
+
+public sealed record CloudRelayHealth(
+    string Service, string RelayVersion, int ApiVersion, int ConfigSchemaVersion,
+    long? ServerTime = null, int? MaxTtlHours = null);
+
+public sealed class CloudRelayPollSchedule
+{
+    private int _idle;
+
+    public TimeSpan Next(bool active, Exception? failure = null)
+    {
+        if (failure is CloudRelayException { StatusCode: System.Net.HttpStatusCode.Unauthorized
+                or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.TooManyRequests } error)
+        {
+            _idle = 3;
+            return TimeSpan.FromSeconds(Math.Clamp(error.RetryAfter?.TotalSeconds ?? 300, 300, 86400));
+        }
+        if (active && failure == null) _idle = 0;
+        int seconds = _idle switch { 0 => 30, 1 => 60, 2 => 120, _ => 300 };
+        _idle = Math.Min(3, _idle + 1);
+        return TimeSpan.FromSeconds(seconds);
+    }
+}
+
+public sealed record CloudRelaySendResult(string TransferId, bool Delivered);
 
 public sealed record CloudRelayUploadedPart(
     int PartNumber,

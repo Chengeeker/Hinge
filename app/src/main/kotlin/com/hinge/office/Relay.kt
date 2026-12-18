@@ -1,13 +1,15 @@
 package com.hinge.office
 
 import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
@@ -43,21 +45,24 @@ object RelayCrypto {
     fun partCount(size: Long): Int { require(size in 0..(PART.toLong() * 10000)); return maxOf(1, ((size + PART - 1) / PART).toInt()) }
 }
 
-class Relay(private val settings: Map<String, Any?>, private val device: Map<String, Any?>) {
-    private val secret get() = settings.text("relayEncryptionKey")
-    private val local get() = RelayCrypto.id(secret, device.text("deviceId"))
-    suspend fun request(method: String, path: String, body: ByteArray? = null, token: String = settings.text("deviceToken"), identify: Boolean = true, binary: Boolean = false, limit: Int = 1024 * 1024): ByteArray = withContext(Dispatchers.IO) {
-        val endpoint = URI(settings.text("endpoint").trim().trimEnd('/'))
-        require(endpoint.scheme in listOf("https", "http") && !endpoint.host.isNullOrEmpty() && endpoint.userInfo == null && endpoint.query == null && endpoint.fragment == null) { "请输入有效的 Worker HTTP(S) 地址" }
-        val url = URI(endpoint.toString() + path).toURL()
+internal class RelayRequest(
+    val url: java.net.URL,
+    val method: String,
+    val body: ByteArray?,
+    val token: String,
+    val relayId: String?,
+    val binary: Boolean,
+    val limit: Int,
+) {
+    fun execute(): ByteArray {
         val connection = url.openConnection() as HttpURLConnection
         try {
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 15000; connection.readTimeout = 60000
-            connection.setRequestProperty("Accept", "application/json")
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 60_000
             if (token.isNotBlank()) connection.setRequestProperty("Authorization", "Bearer ${token.trim()}")
-            if (identify) connection.setRequestProperty("X-Hinge-Relay-Device", local)
+            if (relayId != null) connection.setRequestProperty("X-Hinge-Relay-Device", relayId)
             if (body != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", if (binary) "application/octet-stream" else "application/json")
@@ -65,109 +70,209 @@ class Relay(private val settings: Map<String, Any?>, private val device: Map<Str
                 connection.outputStream.use { it.write(body) }
             }
             val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val output = ByteArrayOutputStream()
-            stream?.use { input -> val buffer = ByteArray(65536); while (true) { val n = input.read(buffer); if (n < 0) break; require(output.size() + n <= limit) { "Relay 响应超过容量限制" }; output.write(buffer, 0, n) } }
-            val bytes = output.toByteArray()
-            check(code in 200..299) { "Relay HTTP $code：${String(bytes).take(256)}" }
-            bytes
-        } finally { connection.disconnect() }
+            if (code !in 200..299) {
+                // Never render raw error pages or a potentially reflected token.
+                throw RelayHttpError(code, connection.getHeaderField("Retry-After")?.toLongOrNull()?.takeIf { it > 0 })
+            }
+            val size = connection.contentLength
+            require(size <= limit) { "Relay 响应超过容量限制" }
+            val output = ByteArrayOutputStream(size.coerceAtLeast(1024))
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    require(output.size() + n <= limit) { "Relay 响应超过容量限制" }
+                    output.write(buffer, 0, n)
+                }
+            }
+            if (size >= 0 && output.size() != size) throw IOException("Relay 响应不完整")
+            return output.toByteArray()
+        } finally {
+            connection.disconnect()
+        }
     }
-    private suspend fun json(method: String, path: String, body: Map<String, Any?>? = null) = JSONObject(String(request(method, path, body?.let { JSONObject(it).toString().toByteArray() }))).toMap()
-    suspend fun receipts()=json("GET","/v1/receipts")["items"].asRows()
-    suspend fun deleteReceipt(id:String){require(id.matches(Regex("[A-Za-z0-9-]{1,128}")));request("DELETE","/v1/receipts/$id")}
+}
+
+internal class Relay(
+    private val settings: Map<String, Any?>,
+    private val device: Map<String, Any?>,
+    private val exchange: (RelayRequest) -> ByteArray = RelayRequest::execute,
+) {
+    val secret get() = settings.text("relayEncryptionKey")
+    val local get() = RelayCrypto.id(secret, device.text("deviceId"))
+    val endpoint get() = relayEndpoint(settings.text("endpoint"))
+
+    suspend fun request(
+        method: String,
+        path: String,
+        body: ByteArray? = null,
+        token: String = settings.text("deviceToken"),
+        identify: Boolean = true,
+        binary: Boolean = false,
+        limit: Int = 1024 * 1024,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val request = RelayRequest(URI(endpoint + path).toURL(), method, body, token, if (identify) local else null, binary, limit)
+        if (path == "/v1/register") exchange(request) else relayRetry { exchange(request) }
+    }
+
+    suspend fun json(method: String, path: String, body: Map<String, Any?>? = null): Map<String, Any?> {
+        val payload = body?.let { JSONObject(it).toString().toByteArray() }
+        return JSONObject(String(request(method, path, payload, limit = 4 * 1024 * 1024))).toMap()
+    }
+
+    suspend fun health() = parseRelayHealth(request("GET", "/v1/health", token = "", identify = false, limit = 16 * 1024))
+
     suspend fun register(admin: String): String {
         require(admin.isNotBlank()) { "请输入管理员 Token" }
+        health()
         val data = mapOf("relayDeviceId" to local, "name" to device.text("name"), "platform" to "android", "clientVersion" to BuildConfig.VERSION_NAME)
-        return JSONObject(String(request("POST", "/v1/register", JSONObject(data).toString().toByteArray(), admin, false))).getString("deviceToken")
+        val result = JSONObject(String(request("POST", "/v1/register", JSONObject(data).toString().toByteArray(), admin, false)))
+        require(result.getString("relayDeviceId") == local && result.getInt("apiVersion") == 1)
+        return result.getString("deviceToken").also { require(it.isNotBlank()) }
     }
-    suspend fun send(file: File, name: String, mime: String, peer: String, progress: suspend (String, Long, Long, String) -> Unit): String = withContext(Dispatchers.IO) {
-        require(file.isFile)
-        val sender = local; val receiver = RelayCrypto.id(secret, peer)
-        check(json("GET", "/v1/devices/$receiver")["registered"] == true) { "对方尚未注册此 Relay" }
-        val id = UUID.randomUUID().toString()
-        val size = file.length(); val count = RelayCrypto.partCount(size)
-        try {
-        progress(id, 0, size, "preparing")
-        val hash = RelayCrypto.hash(file)
-        val key = RelayCrypto.derive(secret, id, sender, receiver)
-        val metadata = JSONObject(mapOf("fileName" to name, "mimeType" to mime, "fileSize" to size, "modifiedTime" to file.lastModified() / 1000, "sha256" to hash)).toString().toByteArray()
-        val nonce = RelayCrypto.metadataNonce(id)
-        val encryptedMetadata = RelayCrypto.crypt(true, key, nonce, RelayCrypto.metadataAad(id, sender, receiver), metadata)
-        val created = System.currentTimeMillis() / 1000; val expires = created + 168 * 3600
-        val uploadId = json("POST", "/v1/transfers", mapOf("transferId" to id, "receiverRelayDeviceId" to receiver, "partSize" to RelayCrypto.PART, "partCount" to count, "expiresAt" to expires)).text("uploadId")
-        require(uploadId.isNotEmpty())
-        val parts = mutableListOf<Map<String, Any?>>()
-        var sent = 0L
-        file.inputStream().use { input ->
-            for (part in 1..count) {
-                val length = minOf(RelayCrypto.PART.toLong(), size - sent).toInt()
-                val plain = ByteArray(length)
-                var offset = 0
-                while (offset < length) { val n = input.read(plain, offset, length - offset); check(n > 0) { "发送期间文件被修改" }; offset += n }
-                val encrypted = RelayCrypto.crypt(true, key, RelayCrypto.nonce(id, part), RelayCrypto.aad(id, sender, receiver, part, length), plain)
-                val etag = JSONObject(String(request("PUT", "/v1/transfers/$id/parts/$part?uploadId=${java.net.URLEncoder.encode(uploadId, "UTF-8")}", encrypted, binary = true))).getString("etag")
-                parts += mapOf("partNumber" to part, "etag" to etag)
-                sent += length; progress(id, sent, size, "uploading")
+
+    private suspend fun pages(path: String, start: String?, saveCursor: (String?) -> Unit): List<Map<String, Any?>> {
+        val items = mutableListOf<Map<String, Any?>>()
+        var cursor = start
+        // Read before acknowledging/deleting. Continue long queues next round,
+        // including when all items in the first pages were expired or untrusted.
+        repeat(5) {
+            val query = cursor?.let { "?cursor=" + java.net.URLEncoder.encode(it, "UTF-8") }.orEmpty()
+            val page = try { json("GET", path + query) } catch (error: RelayHttpError) {
+                if (error.status in setOf(400, 422)) saveCursor(null)
+                throw error
             }
-            check(input.read() == -1 && file.length() == size && RelayCrypto.hash(file) == hash) { "发送期间文件被修改，请重新发送" }
+            require(page["items"] is List<*>) { "Relay 列表无效" }
+            items += page["items"].asRows()
+            val next = page.text("cursor").takeIf { it.isNotBlank() && it != cursor }
+            saveCursor(next)
+            cursor = next ?: return items
         }
-        val manifest = mapOf("version" to 1, "transferId" to id, "senderRelayDeviceId" to sender, "receiverRelayDeviceId" to receiver,
-            "createdAt" to created, "expiresAt" to expires, "partSize" to RelayCrypto.PART, "partCount" to count, "ciphertextSize" to size + count * 16L,
-            "encryption" to "AES-256-GCM", "metadataCiphertext" to RelayCrypto.encode(encryptedMetadata.copyOfRange(0, encryptedMetadata.size - 16)),
-            "metadataNonce" to RelayCrypto.encode(nonce), "metadataTag" to RelayCrypto.encode(encryptedMetadata.takeLast(16).toByteArray()))
-        progress(id, size, size, "publishing")
-        request("POST", "/v1/transfers/$id/complete", JSONObject(mapOf("uploadId" to uploadId, "parts" to parts, "manifest" to manifest)).toString().toByteArray())
-        id
-        } catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;progress(id,0,size,"failed");throw e}
+        return items
     }
-    suspend fun receive(directory: File, trustedIds: Set<String>, completed:Map<String,String>,fileReady:suspend(String,File)->Unit,progress: suspend (String, String, Long, Long, String) -> Unit): List<File> = withContext(Dispatchers.IO) {
+
+    suspend fun receipts(schedule: RelayPollSchedule) =
+        pages("/v1/receipts", schedule.receiptsCursor) { schedule.receiptsCursor = it }
+            .filter { it.text("status") == "delivered" && it.text("senderRelayDeviceId") == local && validId.matches(it.text("transferId")) }
+
+    suspend fun deleteReceipt(id: String) {
+        require(validId.matches(id))
+        request("DELETE", "/v1/receipts/$id")
+    }
+
+    private val validId = Regex("[A-Za-z0-9-]{1,128}")
+
+    suspend fun receive(
+        directory: File,
+        trustedIds: Set<String>,
+        completed: Map<String, String>,
+        schedule: RelayPollSchedule,
+        fileReady: suspend (String, File) -> Unit,
+        progress: suspend (String, String, Long, Long, String) -> Unit,
+    ): List<File> = withContext(Dispatchers.IO) {
         val allowed = trustedIds.map { RelayCrypto.id(secret, it) }.toSet()
         val received = mutableListOf<File>()
-        for (manifest in json("GET", "/v1/inbox")["items"].asRows().take(100)) {
-            val id = manifest.text("transferId"); val sender = manifest.text("senderRelayDeviceId"); val receiver = manifest.text("receiverRelayDeviceId")
-            if (sender !in allowed || receiver != local) continue
-            require(id.matches(Regex("[A-Za-z0-9-]{1,128}")) && manifest.number("version") == 1L && manifest.number("partSize") == RelayCrypto.PART.toLong())
-            require(manifest.text("encryption")=="AES-256-GCM"&&manifest.number("partCount") in 1..10000)
-            if(id in completed){request("POST","/v1/transfers/$id/ack","{}".toByteArray());continue}
-            require(manifest.text("metadataNonce").length<=32&&manifest.text("metadataTag").length<=32&&manifest.text("metadataCiphertext").length<=65536)
-            require(RelayCrypto.decode(manifest.text("metadataNonce")).size==12&&RelayCrypto.decode(manifest.text("metadataTag")).size==16)
-            val key = RelayCrypto.derive(secret, id, sender, receiver)
-            val metadata = JSONObject(String(RelayCrypto.crypt(false, key, RelayCrypto.decode(manifest.text("metadataNonce")), RelayCrypto.metadataAad(id, sender, receiver), RelayCrypto.decode(manifest.text("metadataCiphertext")) + RelayCrypto.decode(manifest.text("metadataTag"))))).toMap()
-            val size = metadata.number("fileSize", -1); val count = RelayCrypto.partCount(size)
-            require(manifest.number("partCount") == count.toLong() && manifest.number("ciphertextSize") == size + 16L * count)
-            require(metadata.text("sha256").matches(Regex("[0-9a-fA-F]{64}")))
-            val name = metadata.text("fileName").replace('\\', '/').substringAfterLast('/').filter { it >= ' ' && it != '\u007f' }.take(160).takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Hinge-file"
-            check(directory.isDirectory || directory.mkdirs()) { "无法创建接收目录" }
-            check(directory.usableSpace >= size) { "存储空间不足" }
-            val temporary = File(directory, ".$id.part")
-            var written = 0L
-            var finalized=false
+        var firstFailure: Exception? = null
+        val inbox = pages("/v1/inbox", schedule.inboxCursor) { schedule.inboxCursor = it }
+        for (manifest in inbox) {
+            val id = manifest.text("transferId")
+            val sender = manifest.text("senderRelayDeviceId")
+            if (sender !in allowed || manifest.text("receiverRelayDeviceId") != local) continue
             try {
-                temporary.outputStream().use { output ->
-                    for (part in 1..count) {
-                        val length = minOf(RelayCrypto.PART.toLong(), size - written).toInt()
-                        val encrypted = request("GET", "/v1/transfers/$id/parts/$part", limit = RelayCrypto.PART + 16)
-                        require(encrypted.size == length + 16)
-                        val bytes = RelayCrypto.crypt(false, key, RelayCrypto.nonce(id, part), RelayCrypto.aad(id, sender, receiver, part, length), encrypted)
-                        output.write(bytes); written += bytes.size
-                        progress(id, name, written, size, "downloading")
-                    }
-                    output.fd.sync()
+                require(validId.matches(id))
+                if (id !in completed) {
+                    val file = download(manifest, directory, progress)
+                    fileReady(id, file)
+                    received += file
                 }
-                progress(id, name, written, size, "verifying")
-                check(written == size && RelayCrypto.hash(temporary).equals(metadata.text("sha256"), true)) { "文件完整性校验失败" }
-                var destination = File(directory, name); var suffix = 1
-                while (destination.exists()) destination = File(directory, "${File(name).nameWithoutExtension} (${suffix++})${File(name).extension.takeIf { it.isNotEmpty() }?.let { ".$it" } ?: ""}")
-                check(temporary.renameTo(destination)) { "无法保存接收文件" }
-                fileReady(id,destination)
-                finalized=true
-                destination.setLastModified(metadata.number("modifiedTime")*1000)
-                received += destination
-                progress(id, name, size, size, "completed")
                 request("POST", "/v1/transfers/$id/ack", "{}".toByteArray())
-            } catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;if(!finalized)progress(id,name,written,size,"failed");throw e} finally { if (temporary.exists()) temporary.delete() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is RelayHttpError && e.status in setOf(401, 403, 429)) throw e
+                if (e is IOException && e !is RelayHttpError) throw e
+                if (firstFailure == null) firstFailure = e
+            }
         }
+        firstFailure?.let { throw it }
         received
+    }
+
+    private suspend fun download(
+        manifest: Map<String, Any?>,
+        directory: File,
+        progress: suspend (String, String, Long, Long, String) -> Unit,
+    ): File {
+        val id = manifest.text("transferId")
+        val sender = manifest.text("senderRelayDeviceId")
+        val receiver = local
+        require(manifest.number("version") == 1L && manifest.number("partSize") == RelayCrypto.PART.toLong())
+        require(manifest.text("encryption") == "AES-256-GCM" && manifest.number("partCount") in 1..10000)
+        require(manifest.text("metadataNonce").length == 16 && manifest.text("metadataTag").length == 22 &&
+            manifest.text("metadataCiphertext").length <= 65536)
+        val key = RelayCrypto.derive(secret, id, sender, receiver)
+        val metadataBytes = RelayCrypto.crypt(
+            false, key, RelayCrypto.decode(manifest.text("metadataNonce")), RelayCrypto.metadataAad(id, sender, receiver),
+            RelayCrypto.decode(manifest.text("metadataCiphertext")) + RelayCrypto.decode(manifest.text("metadataTag")),
+        )
+        val metadata = JSONObject(String(metadataBytes)).toMap()
+        val size = metadata.number("fileSize", -1)
+        val count = RelayCrypto.partCount(size)
+        require(manifest.number("partCount") == count.toLong() && manifest.number("ciphertextSize") == size + 16L * count)
+        require(metadata.text("sha256").matches(Regex("[0-9a-fA-F]{64}")))
+        val name = metadata.text("fileName").replace('\\', '/').substringAfterLast('/').filter { it >= ' ' && it != '\u007f' }
+            .take(160).takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Hinge-file"
+        check(directory.isDirectory || directory.mkdirs()) { "无法创建接收目录" }
+        val tag = RelayCrypto.encode(RelayCrypto.sha("$endpoint|$id|$sender|$receiver|${manifest.text("metadataTag")}".toByteArray()))
+        val temporary = File(directory, ".hinge-relay-$tag.part")
+        require(temporary.canonicalFile == File(directory.canonicalFile, temporary.name))
+        var written = 0L
+        try {
+            // Each GCM-authenticated part is written as a unit. Truncate a torn
+            // trailing part after interruption. Verify the entire file before ACK.
+            RandomAccessFile(temporary, "rw").use { output ->
+                val already = output.length()
+                val wholeParts = when {
+                    size > 0 && already == size -> count
+                    already > size -> 0
+                    else -> (already / RelayCrypto.PART).toInt()
+                }
+                written = minOf(size, wholeParts.toLong() * RelayCrypto.PART)
+                check(directory.usableSpace >= size - written) { "存储空间不足" }
+                output.setLength(written)
+                output.seek(written)
+                for (part in (wholeParts + 1)..count) {
+                    val length = minOf(RelayCrypto.PART.toLong(), size - written).toInt()
+                    val encrypted = request("GET", "/v1/transfers/$id/parts/$part", limit = length + 16)
+                    require(encrypted.size == length + 16)
+                    val bytes = RelayCrypto.crypt(false, key, RelayCrypto.nonce(id, part), RelayCrypto.aad(id, sender, receiver, part, length), encrypted)
+                    output.write(bytes)
+                    written += bytes.size
+                    progress(id, name, written, size, "downloading")
+                }
+                output.fd.sync()
+            }
+            progress(id, name, written, size, "verifying")
+            if (written != size || !RelayCrypto.hash(temporary).equals(metadata.text("sha256"), true)) {
+                temporary.delete()
+                error("文件完整性校验失败")
+            }
+            var destination = File(directory, name)
+            var suffix = 1
+            while (destination.exists()) {
+                val ext = File(name).extension.takeIf { it.isNotEmpty() }?.let { ".$it" }.orEmpty()
+                destination = File(directory, "${File(name).nameWithoutExtension} (${suffix++})$ext")
+            }
+            check(temporary.renameTo(destination)) { "无法保存接收文件" }
+            destination.setLastModified(metadata.number("modifiedTime") * 1000)
+            return destination
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e is RelayHttpError && e.status == 410) temporary.delete()
+            progress(id, name, written, size, "failed")
+            throw e
+        }
     }
 }

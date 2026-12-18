@@ -249,6 +249,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         HingeForegroundService.current?.setActivityForeground(true)
         model.refreshNativeConnectionStates()
         model.foreground = true
+        model.activateRelayPolling()
         model.setDiscoveryVisible(true)
         PhoneTileSession.attach(model)
         // A share Activity can replace these process-wide sinks while this engine stays alive.

@@ -67,7 +67,11 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     private var discoveryVisible = false
     private var discoverySweep: Job? = null
     private val discoveryTimer = PollingLoop(scope, 3_000L, immediate = true) { refreshDiscovery() }
-    private val relayTimer = PollingLoop(scope, 30_000L, immediate = false) { pollRelay() }
+    private var relayTimer: Job? = null
+    private var relaySchedule = RelayPollSchedule()
+    private var relayPollAfter = 0L
+    internal var relayStatus by mutableStateOf("")
+        private set
     private val suppressedHistory = linkedSetOf<String>()
     private val smsQueue = ArrayDeque<Map<String, Any?>>()
     private val known = mutableMapOf<String, Map<String, Any?>>()
@@ -244,14 +248,19 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     }
     suspend fun sendJson(connection: String, type: Int, data: Map<String, Any?>) = sendFrame(connection, type, JSONObject(data).toString().toByteArray())
     suspend fun sendFile(file: Map<String, Any?>, deviceId: String) {
-        if (ready.none { sameDeviceId(it.text("deviceId"), deviceId) } && settings["cloudRelay"].asMap()["enabled"] == true && deviceId.isNotEmpty()) {
+        val relayConfig = settings["cloudRelay"].asMap()
+        if (ready.none { sameDeviceId(it.text("deviceId"), deviceId) } && relayPollingEnabled(relayConfig) && deviceId.isNotEmpty()) {
             val trusted = withContext(storage) { readList("trust_store.json").any { sameDeviceId(it.text("deviceId"), deviceId) && it.text("trustState") == "trusted" } }
             if (trusted) {
                 val source = File(file.text("path"))
-                val id = Relay(settings["cloudRelay"].asMap(), identity).send(source, file.text("name"), file.text("mimeType"), deviceId) { id, bytes, total, stage ->
+                val result = Relay(relayConfig, identity).send(
+                    source, file.text("name"), file.text("mimeType"), deviceId, File(activity.noBackupFilesDir, "relay-uploads")
+                ) { id, bytes, total, stage ->
                     withContext(Dispatchers.Main) { relayProgress(id, file.text("name"), bytes, total, stage, "send", source.path) }
                 }
-                relayProgress(id, file.text("name"), source.length(), source.length(), "awaitingPickup", "send", source.path)
+                relayProgress(result.id, file.text("name"), source.length(), source.length(),
+                    if (result.delivered) "completed" else "awaitingPickup", "send", source.path)
+                activateRelayPolling()
                 return
             }
         }
@@ -407,29 +416,56 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         else api.call("showCloudRelayTransferProgress", mapOf("transferId" to id, "fileName" to name, "bytesTransferred" to bytes, "totalBytes" to total, "stage" to stage, "direction" to nativeDirection,"percentage" to if(total>0)(bytes.toDouble()/total*100).toInt().coerceIn(0,100)else 0))
     }
     private fun updateRelayPolling() {
-        relayTimer.enable(initialized && relayPollingEnabled(settings["cloudRelay"].asMap()))
+        relaySchedule = RelayPollSchedule()
+        relayPollAfter = 0L
+        relayStatus = ""
+        activateRelayPolling()
     }
 
-    fun pollRelay() = run {
+    internal fun activateRelayPolling() {
+        relaySchedule.activate()
+        scheduleRelayPoll(1_000L)
+    }
+
+    private fun scheduleRelayPoll(wait: Long) {
+        relayTimer?.cancel()
+        if (!initialized || !relayPollingEnabled(settings["cloudRelay"].asMap())) return
+        relayTimer = scope.launch {
+            delay(maxOf(wait, relayPollAfter - android.os.SystemClock.elapsedRealtime()))
+            pollRelay()
+        }
+    }
+
+    private fun pollRelay() = run {
         val config = settings["cloudRelay"].asMap()
         if (relayBusy || !relayPollingEnabled(config)) return@run
+        val schedule = relaySchedule
         relayBusy = true
+        var active = false
+        var failure: Exception? = null
         try {
             val trusted = withContext(storage) { readList("trust_store.json").filter { it.text("trustState") == "trusted" }.map { it.text("deviceId") }.toSet() }
             val path = settings.text("fileStoragePath").ifEmpty { "/storage/emulated/0/Download/Hinge" }
             val relay=Relay(config,identity)
             val journal=withContext(storage){val file=File(activity.filesDir,"compose-relay-received.json");if(atomicExists(file))JSONObject(atomicRead(file)).toMap().mapValues{it.value.toString()}.toMutableMap() else mutableMapOf<String,String>()}
-            relay.receipts().forEach{receipt->
-                if(receipt.text("status")=="delivered"){
+            if (history.any { it.text("status") == "awaitingPickup" }) {
+                for (receipt in relay.receipts(schedule)) {
                     val key="cloud-upload-${receipt.text("transferId")}"
-                    history=history.map{if(it.text("id")==key)it+mapOf("status" to "completed","updatedAt" to Instant.now().toString())else it}
-                    if (persistHistory()) relay.deleteReceipt(receipt.text("transferId"))
+                    val record = history.firstOrNull { it.text("id") == key }
+                    if (record?.text("status") == "transferring") continue
+                    if (record != null) {
+                        history = history.map { if (it.text("id") == key) it + mapOf("status" to "completed", "updatedAt" to Instant.now().toString()) else it }
+                        if (!persistHistory()) continue
+                        active = true
+                    }
+                    relay.deleteReceipt(receipt.text("transferId"))
                 }
             }
-            relay.receive(File(path),trusted,journal,fileReady={id,file->
+            relay.receive(File(path),trusted,journal,schedule,fileReady={id,file->
                 journal[id]=file.path
                 withContext(storage){atomicWrite(File(activity.filesDir,"compose-relay-received.json"),JSONObject(journal).toString())}
                 withContext(Dispatchers.Main){
+                    active = true
                     relayProgress(id,file.name,file.length(),file.length(),"completed","receive",file.path)
                     offerReceivedFile(receivedFilePrompt(history.firstOrNull { it.text("id") == "cloud-download-$id" }.orEmpty(), foreground))
                     api.call("showFileReceivedNotification",mapOf("path" to file.path))
@@ -437,7 +473,20 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             }) { id, name, bytes, total, stage ->
                 withContext(Dispatchers.Main) { relayProgress(id, name, bytes, total, stage, "receive") }
             }
-        } finally { relayBusy = false }
+            relayStatus = ""
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure = e
+            if (schedule === relaySchedule) relayStatus = "上次中转检查未完成，稍后重试。${e.message.orEmpty().take(120)}"
+        } finally {
+            relayBusy = false
+            if (schedule === relaySchedule) {
+                val wait = schedule.nextDelayMs(active, failure)
+                relayPollAfter = if (failure == null) 0L else android.os.SystemClock.elapsedRealtime() + wait
+                scheduleRelayPoll(wait)
+            } else activateRelayPolling()
+        }
     }
     suspend fun describeDesktop(connection: String): Map<String, Any?> {
         val id = UUID.randomUUID().toString()

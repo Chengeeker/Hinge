@@ -110,7 +110,7 @@
                                 <FontIcon Grid.Column="0" Glyph="&#xE724;" FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="22" Foreground="{ThemeResource HingeM3PrimaryBrush}" VerticalAlignment="Center" />
                                 <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
                                     <TextBlock Text="Cloud Relay" Style="{StaticResource HingeM3TitleMediumStyle}" />
-                                    <TextBlock Text="配置你自己的 Worker、Relay 密钥与设备注册" Style="{StaticResource HingeM3BodyVariantStyle}" />
+                                    <TextBlock Text="设置中转服务地址、加密密钥和设备注册" Style="{StaticResource HingeM3BodyVariantStyle}" />
                                 </StackPanel>
                                 <SymbolIcon Grid.Column="2" Symbol="Forward" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" VerticalAlignment="Center" />
                             </Grid>

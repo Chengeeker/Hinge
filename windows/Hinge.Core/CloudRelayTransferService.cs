@@ -19,7 +19,7 @@ public sealed class CloudRelayTransferService
     }
 
     private sealed record Upload(CloudRelayManifest Manifest, string? UploadId = null,
-        CloudRelayUploadedPart[]? CompleteParts = null);
+        CloudRelayUploadedPart[]? CompleteParts = null, string[]? PendingIds = null);
 
     private sealed record Download(string ManifestHash, Guid TemporaryId, string? Destination = null, bool Saved = false);
 
@@ -54,7 +54,7 @@ public sealed class CloudRelayTransferService
     public async Task<CloudRelaySendResult> SendWithStatusAsync(
         CloudRelaySettings settings, string localHingeDeviceId, string peerHingeDeviceId, string filePath,
         string? fileName = null, string? mimeType = null, IProgress<TransferProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, string? pendingId = null)
     {
         if (!settings.IsConfigured) throw new InvalidOperationException("Cloud Relay 尚未配置。");
         var sender = CloudRelayCrypto.ComputeRelayDeviceId(settings.RelayEncryptionKey, localHingeDeviceId);
@@ -66,7 +66,7 @@ public sealed class CloudRelayTransferService
         try
         {
             return await SendCoreAsync(settings, localHingeDeviceId, peerHingeDeviceId, info, sender, receiver,
-                statePath, fileName, mimeType, progress, cancellationToken).ConfigureAwait(false);
+                statePath, fileName, mimeType, progress, cancellationToken, pendingId).ConfigureAwait(false);
         }
         finally { ActiveSends.TryRemove(statePath, out _); }
     }
@@ -74,7 +74,7 @@ public sealed class CloudRelayTransferService
     private async Task<CloudRelaySendResult> SendCoreAsync(
         CloudRelaySettings settings, string localHingeDeviceId, string peerHingeDeviceId, FileInfo info,
         string sender, string receiver, string statePath, string? fileName, string? mimeType,
-        IProgress<TransferProgress>? progress, CancellationToken cancellationToken)
+        IProgress<TransferProgress>? progress, CancellationToken cancellationToken, string? pendingId)
     {
         // Hold a single read-only handle for both passes. The first pass binds the complete file
         // and each part to the bytes we intend to encrypt, including same-size, same-mtime edits.
@@ -129,12 +129,20 @@ public sealed class CloudRelayTransferService
                     MetadataCiphertext = encrypted.Ciphertext,
                     MetadataNonce = encrypted.Nonce,
                     MetadataTag = encrypted.Tag
-                });
+                }, PendingIds: string.IsNullOrEmpty(pendingId) ? [] : [pendingId]);
                 Save(statePath, upload);
             }
             finally { CryptographicOperations.ZeroMemory(key); }
         }
 
+        // Only batches that actually use this verified checkpoint can settle one another.
+        // A separate LAN queue entry for the same device and path is unrelated.
+        var pendingIds = upload.PendingIds ?? [];
+        if (!string.IsNullOrEmpty(pendingId) && !pendingIds.Contains(pendingId))
+        {
+            upload = upload with { PendingIds = [.. pendingIds, pendingId] };
+            Save(statePath, upload);
+        }
         var manifest = upload.Manifest;
         var transferId = manifest.TransferId;
         void Report(long bytes, TransferState stage) => progress?.Report(new TransferProgress
@@ -179,7 +187,7 @@ public sealed class CloudRelayTransferService
                 }
             }
             finally { CryptographicOperations.ZeroMemory(key); }
-            upload = new Upload(manifest, session.UploadId, parts);
+            upload = upload with { Manifest = manifest, UploadId = session.UploadId, CompleteParts = parts };
             Save(statePath, upload);
         }
         bool delivered;
@@ -195,7 +203,10 @@ public sealed class CloudRelayTransferService
         }
         File.Delete(statePath);
         Report(length, delivered ? TransferState.Completed : TransferState.AwaitingPickup);
-        return new CloudRelaySendResult(transferId, delivered);
+        return new CloudRelaySendResult(transferId, delivered)
+        {
+            ResumedPendingIds = pendingIds.Where(id => id != pendingId).ToArray()
+        };
     }
 
     private static bool SameSource(CloudRelayManifest manifest, string key, CloudRelayFileMetadata source)

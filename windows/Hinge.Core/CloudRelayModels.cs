@@ -89,7 +89,10 @@ public sealed class CloudRelayPollSchedule
     }
 }
 
-public sealed record CloudRelaySendResult(string TransferId, bool Delivered);
+public sealed record CloudRelaySendResult(string TransferId, bool Delivered)
+{
+    public IReadOnlyList<string> ResumedPendingIds { get; init; } = [];
+}
 
 public sealed record CloudRelayUploadedPart(
     int PartNumber,

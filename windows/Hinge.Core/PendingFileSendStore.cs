@@ -97,6 +97,30 @@ public sealed class PendingFileSendStore
         }
     }
 
+    // Remove exactly the resumed file from the old batch, preserving even temporarily
+    // inaccessible siblings. ReplacePaths normalizes away missing files, so avoid it here.
+    public bool SettleRelayRetry(string deviceId, string filePath, IReadOnlyList<string> resumedPendingIds)
+    {
+        if (resumedPendingIds.Count == 0) return true;
+        lock (_sync)
+        {
+            var items = LoadLocked();
+            bool changed = false;
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                var item = items[i];
+                if (item.DeviceId != deviceId || !resumedPendingIds.Contains(item.Id)) continue;
+                var remaining = item.FilePaths.Where(path =>
+                    !string.Equals(path, filePath, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (remaining.Length == item.FilePaths.Count) continue;
+                if (remaining.Length == 0) items.RemoveAt(i);
+                else items[i] = item with { FilePaths = remaining };
+                changed = true;
+            }
+            return !changed || SaveLocked(items);
+        }
+    }
+
     public bool ReplacePaths(string id, IEnumerable<string> filePaths)
     {
         if (string.IsNullOrWhiteSpace(id)) return false;

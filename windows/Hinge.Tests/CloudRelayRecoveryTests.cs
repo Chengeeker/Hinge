@@ -122,13 +122,39 @@ public class CloudRelayRecoveryTests : IDisposable
         }));
         using var client = new CloudRelayClient(http);
         CloudRelayTransferService Restart() => new(client, _root);
-        await Assert.ThrowsAsync<CloudRelayException>(() => Restart().SendFileAsync(_settings, "a", "b", path));
-        await Assert.ThrowsAsync<CloudRelayException>(() => Restart().SendFileAsync(_settings, "a", "b", path));
-        var done = await Restart().SendWithStatusAsync(_settings, "a", "b", path);
+        await Assert.ThrowsAsync<CloudRelayException>(() =>
+            Restart().SendWithStatusAsync(_settings, "a", "b", path, pendingId: "original"));
+        await Assert.ThrowsAsync<CloudRelayException>(() =>
+            Restart().SendWithStatusAsync(_settings, "a", "b", path, pendingId: "retry"));
+        var done = await Restart().SendWithStatusAsync(_settings, "a", "b", path, pendingId: "final");
+        Assert.Equal(new[] { "original", "retry" }, done.ResumedPendingIds);
         Assert.Equal(id, done.TransferId);
         Assert.True(done.Delivered);
         Assert.Equal((2, 1, 2, 2), (sessions, first, second, completions));
         Assert.Empty(Directory.GetFiles(_root, "*.json"));
+    }
+
+    [Fact]
+    public void ResumedUploadSettlesOnlyItsOwnFileAndPreviousBatches()
+    {
+        var file = Path.Combine(_root, "a");
+        var other = Path.Combine(_root, "b");
+        File.WriteAllText(file, "a");
+        File.WriteAllText(other, "b");
+        var path = Path.Combine(_root, "queue.json");
+        var queue = new PendingFileSendStore(path);
+        var first = queue.Enqueue("phone", [file, other], "Pictures");
+        var retry = queue.Enqueue("phone", [file]);
+        var unrelated = queue.Enqueue("phone", [file]);
+        var differentDevice = queue.Enqueue("elsewhere", [file]);
+        File.Delete(other);
+        Assert.True(queue.SettleRelayRetry("phone", file, [first.Id, retry.Id, differentDevice.Id]));
+        var remaining = new PendingFileSendStore(path).GetAll().ToDictionary(item => item.Id);
+        Assert.Equal("Pictures", remaining[first.Id].DestinationPath);
+        Assert.Equal(other, Assert.Single(remaining[first.Id].FilePaths));
+        Assert.False(remaining.ContainsKey(retry.Id));
+        Assert.Equal(file, Assert.Single(remaining[unrelated.Id].FilePaths));
+        Assert.Equal(file, Assert.Single(remaining[differentDevice.Id].FilePaths));
     }
 
     [Fact]

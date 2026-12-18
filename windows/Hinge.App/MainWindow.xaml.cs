@@ -8267,8 +8267,10 @@ public sealed partial class MainWindow : Window
             await _shellSendGate.WaitAsync(token);
             entered = true;
             token.ThrowIfCancellationRequested();
-            if (_allowClose || !_pendingFileSendStore.GetAll().Any(item => item.Id == pending.Id))
-                return null;
+            // An earlier relay attempt may have settled part of this batch while we waited.
+            var queued = _pendingFileSendStore.GetAll().FirstOrDefault(item => item.Id == pending.Id);
+            if (_allowClose || queued == null) return null;
+            pending = queued;
             if (!wake) EnsurePendingTransferHistory(pending);
             if (!FileRouteAllowed(pending.DeviceId))
             {
@@ -8495,7 +8497,6 @@ public sealed partial class MainWindow : Window
                 record.Direction == TransferDirection.Send && record.State == TransferState.AwaitingPickup &&
                 record.TransferId.Length > 0).ToList();
             if (waiting.Count == 0) return;
-            active = true;
             string sender = CloudRelayCrypto.ComputeRelayDeviceId(settings.RelayEncryptionKey, _localIdentity.DeviceId);
             var receipts = await _cloudRelayClient.GetReceiptsAsync(settings, _localIdentity.DeviceId, token);
             foreach (var receipt in receipts)
@@ -8517,6 +8518,7 @@ public sealed partial class MainWindow : Window
                 });
                 if (!_transferHistoryStore.GetAll().Any(item => item.Id == current.Id && item.State == TransferState.Completed))
                     continue;
+                active = true;
                 try
                 {
                     await _cloudRelayClient.DeleteReceiptAsync(settings, _localIdentity.DeviceId, receipt.TransferId, token);
@@ -8611,14 +8613,15 @@ public sealed partial class MainWindow : Window
             var progressReporter = new Progress<TransferProgress>(progress =>
             {
                 if (finished || progress.State != TransferState.Transferring) return;
-                _transferHistoryStore.Upsert(history with
+                history = history with
                 {
                     TransferId = progress.TransferId,
                     State = progress.State,
                     BytesTransferred = progress.BytesTransferred,
                     TotalBytes = progress.TotalBytes,
                     UpdatedAtUtc = DateTimeOffset.UtcNow
-                });
+                };
+                _transferHistoryStore.Upsert(history);
                 RefreshTransferHistory();
             });
             try
@@ -8629,7 +8632,8 @@ public sealed partial class MainWindow : Window
                     deviceId,
                     path,
                     progress: progressReporter,
-                    cancellationToken: transfer.Token);
+                    cancellationToken: transfer.Token,
+                    pendingId: pendingId);
                 finished = true;
                 string transferId = result.TransferId;
 #if HINGE_TRANSFER_DIAGNOSTICS
@@ -8646,6 +8650,20 @@ public sealed partial class MainWindow : Window
                     TotalBytes = fileInfo.Length,
                     UpdatedAtUtc = DateTimeOffset.UtcNow
                 });
+                if (result.ResumedPendingIds.Count > 0)
+                {
+                    if (_pendingFileSendStore.SettleRelayRetry(deviceId, path, result.ResumedPendingIds))
+                    {
+                        // The new row owns the receipt. Merge only stale attempts of this exact upload.
+                        _transferHistoryStore.DeleteWhere(item =>
+                            item.Direction == TransferDirection.Send && item.DeviceId == deviceId &&
+                            result.ResumedPendingIds.Contains(item.PendingId) &&
+                            string.Equals(item.FilePath, path, StringComparison.OrdinalIgnoreCase) &&
+                            (string.IsNullOrEmpty(item.TransferId) || item.TransferId == transferId) &&
+                            item.State is TransferState.WaitingAccept or TransferState.Failed or TransferState.Transferring);
+                    }
+                    else _trayManager.ShowNotification("Hinge", "续传已完成，但未能更新原待发送队列，请检查本地存储。");
+                }
                 RefreshTransferHistory();
                 ScheduleCloudRelayPoll(active: true);
                 completed++;

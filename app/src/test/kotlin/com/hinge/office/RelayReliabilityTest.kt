@@ -173,6 +173,39 @@ class RelayReliabilityTest {
         assertEquals(RelayCrypto.hash(file), RelayCrypto.hash(inbox.listFiles()!!.single()))
     }
 
+    @Test fun lostLegacyCompletionDoesNotLoopOrAutomaticallyResend() = runBlocking {
+        val file = folder.newFile("legacy").apply { writeText("one") }
+        val state = folder.newFolder()
+        val ids = mutableListOf<String>()
+        var completions = 0
+        val relay = Relay(settings, device) { request ->
+            when (request.url.path) {
+                "/v1/health" -> """{"service":"hinge-relay","apiVersion":1,"relayVersion":"1.0.1"}"""
+                "/v1/transfers" -> {
+                    val body = JSONObject(String(request.body!!))
+                    ids += body.getString("transferId")
+                    body.put("uploadId", "legacy-upload").toString()
+                }
+                else -> when {
+                    request.method == "PUT" -> """{"etag":"etag"}"""
+                    request.url.path.endsWith("/complete") -> when (++completions) {
+                        1 -> throw RelayHttpError(503, 30)
+                        2 -> throw RelayHttpError(404)
+                        else -> """{"transferId":"${ids.last()}","status":"stored"}"""
+                    }
+                    else -> """{"registered":true}"""
+                }
+            }.toByteArray()
+        }
+        suspend fun send() = relay.send(file, "legacy", "text/plain", "desktop", state) { _, _, _, _ -> }
+        assertTrue(runCatching { send() }.exceptionOrNull() is RelayHttpError)
+        assertTrue(runCatching { send() }.exceptionOrNull()?.message.orEmpty().contains("可能已经送达"))
+        assertEquals(1, ids.size)
+        assertTrue(state.listFiles().orEmpty().isEmpty())
+        assertFalse(send().delivered)
+        assertEquals(2, ids.toSet().size)
+    }
+
     @Test fun changesAfterHashingAreRejectedBeforeEncryptionAndNextAttemptUsesANewId() = runBlocking {
         val file = folder.newFile("source").apply { writeText("old") }
         val state = folder.newFolder()

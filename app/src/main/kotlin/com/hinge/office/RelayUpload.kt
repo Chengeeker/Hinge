@@ -173,8 +173,14 @@ internal suspend fun Relay.send(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (e is RelayHttpError && e.status == 410) journal.delete()
+            // Legacy v1 retires the multipart task on complete. A lost response
+            // followed by 404 is ambiguous. Never start another delivery silently.
+            val unconfirmed = state.has("parts") && e is RelayHttpError && e.status == 404
+            if (unconfirmed || (e is RelayHttpError && e.status == 410)) journal.delete()
             progress(id, sent, size, "failed")
+            if (unconfirmed) throw IllegalStateException(
+                "中转服务找不到原任务，文件可能已经送达。请先核对接收设备，再决定是否重新发送。", e
+            )
             throw e
         }
     }

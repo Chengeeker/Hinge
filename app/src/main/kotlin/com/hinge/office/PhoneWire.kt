@@ -47,6 +47,7 @@ internal object PhoneWire {
         session: PhoneSession? = null,
         expectedReceiverId: String? = null,
         signingKey: () -> KeyPair = PhoneProof::signingKey,
+        committing: (Int, String?) -> Unit = { _, _ -> },
         progress: (index: Int, bytes: Long, saved: File?) -> Unit,
     ): String? {
         // A shortcut is an exact key selection. Never fall back to a similar-looking
@@ -106,9 +107,14 @@ internal object PhoneWire {
                 if (stream.read() != -1) throw IOException("分享文件大小已变化")
                 hash
             }
+            // Once the digest may have reached the receiver a lost reply must
+            // not cause the same file to be offered again automatically.
+            committing(index, receiverId)
             output.write(digest)
             output.flush()
-            if (input.readUnsignedByte() != SAVED || input.readUnsignedShort() != index ||
+            val result = input.readUnsignedByte()
+            if (result == FAILED) throw PhoneSaveRejected()
+            if (result != SAVED || input.readUnsignedShort() != index ||
                 !MessageDigest.isEqual(digest, input.readDigest())
             ) throw IOException("对方未能确认保存文件")
             progress(index, item.size, source ?: File(item.name))
@@ -284,3 +290,5 @@ internal object PhoneWire {
 
     private fun DataInputStream.readDigest() = ByteArray(32).also { readFully(it) }
 }
+
+internal class PhoneSaveRejected : IOException("对方未能保存文件，请检查接收目录和可用空间")

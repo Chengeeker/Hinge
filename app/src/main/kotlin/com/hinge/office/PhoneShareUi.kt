@@ -3,6 +3,8 @@ package com.hinge.office
 
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.clip
@@ -41,11 +43,11 @@ import androidx.compose.ui.unit.dp
     val lan = share.targets.singleOrNull { target.matches(it.pin, it.hint) }
     var radio by remember(target) { mutableStateOf<RadioPeer?>(null) }
     PhoneTitle(target.name)
-    ShareFiles(share.files.map { PhoneItem(it.text("name"), it.number("sizeBytes"), it.text("mimeType")) })
+    ShareFiles(share.files.map { PhoneItem(it.text("name"), it.number("sizeBytes"), it.text("mimeType")) }, share)
     PhoneRadioPanel(model, false) { radio = it }
     if (lan == null && radio == null) {
         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
-        Text("正在查找这台手机，请让对方打开「接收文件」。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("正在查找这台手机，请让对方打开「接收附近文件」。", color = MaterialTheme.colorScheme.onSurfaceVariant)
     } else {
         Text(if (lan != null) "已找到 · 同一网络" else "已找到 · Wi-Fi 直连", color = MaterialTheme.colorScheme.primary)
     }
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
         if (lan != null) share.send(lan)
         else if (Build.VERSION.SDK_INT >= 29) radio?.let { share.sendRadio(it) }
     }, enabled = lan != null || radio != null, modifier = Modifier.fillMaxWidth()) { Text("发送") }
+    TextButton(onClick = share::chooseAnother) { Text("改选其他设备") }
 }
 
 @Composable internal fun PhoneActions(model: HingeModel, history: () -> Unit) {
@@ -65,27 +68,45 @@ import androidx.compose.ui.unit.dp
             runCatching { picker.launch(arrayOf("*/*")) }.onFailure { model.message = "找不到系统文件选择器" }
         }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) { Text("发送文件") }
         HingeTonalButton(onClick = { model.phone.receive() }, modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(8.dp)) { Text("接收文件") }
+            contentPadding = PaddingValues(8.dp)) { Text("接收附近文件") }
     }
     Spacer(Modifier.height(8.dp))
-    OriginalCard { OriginalRow("文件传输记录", null, "Symbols.history_rounded", action = history) }
+    Text("接收时附近手机可发现我，最多 10 分钟。", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(8.dp))
+    val active = model.history.filter { it.transferActive() }
+    OriginalCard { OriginalRow("传输记录", if (active.isEmpty()) null else batchStatus(active),
+        "Symbols.history_rounded", action = history) }
 }
 
-@Composable private fun ShareFiles(items: List<PhoneItem>) {
-    var expanded by remember(items) { mutableStateOf(false) }
+@Composable private fun ShareFiles(items: List<PhoneItem>, edit: PhoneShare? = null) {
     val first = items.firstOrNull() ?: return
+    var expanded by remember { mutableStateOf(false) }
+    val picker = if (edit != null) rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        edit.add(it)
+    } else null
     val colors = MaterialTheme.colorScheme
-    Surface(color = colors.surfaceContainerHighest, shape = MaterialTheme.shapes.large) {
+    Surface(color = colors.surfaceContainerHigh, shape = MaterialTheme.shapes.large) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text(first.name, maxLines = 2, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.titleMedium)
-            if (items.size > 1) {
-                if (expanded) items.drop(1).forEach {
-                    Text(it.name, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyLarge)
+            Text("${items.size} 个文件 · ${formatBytes(items.sumOf { it.size })}", style = MaterialTheme.typography.titleMedium)
+            if (!expanded || items.size == 1) {
+                Text(first.name, maxLines = 2, overflow = TextOverflow.MiddleEllipsis, color = colors.onSurfaceVariant)
+            } else items.forEachIndexed { i, file ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(file.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+                    if (edit != null) IconButton(onClick = { edit.remove(i) }) {
+                        HIcon("Icons.delete_outline_rounded", "移除${file.name}")
+                    }
                 }
-                TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
-                    Text(if (expanded) "收起清单" else "共 ${items.size} 个文件 · ${formatBytes(items.sumOf { it.size })} · 展开")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (items.size > 1) TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
+                    Text(if (expanded) "收起" else "展开清单")
                 }
-            } else Text(formatBytes(first.size), color = colors.onSurfaceVariant)
+                if (picker != null && items.size < 256) TextButton(onClick = {
+                    runCatching { picker.launch(arrayOf("*/*")) }
+                }, contentPadding = PaddingValues(0.dp)) { Text("继续添加") }
+            }
         }
     }
 }
@@ -93,42 +114,70 @@ import androidx.compose.ui.unit.dp
 @Composable internal fun PhoneTargetsContent(
     items: List<PhoneItem>, phones: List<PhoneTarget>, ready: List<ShareRow>, recent: List<ShareRow>,
     error: String, relay: Boolean, onPhone: (PhoneTarget) -> Unit, onDesktop: (String) -> Unit,
-    retry: () -> Unit, wifi: () -> Unit,
-    radio: (@Composable () -> Boolean)? = null,
+    retry: () -> Unit, wifi: () -> Unit, edit: PhoneShare? = null,
+    connect: (() -> Unit)? = null, radio: (@Composable () -> Boolean)? = null,
 ) {
-    ShareFiles(items)
+    ShareFiles(items, edit)
+    val desktops = desktopShareTargets(ready, recent)
+    val ordered = remember { mutableListOf<String>() }
+    val current = desktops.associateBy { it.text("deviceId").lowercase() }
+    val ids = ordered.filter { it in current } + current.keys.filterNot { it in ordered }
+    SideEffect { ordered.clear(); ordered.addAll(ids) }
+    @Composable fun Computers() {
+        OriginalSectionHeading("我的电脑")
+        OriginalCard {
+            ids.forEach { device ->
+                val row = current.getValue(device)
+                val id = row.text("deviceId")
+                val online = ready.any { sameDeviceId(id, it.text("deviceId")) }
+                val status = if (online) "已连接 · 直接发送" else if (relay) "离线 · 选择中转或等上线" else "离线 · 等上线后发送"
+                key(id) {
+                    OriginalRow(connectedDeviceLabel(row, desktops).ifBlank { "电脑" }, status,
+                        leading = { OriginalDeviceIcon("windows") }, singleLineTitle = true, action = { onDesktop(id) })
+                }
+            }
+            if (connect != null && ready.isEmpty()) OriginalRow("连接电脑",
+                if (ids.isEmpty()) "在同一网络找到电脑，保留已选文件" else null,
+                "Symbols.add_link_rounded", action = connect)
+        }
+    }
+    if (desktops.isNotEmpty()) Computers()
     OriginalSectionHeading("附近的手机")
-    val hasRadioTargets = if (radio != null) radio() else false
+    if (phones.isNotEmpty()) {
+        Text("核对对方屏幕上的设备码，点选手机发送。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OriginalCard {
+            phones.forEach { target ->
+                key(target.pin) {
+                    OriginalRow(target.name, "设备码 ${target.pin.take(8)}", leading = { PhoneIcon() },
+                        singleLineTitle = true, action = { onPhone(target) })
+                }
+            }
+        }
+    }
+    val hasRadioTargets = radio?.invoke() ?: false
     if (phones.isEmpty() && !hasRadioTargets) {
-        Text(error.ifBlank { "请让对方打开「接收文件」。也可连接同一 Wi-Fi 或热点。" },
+        Text(error.ifBlank { "让对方在 Hinge 首页点「接收附近文件」，并保持页面打开。" },
             color = if (error.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
         if (error.isBlank()) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
         Row {
             if (error.isNotEmpty()) TextButton(onClick = retry) { Text("重试") }
             TextButton(onClick = wifi) { Text("连接 Wi-Fi 或热点") }
         }
-    } else if (phones.isNotEmpty()) {
-        Text("核对对方屏幕上的设备码，点选手机发送。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OriginalCard {
-            phones.forEach { target ->
-                OriginalRow(target.name, "设备码 ${target.pin.take(8)}", leading = { PhoneIcon() },
-                    singleLineTitle = true, action = { onPhone(target) })
-            }
-        }
     }
-    val desktops = desktopShareTargets(ready, recent)
-    if (desktops.isNotEmpty()) {
-        OriginalSectionHeading("电脑")
-        OriginalCard {
-            desktops.forEach { row ->
-                val id = row.text("deviceId")
-                val online = ready.any { sameDeviceId(id, it.text("deviceId")) }
-                val status = if (online) "已连接" else if (relay) "离线 · 使用云中继" else "离线 · 连接后发送"
-                OriginalRow(connectedDeviceLabel(row, desktops).ifBlank { id.take(8) }, status,
-                    leading = { OriginalDeviceIcon("windows") }, singleLineTitle = true, action = { onDesktop(id) })
-            }
-        }
+    if (desktops.isEmpty() && connect != null) Computers()
+}
+
+@Composable private fun TimeRemaining(deadline: Long, label: String) {
+    var left by remember(deadline) { mutableLongStateOf(0L) }
+    LaunchedEffect(deadline) {
+        do {
+            left = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (left > 0L) delay(500L)
+        } while (left > 0L)
     }
+    val seconds = (left + 999) / 1000
+    Text("$label ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}",
+        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 }
 
 @Composable internal fun PhoneConfirmation(offer: PhoneOffer, code: String) {
@@ -142,13 +191,19 @@ import androidx.compose.ui.unit.dp
     Text("请核对两部手机的数字，一致再接收。", color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-@Composable internal fun PhoneShareSheet(model: HingeModel, share: PhoneShare = model.phone, history: () -> Unit) {
+@Composable internal fun PhoneShareSheet(
+    model: HingeModel, share: PhoneShare = model.phone, connect: (() -> Unit)? = null, history: () -> Unit,
+) {
     val stage = share.stage
     var restart by remember { mutableIntStateOf(0) }
     var openError by remember(stage) { mutableStateOf("") }
     var trust by remember(share.offer) { mutableStateOf(false) }
     val initialized = model.initialized
-    LaunchedEffect(stage, model.foreground, initialized, restart) {
+    var offline by remember { mutableStateOf<String?>(null) }
+    val dispatches = if (share.desktopResults.isEmpty()) emptyList() else share.desktopRows(model.history)
+    val inProgress by rememberUpdatedState(stage in setOf(PhoneStage.Confirm, PhoneStage.Waiting, PhoneStage.Connecting,
+        PhoneStage.Sending, PhoneStage.Receiving, PhoneStage.Desktop))
+    LaunchedEffect(stage, model.foreground, initialized, restart, share.shortcut) {
         if (!share.fromTile && initialized && model.foreground) {
             if (stage == PhoneStage.Visible) share.visibility(true)
             if (stage == PhoneStage.Choose) share.scan()
@@ -157,27 +212,30 @@ import androidx.compose.ui.unit.dp
     val heading = when (stage) {
         PhoneStage.Preparing -> "正在准备文件"
         PhoneStage.Choose -> "发送到"
-        PhoneStage.Visible -> "接收文件"
+        PhoneStage.Visible -> "接收附近文件"
         PhoneStage.Connecting -> "正在连接"
         PhoneStage.Confirm -> "收到分享请求"
         PhoneStage.Waiting -> "等待对方接收"
         PhoneStage.Sending -> "正在发送"
         PhoneStage.Receiving -> "正在接收"
-        PhoneStage.Desktop -> "正在准备发送"
-        PhoneStage.Done -> "已完成"
+        PhoneStage.Desktop -> "发给 ${share.peer}"
+        PhoneStage.Done -> if (dispatches.isEmpty()) share.resultTitle.ifEmpty { "传输结束" } else share.desktopTitle(dispatches)
         PhoneStage.Failed -> "分享未完成"
         PhoneStage.Idle -> return
     }
     fun dismiss() {
-        if (stage == PhoneStage.Confirm) share.decide(false) else share.close()
+        if (!inProgress) share.close()
     }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || !inProgress })
     ModalBottomSheet(onDismissRequest = ::dismiss, sheetState = sheet, dragHandle = null) {
         Column(Modifier.fillMaxWidth().hingeWindowTapFeedback().navigationBarsPadding().padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(heading, style = MaterialTheme.typography.headlineSmall,
+            Text(heading, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            val scroll = rememberScrollState()
+            LaunchedEffect(stage) { scroll.scrollTo(0) }
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!initialized && stage != PhoneStage.Failed) {
                     HingeLinearProgressIndicator(Modifier.fillMaxWidth())
@@ -187,18 +245,22 @@ import androidx.compose.ui.unit.dp
                     else PhoneTargetsContent(
                         remember(share.files) { share.files.map { PhoneItem(it.text("name"), it.number("sizeBytes"), it.text("mimeType")) } },
                         share.targets, model.ready, model.recentDevices, share.notice,
-                        model.settings["cloudRelay"].asMap()["enabled"] == true, share::send, share::desktop, { restart++ },
+                        model.relayReady, share::send, { id ->
+                            if (model.relayReady && model.ready.none { sameDeviceId(it.text("deviceId"), id) }) offline = id
+                            else share.desktop(id)
+                        }, { restart++ },
                         { runCatching { model.activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } },
-                        radio = { PhoneRadioPanel(model, false) })
+                        edit = share, connect = connect, radio = { PhoneRadioPanel(model, false) })
                     PhoneStage.Visible -> {
                         PhoneTitle(model.identity.text("name"))
                         if (share.pin.isNotEmpty()) Text("设备码 ${share.pin.take(8)}", color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleMedium)
+                        TimeRemaining(share.deadline, "剩余可见时间")
                         if (share.fromTile) {
                             Text("控制中心已开启附近发现。可以切到其他应用，收到请求后点通知查看。")
                             Text(PhoneTileSession.state().detail, color = MaterialTheme.colorScheme.primary)
                         } else {
-                            Text("在另一部手机的分享面板点选这台手机。首次使用请先选 Hinge。保持此页打开，最多可见 10 分钟。")
+                            Text("让对方点「发送文件」或从系统分享至 Hinge，再选择这台手机。切到后台会暂停发现。")
                             PhoneRadioPanel(model, true)
                         }
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
@@ -210,7 +272,7 @@ import androidx.compose.ui.unit.dp
                     PhoneStage.Confirm -> share.offer?.let { request ->
                         if (share.allianceCount > 0) {
                             PhoneTitle(request.sender)
-                            Text("互传联盟", style = MaterialTheme.typography.labelLarge)
+                            Text("厂商互传 · 实验兼容", style = MaterialTheme.typography.labelLarge)
                             Text("请当面确认来源，陌生设备无法验证身份。")
                             Text(request.items.first().name, style = MaterialTheme.typography.titleMedium)
                             Text("共 ${share.allianceCount} 个文件 · ${formatBytes(request.items.first().size)}")
@@ -221,12 +283,23 @@ import androidx.compose.ui.unit.dp
                                 .heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(trust, null, Modifier.padding(end = 12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("信任这台手机")
-                                    Text("下次打开接收页或开启互传磁贴时自动接收，可在设置中移除。",
+                                    Text("以后开启接收时自动收取这台手机的文件")
+                                    Text("只在接收页或磁贴开启时生效，可在设置中移除。",
                                         style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
+                        if (share.allianceCount > 0) Text("保存到手机设置的分类接收目录")
+                        else share.receivePaths.forEach { path -> Text("保存到 $path", style = MaterialTheme.typography.bodySmall) }
+                        TimeRemaining(share.confirmDeadline, "剩余确认时间")
+                    }
+                    PhoneStage.Desktop -> {
+                        val current = share.files.firstOrNull()
+                        Text("第 ${share.desktopResults.size + 1} 项，共 ${share.files.size + share.desktopResults.size} 项")
+                        if (current != null) Text(current.text("name"), maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+                        HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (dispatches.isNotEmpty()) Text(batchStatus(dispatches))
+                        Text(if (share.stopAfterCurrent) "当前文件处理后将停止。" else "已加入队列的文件可在传输记录中管理。")
                     }
                     PhoneStage.Waiting -> {
                         PhoneTitle(share.peer)
@@ -239,14 +312,32 @@ import androidx.compose.ui.unit.dp
                         val total = item?.size ?: row.number("sizeBytes")
                         PhoneTitle(share.peer)
                         Text(item?.name ?: row.text("name"), maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
-                        HingeLinearProgressIndicator(progress = { (share.bytes.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth())
+                        val sizes = share.offer?.items?.map { it.size } ?: share.files.map { it.number("sizeBytes") }
+                        val batchSize = sizes.sum()
+                        val sent = sizes.take(share.index).sum() + share.bytes
+                        val progress = if (share.allianceCount > 0 || batchSize == 0L) share.bytes.toFloat() / total.coerceAtLeast(1)
+                            else sent.toFloat() / batchSize
+                        HingeLinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                         val count = share.allianceCount.takeIf { it > 0 } ?: share.offer?.items?.size ?: share.files.size
-                        Text("${share.index + 1} / $count　${formatBytes(share.bytes)} / ${formatBytes(total)}")
+                        Text("第 ${share.index + 1} / $count 项 · 共 ${(progress * 100).toInt().coerceIn(0, 100)}%")
+                        Text("${formatBytes(share.bytes)} / ${formatBytes(total)}", style = MaterialTheme.typography.bodyMedium)
                     }
                     PhoneStage.Done, PhoneStage.Failed -> {
-                        Text(share.notice, color = if (stage == PhoneStage.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                        val description = if (stage == PhoneStage.Done && dispatches.isNotEmpty()) {
+                            "发给 ${share.peer} · " + batchStatus(dispatches) +
+                                share.desktopResults.firstOrNull { it.reason.isNotBlank() && dispatches.any { row -> row.text("status") == "queued" } }
+                                    ?.let { "\n${it.reason}" }.orEmpty()
+                        } else share.notice
+                        Text(description, color = if (stage == PhoneStage.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                         if (openError.isNotEmpty()) Text(openError, color = MaterialTheme.colorScheme.error)
+                        if (share.received.isNotEmpty()) {
+                            share.received.distinctBy { it.parent }.forEach { file ->
+                                OriginalRow("查看位置", file.parent, "Symbols.folder_special_rounded", action = {
+                                    share.close()
+                                    model.receivedLocation = file.path
+                                })
+                            }
+                        }
                         if (share.received.isNotEmpty()) OriginalCard {
                             share.received.forEach { file ->
                                 OriginalRow(file.name, "打开文件", "Symbols.open_in_new_rounded", singleLineTitle = true, action = {
@@ -266,14 +357,32 @@ import androidx.compose.ui.unit.dp
                     TextButton(onClick = { share.decide(false) }) { Text("拒绝") }
                     HingeFilledButton(onClick = { share.decide(true, trust) }) { Text("接收") }
                 } else if (stage == PhoneStage.Done || stage == PhoneStage.Failed) {
-                    if (share.canReselect) TextButton(onClick = share::reselect) { Text("重选设备") }
+                    if (share.canReselect) TextButton(onClick = share::reselect) {
+                        Text(if (share.partial) "补发未发送的 ${share.files.size} 项" else "重选设备")
+                    }
+                    else if (share.received.isNotEmpty() && !share.fromTile) TextButton(onClick = {
+                        share.close()
+                        share.receive()
+                    }) { Text("继续接收") }
                     else TextButton(onClick = { share.close(); history() }) { Text("传输记录") }
                     HingeFilledButton(onClick = share::close) { Text("关闭") }
                 } else if (stage == PhoneStage.Visible && share.fromTile) {
                     TextButton(onClick = share::close) { Text("停止发现") }
                     HingeFilledButton(onClick = { model.tilePanel = null }) { Text("后台等待") }
+                } else if (stage == PhoneStage.Desktop) {
+                    if (share.files.size > 1) TextButton(onClick = share::stopRemaining, enabled = !share.stopAfterCurrent) {
+                        Text("停止添加剩余 ${share.files.size - 1} 项")
+                    }
+                } else if (inProgress) {
+                    TextButton(onClick = share::stopTransfer) { Text("停止传输") }
                 } else TextButton(onClick = ::dismiss) { Text(if (stage == PhoneStage.Visible) "停止接收" else "取消") }
             }
         }
+    }
+    offline?.let { id ->
+        HingeAlertDialog(onDismissRequest = { offline = null }, title = { Text("${model.computerName(id)} 已离线") },
+            text = { Text("可在本机排队，也可尝试已配置的云中转。上传后无法撤回，电脑未注册时会改为排队。") },
+            confirmButton = { HingeFilledButton(onClick = { offline = null; share.desktop(id, allowRelay = true) }) { Text("尝试云中转") } },
+            dismissButton = { TextButton(onClick = { offline = null; share.desktop(id) }) { Text("等上线") } })
     }
 }

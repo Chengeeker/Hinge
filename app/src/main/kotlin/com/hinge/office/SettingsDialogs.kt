@@ -14,7 +14,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.window.Dialog
 
 @Composable fun StorageDialog(model:HingeModel,dismiss:()->Unit){
@@ -67,18 +66,30 @@ import androidx.compose.ui.window.Dialog
     }
 }
 
-@Composable fun OriginalPermissionPrompts(model:HingeModel,enabled:Boolean,openSms:()->Unit){
-    var checked by rememberSaveable{mutableStateOf(false)}
-    var prompt by rememberSaveable{mutableStateOf("")}
-    if (!enabled) return
-    val permissionCalls=listOf("hasCalendarPermission" to "requestCalendarPermission","hasPhotosPermission" to "requestPhotosPermission","hasMediaPermission" to "requestMediaPermission","hasAllFilesAccess" to "openAllFilesAccessSettings","hasNotificationPermission" to "requestNotificationPermission")
-    suspend fun smsPrompt(){
-        if(model.api.call("smsPermissionPromptShown")==true)return
-        val permissions=model.api.call("smsPermissionStatus").asMap()
-        model.api.call("setSmsPermissionPromptShown",mapOf("shown" to true))
-        if(permissions["sms"]!=true||permissions["readSms"]!=true)prompt="sms"
+@Composable internal fun WorkspacePermissions(model: HingeModel, close: () -> Unit) {
+    val options = listOf(
+        Triple("日历", "hasCalendarPermission", "requestCalendarPermission"),
+        Triple("相册", "hasPhotosPermission", "requestPhotosPermission"),
+        Triple("视频与音频", "hasMediaPermission", "requestMediaPermission"),
+        Triple("浏览所有文件", "hasAllFilesAccess", "openAllFilesAccessSettings"),
+        Triple("收件通知", "hasNotificationPermission", "requestNotificationPermission"),
+    )
+    var revision by remember { mutableIntStateOf(0) }
+    var allowed by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(model.foreground, revision) {
+        if (model.foreground) allowed = options.filter { model.api.call(it.second) == true }.map { it.second }.toSet()
     }
-    LaunchedEffect(model.initialized){if(model.initialized&&!checked){checked=true;model.run{var missing=false;for((has,_)in permissionCalls)if(model.api.call(has)!=true)missing=true;if(missing)prompt="workspace" else smsPrompt()}}}
-    if(prompt=="workspace")HingeAlertDialog(onDismissRequest={prompt="";model.run{smsPrompt()}},title={Text("完善手机工作区")},text={Text("为了让 Windows 端完整查看手机日历、照片、视频、音频、PDF、DOC、XLS、PPT 和 TXT 文件，并在收到文件时及时提醒，Hinge 需要日历、媒体、通知以及系统“所有文件访问”权限。笔记和待办保存在本机，不需要额外权限。")},dismissButton={TextButton(onClick={prompt="";model.run{smsPrompt()}}){Text("稍后处理")}},confirmButton={HingeFilledButton(onClick={prompt="";model.run{for((has,request)in permissionCalls)if(model.api.call(has)!=true)model.api.call(request);smsPrompt()}}){Text("继续授权")}})
-    if(prompt=="sms")HingeAlertDialog(onDismissRequest={prompt=""},title={Text("开启短信同步")},text={Text("如果你希望在 Windows 上收到手机短信和验证码提醒，需要额外允许 Hinge 接收短信，并在系统允许时开启“访问短信/彩信”。这项功能默认关闭，不会读取历史短信。")},dismissButton={TextButton(onClick={prompt=""}){Text("稍后处理")}},confirmButton={HingeFilledButton(onClick={prompt="";openSms()}){Text("去授权")}})
+    HingeAlertDialog(onDismissRequest = close, title = { Text("电脑访问权限") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("只开启需要的功能。用系统选择器发文件无需这些权限。")
+            options.forEach { (title, check, request) ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f))
+                    TextButton(enabled = check !in allowed, onClick = {
+                        model.run { model.api.call(request); revision++ }
+                    }) { Text(if (check in allowed) "已允许" else "授权") }
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text("完成") } })
 }

@@ -271,7 +271,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                     "已连接的机型", "连接设备" -> DevicesPage(model, target.page, ::openFromList)
                                     "工作区" -> OriginalWorkspace(model, ::openFromList)
                                     "设置" -> OriginalSettings(model) {
-                                        if (it in listOf("连接安全", "存储路径", "关于")) settingsDialog = it
+                                        if (it in listOf("连接安全", "存储路径", "关于", "电脑访问权限")) settingsDialog = it
                                         else openFromList(it)
                                     }
                                     "笔记", "待办" -> OriginalNotes(model, target.page == "待办", noteAction, workspace,
@@ -356,8 +356,30 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         PhoneShareSheet(model, panel) { navigate("传输记录") }
         return
     }
-    if (model.phone.active) {
-        PhoneShareSheet(model) { navigate("传输记录") }
+    // Keep the original selection and URI grants while using the existing
+    // pairing screen. A successful connection returns to selection, never sends.
+    var sendOrigin by rememberSaveable { mutableStateOf<String?>(null) }
+    var previousComputers by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var previousRoutes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val online = model.ready.map { it.text("deviceId").lowercase() }
+    LaunchedEffect(sendOrigin, page, online, model.phone.active) {
+        val origin = sendOrigin ?: return@LaunchedEffect
+        if (page != "连接设备" || !model.phone.active || online.any { it !in previousComputers }) {
+            if (page == "连接设备" || page == rootTabs[tab]) {
+                openEmbedded(origin, tab, PageMotion.Back)
+                routes = previousRoutes
+            }
+            sendOrigin = null
+        }
+    }
+    if (model.phone.active && sendOrigin == null) {
+        PhoneShareSheet(model, connect = {
+            sendOrigin = page
+            previousComputers = ArrayList(online)
+            previousRoutes = ArrayList(routes)
+            routes = arrayListOf()
+            navigate("连接设备")
+        }) { navigate("传输记录") }
         return
     }
     model.pairingRequest?.let{peer->var code by remember(peer){mutableStateOf("")};var error by remember(peer){mutableStateOf(false)}
@@ -370,11 +392,8 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     if (model.foreground && model.pairingRequest == null && settingsDialog.isEmpty()) {
         model.receivedFile?.let { file -> ReceivedFileDialog(model, file) }
     }
-    // A first-time phone transfer only needs the grants from the system file picker.
-    val usingWorkspace = page == "工作区" || page == "连接设备" || page == "已连接的机型"
-    OriginalPermissionPrompts(model, usingWorkspace || (!model.phone.viaShare &&
-        (model.ready.isNotEmpty() || model.recentDevices.isNotEmpty()))) { navigate("短信同步") }
     when(settingsDialog){
+        "电脑访问权限" -> WorkspacePermissions(model) { settingsDialog = "" }
         "连接安全"->PairingSettings(model){settingsDialog=""}
         "存储路径"->StorageDialog(model){settingsDialog=""}
         "关于"->AboutDialog(model){settingsDialog=""}

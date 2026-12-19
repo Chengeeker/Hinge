@@ -15,6 +15,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal class RelayPeerUnavailable : IllegalStateException("对方尚未注册此中转服务")
+
 internal data class RelaySendResult(val id: String, val delivered: Boolean)
 
 private const val SOURCE_CHANGED = "发送期间文件被修改，请重新发送"
@@ -92,11 +94,12 @@ internal suspend fun Relay.send(
     mime: String,
     peer: String,
     journalDirectory: File,
+    onPublishing: suspend (String, Long) -> Unit = { _, _ -> },
     progress: suspend (String, Long, Long, String) -> Unit,
 ): RelaySendResult = withContext(Dispatchers.IO) {
     require(file.isFile)
     val receiver = RelayCrypto.id(secret, peer)
-    check(json("GET", "/v1/devices/$receiver")["registered"] == true) { "对方尚未注册此 Relay" }
+    if (json("GET", "/v1/devices/$receiver")["registered"] != true) throw RelayPeerUnavailable()
     val size = file.length()
     val source = fingerprint(file, size)
     // The same picked URI can have a different cache filename and mtime on
@@ -162,6 +165,7 @@ internal suspend fun Relay.send(
                 state.put("uploadId", uploadId).put("parts", parts)
                 atomicWrite(journal, state.toString())
             }
+            onPublishing(id, manifest.getLong("expiresAt"))
             progress(id, size, size, "publishing")
             val data = JSONObject().put("manifest", manifest).put("uploadId", state.getString("uploadId"))
                 .put("parts", state.getJSONArray("parts"))

@@ -116,46 +116,170 @@ import java.util.Locale
     }
 }
 
-fun historyStatus(row:Map<String,Any?>):String{
-    val send=row.text("direction")=="send";val error=row.text("error")
-    return when(row.text("status")){
-        "queued"->if(error.isNotEmpty())"等待重试 · $error" else if(send)"等待发送" else "等待接收"
-        "transferring"->(if(send)"正在发送" else "正在接收")+if(row.number("totalBytes")>0)" · ${(row.number("bytesTransferred")*100/row.number("totalBytes")).coerceIn(0,100)}%" else ""
-        "awaitingPickup"->"已上传 Cloud Relay · 等待设备接收"
-        "completed"->if(send)"发送完成" else "接收完成"
-        "failed"->if(error.isEmpty())"传输失败" else "失败 · $error"
-        "cancelled"->"已取消"
-        else->row.text("status")
+fun historyStatus(row: Map<String, Any?>): String {
+    val send = row.text("direction") == "send"
+    val error = row.text("error")
+    return when (row.text("status")) {
+        "queued" -> if (error.isNotEmpty()) "已排队 · $error" else "已排队，等待连接"
+        "transferring" -> (if (send) "正在发送" else "正在接收") +
+            if (row.number("totalBytes") > 0) " · ${(row.number("bytesTransferred") * 100 / row.number("totalBytes")).coerceIn(0, 100)}%" else ""
+        "publishing" -> "正在确认上传"
+        "awaitingPickup" -> {
+            val expires = row.number("expiresAt").takeIf { it > 0L }?.let {
+                runCatching { Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm")) }
+                    .getOrNull()
+            }
+            "已上传，等待对方接收 · 无法撤回" + if (expires != null) " · 有效至 $expires" else ""
+        }
+        "unconfirmed" -> if (row.waitingForReceipt()) "上传结果待确认，请核对电脑记录"
+            else if (error.startsWith("已过期")) "$error · 请核对电脑记录" else "保存结果待核对 · 不会自动重发"
+        "sent" -> "已发出 · 对方未提供保存回执"
+        "completed" -> when {
+            !send -> "接收完成 · 已保存到本机"
+            row.isConfirmedSave() -> "对方已保存"
+            else -> "已发出"
+        }
+        "failed" -> if (error.isEmpty()) "传输失败" else "失败 · $error"
+        "cancelled" -> "已取消"
+        else -> row.text("status")
     }
 }
+
 fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f KB".format(value/1024.0);value<1024*1024*1024->"%.1f MB".format(value/1048576.0);else->"%.2f GB".format(value/1073741824.0)}
-@Composable fun OriginalHistory(model:HingeModel,back:()->Unit){
-    var clear by remember{mutableStateOf(false)}
-    Scaffold(topBar={TopAppBar(expandedHeight = 56.dp, title={Text("文件传输记录",style=MaterialTheme.typography.titleLarge)},navigationIcon={HingeBackButton(back)},actions={IconButton(onClick={clear=true},enabled=model.history.isNotEmpty()){HIcon("Icons.delete_sweep_outlined","清空本机记录")}})}){padding->
-        if(model.history.isEmpty()) return@Scaffold Box(Modifier.fillMaxSize().padding(padding).padding(32.dp),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){HIcon("Icons.history_rounded",size=56.dp,color=MaterialTheme.colorScheme.onSurfaceVariant);Spacer(Modifier.height(12.dp));Text("暂无文件传输记录",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(6.dp));Text("通过局域网或 Cloud Relay 收发文件后，记录会显示在这里。",textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant)}}
-        val list=rememberLucentListState()
-        LazyColumn(Modifier.padding(padding).smoothFeedTail(list),state=list,contentPadding=PaddingValues(start=16.dp,top=12.dp,end=16.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            items(model.history,key={it.text("id")}){row->
-                val status=row.text("status");val active=status in setOf("queued","transferring");val canOpen=row.text("localFilePath").isNotEmpty()||(row.text("direction")=="receive"&&status=="completed")
-                OriginalCard(Modifier.then(if(canOpen)Modifier.clickable{model.run{val path=row.text("localFilePath");if(path.isEmpty())model.message="这是旧记录，未保存本机文件位置，无法直接打开。" else when(model.api.call("openTransferHistoryFile",mapOf("path" to path))){"opened"->Unit;"missing"->model.message="文件已不存在或已被删除。";else->model.message="无法打开文件，请检查“默认应用”设置或文件访问权限。"}}}else Modifier)){
-                    Column(Modifier.padding(16.dp)){
-                        Row(verticalAlignment=Alignment.CenterVertically){HIcon(if(row.text("direction")=="send")"Icons.upload_rounded" else "Icons.download_rounded",color=MaterialTheme.colorScheme.primary);Spacer(Modifier.width(10.dp));Text(row.text("fileName"),Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium);if(canOpen)HIcon("Icons.open_in_new_rounded",size=18.dp,color=MaterialTheme.colorScheme.onSurfaceVariant);if(!active)IconButton(onClick={model.deleteHistory(row.text("id"))},modifier=Modifier.size(40.dp)){HIcon("Icons.delete_outline_rounded","删除记录")}}
-                        Spacer(Modifier.height(4.dp));val time=runCatching{Instant.parse(row.text("updatedAt")).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))}.getOrDefault("")
-                        val direction = if (row.text("direction") == "send") "发送" else "接收"
-                        val deviceName = row.text("deviceName")
-                        if (deviceName.isNotBlank()) {
-                            Text("$direction · $deviceName", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                        }
-                        val detail = listOf(if (deviceName.isBlank()) direction else "", historyStatus(row), time)
-                            .filter { it.isNotEmpty() }.joinToString(" · ")
-                        Text(detail, style = MaterialTheme.typography.bodySmall,
-                            color = if (status == "failed") MaterialTheme.colorScheme.error else if(active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        if(status=="transferring"&&row.number("totalBytes")>0){Spacer(Modifier.height(12.dp));HingeLinearProgressIndicator(progress={(row.number("bytesTransferred").toFloat()/row.number("totalBytes")).coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth());Spacer(Modifier.height(4.dp));Text("${formatBytes(row.number("bytesTransferred"))} / ${formatBytes(row.number("totalBytes"))}",Modifier.align(Alignment.End),style=MaterialTheme.typography.labelSmall)}
-                    }
+
+@Composable fun OriginalHistory(model: HingeModel, back: () -> Unit) {
+    var clear by remember { mutableStateOf(emptySet<String>()) }
+    val expanded = remember { mutableStateMapOf<String, Boolean>() }
+    val history = model.history
+    Scaffold(topBar = {
+        TopAppBar(expandedHeight = 56.dp, title = { Text("传输记录", style = MaterialTheme.typography.titleLarge) },
+            navigationIcon = { HingeBackButton(back) }, actions = {
+                IconButton(onClick = {
+                    clear = history.filter { it.canClearTransfer() }.map { it.text("id") }.toSet()
+                }, enabled = history.any { it.canClearTransfer() }) {
+                    HIcon("Icons.delete_sweep_outlined", "清理已结束的记录")
+                }
+            })
+    }) { padding ->
+        if (history.isEmpty()) return@Scaffold Box(
+            Modifier.fillMaxSize().padding(padding).padding(32.dp), contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                HIcon("Icons.history_rounded", size = 56.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                Text("暂无传输记录", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Text("与手机或电脑收发的文件会显示在这里。", textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        val list = rememberLucentListState()
+        val groups = remember(history) { history.groupBy { it.transferGroup() } }
+        LazyColumn(Modifier.padding(padding).smoothFeedTail(list), state = list,
+            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            groups.forEach { (id, rows) ->
+                if (rows.size > 1) item(key = "group-$id") {
+                    val open = expanded[id] == true
+                    TransferBatchCard(rows, open) { expanded[id] = !open }
+                }
+                if (rows.size == 1 || expanded[id] == true) {
+                    items(rows, key = { it.text("id") }) { row -> TransferFileCard(model, row, rows.size > 1) }
                 }
             }
         }
     }
-    if(clear)HingeAlertDialog(onDismissRequest={clear=false},title={Text("清空传输记录？")},text={Text("将从本机列表中移除 ${model.history.size} 条记录。此操作不会取消正在进行的传输，也不会删除已接收的文件。")},dismissButton={TextButton(onClick={clear=false}){Text("取消")}},confirmButton={HingeFilledButton(onClick={model.clearHistory();clear=false}){Text("清空记录")}})
+    if (clear.isNotEmpty()) HingeAlertDialog(
+        onDismissRequest = { clear = emptySet() }, title = { Text("清理已结束的记录？") },
+        text = { Text("清理 ${clear.size} 条本机记录。保留文件，以及排队、传输中和待确认的任务。") },
+        dismissButton = { TextButton(onClick = { clear = emptySet() }) { Text("取消") } },
+        confirmButton = { HingeFilledButton(onClick = { model.clearHistory(clear); clear = emptySet() }) { Text("清理记录") } })
+}
+
+@Composable internal fun TransferBatchCard(rows: List<ShareRow>, open: Boolean, toggle: () -> Unit) {
+    val first = rows.first()
+    val send = first.text("direction") == "send"
+    val peer = first.text("deviceName").ifBlank { "设备" }
+    val total = rows.sumOf { it.number("totalBytes") }
+    val done = rows.sumOf { it.number("bytesTransferred") }
+    OriginalCard(Modifier.clickable(onClick = toggle)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text((if (send) "发给 " else "来自 ") + peer, style = MaterialTheme.typography.titleMedium,
+                maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${rows.size} 个文件 · ${formatBytes(total)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Text(if (open) "收起" else "展开", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            }
+            Text(batchStatus(rows), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (rows.any { it.text("status") == "transferring" } && total > 0L) {
+                HingeLinearProgressIndicator(progress = { (done.toFloat() / total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                Text("${formatBytes(done)} / ${formatBytes(total)}", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable private fun TransferFileCard(model: HingeModel, row: ShareRow, child: Boolean) {
+    val status = row.text("status")
+    val send = row.text("direction") == "send"
+    val active = row.transferActive()
+    val id = row.text("id")
+    val path = row.text("localFilePath")
+    val received = !send && status == "completed" && path.isNotBlank()
+    val canOpenOriginal by produceState(false, path, status, model.foreground) {
+        value = send && !active && path.isNotBlank() && withContext(Dispatchers.IO) {
+            runCatching {
+                val file = java.io.File(path).canonicalFile
+                file.isFile && file.canRead() && !file.path.startsWith(model.activity.cacheDir.canonicalPath + java.io.File.separator)
+            }.getOrDefault(false)
+        }
+    }
+    fun openFile() {
+        model.run {
+            when (model.api.call("openTransferHistoryFile", mapOf("path" to path))) {
+                "opened" -> Unit
+                "missing" -> model.message = "文件已移动或删除。"
+                else -> model.message = "无法打开文件，请检查默认应用或文件访问权限。"
+            }
+        }
+    }
+    OriginalCard(Modifier.padding(start = if (child) 16.dp else 0.dp)
+        .then(if (received || canOpenOriginal) Modifier.clickable { openFile() } else Modifier)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HIcon(if (send) "Icons.upload_rounded" else "Icons.download_rounded", color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(10.dp))
+                Text(row.text("fileName"), Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
+                    style = MaterialTheme.typography.titleMedium)
+                if (!active) IconButton(onClick = { model.deleteHistory(id) }) {
+                    HIcon("Icons.delete_outline_rounded", "删除记录")
+                }
+            }
+            val time = runCatching { Instant.parse(row.text("updatedAt")).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("MM-dd HH:mm")) }.getOrDefault("")
+            val device = row.text("deviceName")
+            val direction = if (send) "发给" else "来自"
+            val name = if (device.isBlank()) (if (send) "发送" else "接收") else "$direction $device"
+            Text(listOf(name, time).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+            Text(historyStatus(row), style = MaterialTheme.typography.bodyMedium,
+                color = if (status == "failed") MaterialTheme.colorScheme.error else if (active) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (status == "transferring" && row.number("totalBytes") > 0) {
+                HingeLinearProgressIndicator(progress = {
+                    (row.number("bytesTransferred").toFloat() / row.number("totalBytes")).coerceIn(0f, 1f)
+                }, modifier = Modifier.fillMaxWidth())
+                Text("${formatBytes(row.number("bytesTransferred"))} / ${formatBytes(row.number("totalBytes"))}",
+                    Modifier.align(Alignment.End), style = MaterialTheme.typography.labelSmall)
+            }
+            if (status == "queued" && id.startsWith("native-")) TextButton(onClick = { model.cancelQueued(id) }) { Text("取消排队") }
+            if (received) {
+                Text(java.io.File(path).parent.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                Row {
+                    TextButton(onClick = { openFile() }) { Text("打开文件") }
+                    TextButton(onClick = { model.receivedLocation = path }) { Text("查看位置") }
+                }
+            } else if (canOpenOriginal) TextButton(onClick = { openFile() }) { Text("打开原件") }
+        }
+    }
 }

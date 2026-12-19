@@ -57,15 +57,21 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
     var manual by remember{mutableStateOf(false)}
     var device by remember{mutableStateOf<Map<String,Any?>?>(null)}
     val connected=page=="已连接的机型"
+    var diagnostics by remember { mutableStateOf(false) }
     var listener by remember{mutableStateOf<Map<String,Any?>>(emptyMap())}
     LaunchedEffect(model.initialized,model.foreground){model.run{listener=model.api.call("nativeListenerStatus").asMap()}}
     OriginalPage(model.settings["floatingCapsuleNavigation"]==true) {
         Row(verticalAlignment=Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)){OriginalSection(page,if(connected)"显示当前已经建立会话的设备" else "仅在同一局域网内发现，不依赖云端账号")}
+            Column(Modifier.weight(1f)){OriginalSection(if (connected) "已连接的电脑" else "连接电脑",if(connected)"可接收文件的电脑" else "电脑打开 Hinge，两端连接同一 Wi-Fi 或热点")}
             if(!connected){IconButton(onClick={manual=true}){HIcon("Symbols.add_link_rounded","通过 IP 地址连接")};IconButton(onClick={model.refreshDiscovery()}){HIcon("Symbols.refresh_rounded","重新广播")}}
         }
         Spacer(Modifier.height(12.dp))
-        if(!connected){
+        if (!connected && model.phone.active) {
+            Text("已保留 ${model.phone.files.size} 项，连接好或返回后继续选择收件人。",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(12.dp))
+        }
+        if (!connected && (diagnostics || model.discoveryError.isNotEmpty() || listener.text("error").isNotEmpty())) {
             if(model.discoveryError.isNotEmpty())OriginalError("发现服务异常","${model.discoveryError}\n请检查系统防火墙是否允许 UDP 52830。")
             if(listener.text("error").isNotEmpty())OriginalError("会话监听异常","${listener.text("error")}\n电脑无法被手机连接时，请确认 TCP 52831 已放行，并且没有同时运行旧版本客户端。")
             OriginalCard{OriginalRow(if(model.discoveryListening)"正在监听局域网发现" else "发现服务未监听标准端口",if(model.discoveryListening)"每 3 秒发送广播，并每 10 秒补充探测当前 Wi-Fi 子网。" else "当前只能发送探测，无法接收设备回应；这通常是端口冲突或系统权限问题。",if(model.discoveryListening)"Symbols.wifi_rounded" else "Symbols.wifi_off_rounded",iconColor=MaterialTheme.colorScheme.primary)}
@@ -74,7 +80,7 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
         }
         val trusted=model.recentDevices.map{it.text("deviceId")}.toSet()
         val devices=(if(connected)model.ready else (model.devices+model.ready+model.recentDevices).distinctBy{it.text("deviceId")}).sortedWith(compareBy<Map<String,Any?>>{if(it.text("deviceId") in trusted)0 else 1}.thenBy{it.text("name")})
-        if(devices.isEmpty()) OriginalEmpty(if(connected)"Symbols.devices_other_rounded" else "Symbols.search_rounded",if(connected)"还没有已连接设备" else "正在搜索附近的设备",if(connected)"在“连接设备”中找到手机后，直接点击“连接”即可开始使用。" else "请确保手机和电脑连在同一个局域网，并让两端应用保持打开。也可以使用右上角的 IP 定向探测。"){
+        if(devices.isEmpty()) OriginalEmpty(if(connected)"Symbols.devices_other_rounded" else "Symbols.search_rounded",if(connected)"还没有已连接设备" else "正在搜索附近的设备",if(connected)"在“连接电脑”中选择电脑后，点击“连接”即可使用。" else "请确保手机和电脑连在同一个局域网，并让两端应用保持打开。也可以使用右上角的 IP 定向探测。"){
             HingeFilledButton(onClick={if(connected)open("连接设备")else model.refreshDiscovery()}){HIcon(if(connected)"Symbols.add_link_rounded" else "Symbols.refresh_rounded");Spacer(Modifier.width(8.dp));Text(if(connected)"连接设备" else "立即搜索")}
         }
         devices.forEach{peer->
@@ -100,6 +106,9 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
                     controls()
                 }
             };Spacer(Modifier.height(12.dp))
+        }
+        if (!connected) TextButton(onClick = { diagnostics = !diagnostics }) {
+            Text(if (diagnostics) "收起诊断" else "连接诊断")
         }
     }
     if(manual){

@@ -35,12 +35,6 @@ internal class PhonePreferences(context: Context) {
         if (!alliance) mac = ""
         store.edit().putBoolean("alliance", alliance).apply()
     }
-    fun firstRequest(receive: Boolean): Boolean {
-        val key = if (receive) "askedReceive" else "askedSend"
-        if (store.getBoolean(key, false)) return false
-        store.edit().putBoolean(key, true).apply()
-        return true
-    }
 }
 
 @Composable internal fun PhoneSharingSettings(model: HingeModel) {
@@ -65,8 +59,8 @@ internal class PhonePreferences(context: Context) {
                 if (capable) "在发送、接收或开启互传磁贴时查找附近手机。无需连接同一 Wi-Fi。"
                 else "需要 Android 10 及以上、低功耗蓝牙和 Wi-Fi 直连。仍可使用同一 Wi-Fi 传输。",
                 enabled = capable, change = preferences::enableDirect)
-            AppearanceToggle("允许陌生设备发现", "visibility", capable && preferences.alliance,
-                "额外开启互传联盟实验通道。在接收页或开启磁贴时可见，陌生设备发送的每一批都要确认。",
+            AppearanceToggle("兼容厂商互传（实验）", "visibility", capable && preferences.alliance,
+                "开启后也能尝试与部分厂商的系统互传，每批需手动确认。关闭后，开启附近接收时其他 Hinge 用户仍可发现你。",
                 enabled = capable && preferences.direct) {
                 if (it) prompt = true else preferences.enableAlliance(false)
             }
@@ -154,7 +148,7 @@ internal class PhonePreferences(context: Context) {
         error = ""
         if (!foreground) return@LaunchedEffect
         if (!allowed) {
-            if (options.firstRequest(receiving)) request.launch(permissions)
+            // Same-network discovery works without granting direct-connect permissions.
             return@LaunchedEffect
         }
         val owner = this
@@ -169,7 +163,7 @@ internal class PhonePreferences(context: Context) {
     }
     val nearby = rows.withoutDuplicates(share.targets)
     if (!allowed) {
-        Text("允许附近设备权限后，两台手机无需连接同一 Wi-Fi。", style = MaterialTheme.typography.bodyMedium)
+        Text("不在同一网络时，可授权蓝牙发现并尝试 Wi-Fi 直连。", style = MaterialTheme.typography.bodyMedium)
         Row {
             TextButton(onClick = { request.launch(permissions) }) { Text("允许直连") }
             TextButton(onClick = { runCatching {

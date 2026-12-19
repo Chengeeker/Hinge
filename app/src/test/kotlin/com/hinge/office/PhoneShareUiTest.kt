@@ -71,6 +71,54 @@ class PhoneShareUiTest {
         capture("receive")
     }
 
+    @Test fun missingComputerOffersPairingWithoutSendingAnything() {
+        var connect = 0
+        val item = PhoneItem("项目资料.pdf", 2048L, "application/pdf")
+        compose.setContent {
+            MaterialTheme {
+                Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("发送到", style = MaterialTheme.typography.headlineSmall)
+                        PhoneTargetsContent(listOf(item), emptyList(), emptyList(), emptyList(),
+                            "", false, { error("unexpected phone") }, { error("unexpected computer") },
+                            {}, {}, connect = { connect++ })
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("项目资料.pdf").assertIsDisplayed()
+        compose.onNodeWithText("连接电脑").assertExists()
+        capture("empty")
+        compose.onNodeWithText("连接电脑").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, connect) }
+    }
+
+    @Test fun historyGroupsRemainExpandableAndPendingReceiptsStayProtected() {
+        val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get()
+        val model = HingeModel(activity, NativeApi())
+        try {
+            compose.runOnIdle {
+                listOf("transfer_queued", "transfer_completed", "transfer_unconfirmed").forEachIndexed { i, kind ->
+                    model.recordTransfer(mapOf("event" to kind, "name" to "文件$i.jpg", "taskId" to "$i",
+                        "deviceName" to "书房电脑", "batchId" to "photos", "saveConfirmed" to (i == 1), "totalBytes" to 2048L))
+                }
+            }
+            compose.setContent { MaterialTheme { OriginalHistory(model) {} } }
+            compose.onNodeWithText("发给 书房电脑").assertIsDisplayed()
+            compose.onNodeWithText("展开").performClick()
+            compose.onNodeWithText("文件2.jpg").assertIsDisplayed()
+            compose.onNodeWithText("取消排队").assertExists()
+            capture("history")
+            compose.onNodeWithContentDescription("清理已结束的记录").performClick()
+            compose.onNodeWithText("清理 1 条本机记录", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("清理记录").performClick()
+            compose.runOnIdle {
+                assertEquals(listOf("unconfirmed", "queued"), model.history.map { it.text("status") })
+            }
+        } finally { model.close() }
+    }
+
     @Test fun noEmptyTargetsOrStalePhoneTrustAndNoUnsafeFileNames() {
         val pc = mapOf("deviceId" to "PC")
         assertEquals(listOf(pc), desktopShareTargets(listOf(pc), listOf(mapOf("deviceId" to "pc"),

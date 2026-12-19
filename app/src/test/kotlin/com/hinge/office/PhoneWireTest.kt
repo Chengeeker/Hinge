@@ -185,6 +185,40 @@ class PhoneWireTest {
         assertArrayEquals(data, received.single().readBytes())
     }
 
+    @Test(timeout = 15_000) fun eighthReplyLostResendsOnlyNinthAndTenthEvenWithTheSameName() {
+        val files = (1..10).map { source("photo.jpg", byteArrayOf(it.toByte())) }
+        val directory = folder.newFolder()
+        var savedCount = 0
+        var committing: Int? = null
+        exchange({ socket ->
+            assertThrows(IOException::class.java) {
+                PhoneWire.receive(socket, { true }, { directory }) { i, n, saved ->
+                    if (i == 7 && n == 0L && saved == null) socket.shutdownOutput()
+                }
+            }
+        }) { socket ->
+            assertThrows(IOException::class.java) {
+                PhoneWire.send(socket, "A", files, committing = { i, _ -> committing = i }) { _, _, saved ->
+                    if (saved != null) {
+                        savedCount++
+                        committing = null
+                    }
+                }
+            }
+        }
+        val result = phoneRemainder(files.size, savedCount, committing)
+        assertEquals(PhoneRemainder(7, 1, 2), result)
+        assertEquals(8, directory.listFiles()!!.size)
+        exchange({ socket ->
+            PhoneWire.receive(socket, { it.items.size == 2 }, { directory }, progress = ignoreProgress)
+        }) { socket ->
+            PhoneWire.send(socket, "A", files.drop(result.skip), progress = ignoreProgress)
+        }
+        assertEquals((1..10).toList(), directory.listFiles()!!.map { it.readBytes().single().toInt() }.sorted())
+        assertEquals(PhoneRemainder(7, 0, 3), phoneRemainder(10, 7, null))
+        assertEquals(PhoneRemainder(9, 1, 0), phoneRemainder(10, 9, 9))
+    }
+
     private fun manifest(name: String = "a", size: Long = 3L, count: Int = 1): ByteArray {
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use {

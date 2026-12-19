@@ -441,6 +441,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
             "nativeSendFrame" -> nativeSendFrame(call, result)
             "nativeSendFileChunk" -> nativeSendFileChunk(call, result)
             "nativeEnqueueFile" -> nativeEnqueueFile(call, result)
+            "cancelQueuedTransfer" -> result.success(HingeForegroundService.current?.connectionBroker()
+                ?.cancelQueuedTransfer(call.argument<String>("taskId").orEmpty()) == true)
             "activeTransferHistoryIds" -> {
                 val broker = HingeForegroundService.current?.connectionBroker()
                 if (broker == null) {
@@ -656,6 +658,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 mimeType = call.argument<String>("mimeType").orEmpty(),
                 targetDeviceId = call.argument<String>("targetDeviceId").orEmpty(),
                 deleteAfter = call.argument<Boolean>("deleteAfter") ?: true,
+                deviceName = call.argument<String>("deviceName").orEmpty(),
+                batchId = call.argument<String>("batchId").orEmpty(),
             ),
         )
     }
@@ -1986,13 +1990,18 @@ class MainActivity : androidx.activity.ComponentActivity() {
         } else {
             Notification.Builder(this)
         }
+        val stage = call.argument<String>("stage")
         val title = when {
-            succeeded -> "Cloud Relay 上传完成"
+            stage == "unconfirmed" -> "上传结果待核对"
+            stage == "completed" -> "对方已保存"
+            succeeded -> "已上传，等待接收"
             isUpload -> "Cloud Relay 上传失败"
             else -> "Cloud Relay 下载失败"
         }
         val body = when {
-            succeeded -> "$fileName · 已上传，等待对方接收"
+            stage == "unconfirmed" -> "$fileName · 请先核对对方的传输记录"
+            stage == "completed" -> fileName
+            succeeded -> "$fileName · 等待对方接收，暂不支持撤回"
             else -> "$fileName · 请打开 Hinge 查看状态并重试"
         }
         val notification = builder

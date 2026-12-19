@@ -169,9 +169,11 @@ internal class Relay(
         completed: Map<String, String>,
         schedule: RelayPollSchedule,
         fileReady: suspend (String, File) -> Unit,
+        destinationFor: ((String, String) -> File)? = null,
+        onSender: suspend (String, String) -> Unit = { _, _ -> },
         progress: suspend (String, String, Long, Long, String) -> Unit,
     ): List<File> = withContext(Dispatchers.IO) {
-        val allowed = trustedIds.map { RelayCrypto.id(secret, it) }.toSet()
+        val allowed = trustedIds.associateBy { RelayCrypto.id(secret, it) }
         val received = mutableListOf<File>()
         var firstFailure: Exception? = null
         val inbox = pages("/v1/inbox", schedule.inboxCursor) { schedule.inboxCursor = it }
@@ -182,7 +184,8 @@ internal class Relay(
             try {
                 require(validId.matches(id))
                 if (id !in completed) {
-                    val file = download(manifest, directory, progress)
+                    onSender(id, allowed.getValue(sender))
+                    val file = download(manifest, directory, destinationFor, progress)
                     fileReady(id, file)
                     received += file
                 }
@@ -201,7 +204,8 @@ internal class Relay(
 
     private suspend fun download(
         manifest: Map<String, Any?>,
-        directory: File,
+        fallback: File,
+        destinationFor: ((String, String) -> File)?,
         progress: suspend (String, String, Long, Long, String) -> Unit,
     ): File {
         val id = manifest.text("transferId")
@@ -223,6 +227,7 @@ internal class Relay(
         require(metadata.text("sha256").matches(Regex("[0-9a-fA-F]{64}")))
         val name = metadata.text("fileName").replace('\\', '/').substringAfterLast('/').filter { it >= ' ' && it != '\u007f' }
             .take(160).takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Hinge-file"
+        val directory = destinationFor?.invoke(metadata.text("mimeType"), name) ?: fallback
         check(directory.isDirectory || directory.mkdirs()) { "无法创建接收目录" }
         val tag = RelayCrypto.encode(RelayCrypto.sha("$endpoint|$id|$sender|$receiver|${manifest.text("metadataTag")}".toByteArray()))
         val temporary = File(directory, ".hinge-relay-$tag.part")
@@ -258,13 +263,7 @@ internal class Relay(
                 temporary.delete()
                 error("文件完整性校验失败")
             }
-            var destination = File(directory, name)
-            var suffix = 1
-            while (destination.exists()) {
-                val ext = File(name).extension.takeIf { it.isNotEmpty() }?.let { ".$it" }.orEmpty()
-                destination = File(directory, "${File(name).nameWithoutExtension} (${suffix++})$ext")
-            }
-            check(temporary.renameTo(destination)) { "无法保存接收文件" }
+            val destination = PhoneWire.publish(temporary, directory, name)
             destination.setLastModified(metadata.number("modifiedTime") * 1000)
             return destination
         } catch (e: CancellationException) {

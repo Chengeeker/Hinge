@@ -88,6 +88,23 @@ internal class PhoneShare(
     private var batch = ""
     private val pending = mutableMapOf<String, ShareRow>()
     private var savedCount = 0
+    private var committingIndex: Int? = null
+    private var receiverId: String? = null
+    private var allianceSend = false
+    private var desktopSend = false
+    var stopAfterCurrent by mutableStateOf(false)
+        private set
+    fun stopRemaining() { if (stage == PhoneStage.Desktop) stopAfterCurrent = true }
+    var desktopResults by mutableStateOf<List<DesktopDispatch>>(emptyList())
+        private set
+    var partial by mutableStateOf(false)
+        private set
+    var resultTitle by mutableStateOf("")
+        private set
+    var confirmDeadline = 0L
+        private set
+    var receivePaths by mutableStateOf(emptyList<String>())
+        private set
     var deadline = 0L
         private set
     @Volatile private var lastActivity = 0L
@@ -122,7 +139,8 @@ internal class PhoneShare(
                     else -> e.message?.takeIf { it.firstOrNull()?.code?.let { c -> c > 127 } == true }
                         ?: "连接中断或文件不可读，请检查网络和保存空间"
                 }
-                if (savedCount > 0) notice += "。已完成 $savedCount 个文件"
+                if (e is PhoneSaveRejected) committingIndex = null
+                describeInterruption()
                 failCurrent(notice)
                 stage = PhoneStage.Failed
             }
@@ -145,6 +163,36 @@ internal class PhoneShare(
         }
     }
 
+    fun remove(index: Int) {
+        if (stage != PhoneStage.Choose || files.size <= 1 || index !in files.indices) return
+        val removed = files[index]
+        files = files.filterIndexed { i, _ -> i != index }
+        scope.launch(Dispatchers.IO) { sources.release(listOf(removed)) }
+    }
+
+    fun add(uris: List<Uri>) {
+        if (stage != PhoneStage.Choose) return
+        val selected = uris.distinct().filterNot { uri -> files.any { it["uri"] == uri } }
+        if (selected.isEmpty()) return
+        if (files.size + selected.size > 256) {
+            notice = "一次最多分享 256 个文件"
+            return
+        }
+        stage = PhoneStage.Preparing
+        start {
+            val added = withContext(Dispatchers.IO) { sources.prepare(selected, null) }
+            files = files + added
+            stage = PhoneStage.Choose
+        }
+    }
+
+    fun chooseAnother() {
+        if (stage != PhoneStage.Choose) return
+        shortcut = null
+        targets = emptyList()
+        notice = ""
+    }
+
     suspend fun scan() {
         if (stage != PhoneStage.Choose) return
         val token = epoch
@@ -154,7 +202,10 @@ internal class PhoneShare(
                 val job = coroutineContext.job
                 discovery.scan { rows ->
                     scope.launch {
-                        if (job.isActive && epoch == token && stage == PhoneStage.Choose) targets = rows
+                        if (job.isActive && epoch == token && stage == PhoneStage.Choose) {
+                            val positions = targets.mapIndexed { i, target -> target.pin to i }.toMap()
+                            targets = rows.sortedBy { positions[it.pin] ?: Int.MAX_VALUE }
+                        }
                     }
                 }
             }
@@ -167,23 +218,60 @@ internal class PhoneShare(
         }
     }
 
-    fun desktop(id: String) {
+    fun desktop(id: String, allowRelay: Boolean = false) {
         val model = model ?: return
-        if (shortcut != null) return
-        if (stage != PhoneStage.Choose || !model.initialized || id.isBlank()) return
-        val row = desktopShareTargets(model.ready, model.recentDevices).firstOrNull { it.text("deviceId") == id } ?: return
-        peer = row.text("name")
+        if (shortcut != null || stage != PhoneStage.Choose || !model.initialized || id.isBlank()) return
+        val row = desktopShareTargets(model.ready, model.recentDevices)
+            .firstOrNull { sameDeviceId(it.text("deviceId"), id) } ?: return
+        val targetId = row.text("deviceId")
+        peer = model.computerName(targetId)
+        batch = UUID.randomUUID().toString()
+        desktopSend = true
+        stopAfterCurrent = false
         stage = PhoneStage.Desktop
+        val token = epoch + 1
         start {
             while (files.isNotEmpty()) {
-                val file = withContext(Dispatchers.IO) { sources.materialize(files.first()) }
-                model.sendFile(file, id)
+                val original = files.first()
+                val file = withContext(Dispatchers.IO) { sources.materialize(original) }
+                // A failed upload can be retried even for a one-shot content URI.
+                files = listOf(file) + files.drop(1)
+                val result = model.sendFile(file, targetId, batch, peer, allowRelay)
+                if (epoch != token) return@start
                 files = files.drop(1)
-                savedCount++
+                desktopResults = desktopResults + result
+                if (stopAfterCurrent && files.isNotEmpty()) {
+                    notice = "已停止添加文件"
+                    describeInterruption()
+                    stage = PhoneStage.Failed
+                    return@start
+                }
             }
-            notice = "已交给 $peer 的发送队列，可在传输记录中查看"
+            val rows = desktopRows(model.history)
+            resultTitle = desktopTitle(rows)
+            notice = "发给 $peer · " + batchStatus(rows) +
+                desktopResults.firstOrNull { it.reason.isNotBlank() }?.let { "\n${it.reason}" }.orEmpty()
             stage = PhoneStage.Done
         }
+    }
+
+    fun desktopRows(history: List<ShareRow>): List<ShareRow> {
+        val byId = history.associateBy { it.text("id") }
+        return desktopResults.map { result ->
+            byId[result.id] ?: mapOf("status" to result.status, "direction" to "send",
+                "saveConfirmed" to (result.status == "completed"))
+        }
+    }
+
+    fun desktopTitle(rows: List<ShareRow>) = when {
+        rows.any { it.text("status") == "unconfirmed" } -> "有文件待核对"
+        rows.any { it.text("status") == "failed" } -> "有文件未能发送"
+        rows.any { it.text("status") == "transferring" } -> "正在发送"
+        rows.any { it.text("status") == "queued" } -> "已排队"
+        rows.any { it.text("status") == "awaitingPickup" } -> "已上传，等待接收"
+        rows.any { it.text("status") == "cancelled" } -> "已停止排队"
+        rows.isNotEmpty() && rows.all { it.isConfirmedSave() } -> "对方已保存"
+        else -> "已发出"
     }
 
     fun send(target: PhoneTarget) {
@@ -207,6 +295,7 @@ internal class PhoneShare(
                     sendHinge(socket, target.pin, job, rows)
                 }
             }
+            resultTitle = "对方已保存"
             notice = "$peer 已保存 $savedCount 个文件"
             stage = PhoneStage.Done
         }
@@ -221,7 +310,8 @@ internal class PhoneShare(
                 stage = PhoneStage.Waiting
             }
             val verified = PhoneWire.send(tls, localName, rows, sources::open, session,
-                expectedReceiverId = shortcut?.id) { i, count, saved ->
+                expectedReceiverId = shortcut?.id,
+                committing = { i, id -> onUi(job) { committingIndex = i; receiverId = id } }) { i, count, saved ->
                 progress(job, i, count, saved, false)
             }
             if (verified != null && job.isActive) runCatching { shortcuts.remember(verified, peer) }
@@ -250,6 +340,7 @@ internal class PhoneShare(
             (target.kind != RadioKind.Hinge && !preferences.alliance)) return
         if (!PhoneTileSession.makeRoom(model)) return
         val rows = files
+        allianceSend = target.kind != RadioKind.Hinge
         peer = target.label
         notice = ""
         code = ""
@@ -311,6 +402,7 @@ internal class PhoneShare(
                     }
                 }
             }
+            resultTitle = if (allianceSend) "已发出" else "对方已保存"
             notice = if (target.kind == RadioKind.Hinge) "$peer 已保存 $savedCount 个文件"
                      else "互传联盟已完成 $savedCount 个文件的传输"
             stage = PhoneStage.Done
@@ -416,6 +508,7 @@ internal class PhoneShare(
                 }
             }
             if (received.isEmpty()) close() else {
+                resultTitle = "已保存到本机"
                 notice = "已收到 $savedCount 个文件" + when {
                     trustSaveFailed -> "。未能保存免确认设置"
                     automatic -> " · 可信设备自动接收"
@@ -448,10 +541,12 @@ internal class PhoneShare(
     private fun ask(job: Job, request: PhoneOffer, verification: String, externalCount: Int = 0): Boolean {
         val trusted = externalCount == 0 && verification.isNotEmpty() && trust.isTrusted(request)
         val answer = CompletableDeferred<Boolean>(job)
+        val destinations = request.items.map { directory(it).absolutePath }.distinct()
         onUi(job) {
             if (!canListen || (stage != PhoneStage.Visible && stage != PhoneStage.Connecting)) answer.complete(false)
             else {
                 offer = request
+                receivePaths = destinations
                 allianceCount = externalCount
                 batch = UUID.randomUUID().toString()
                 peer = request.sender
@@ -462,6 +557,7 @@ internal class PhoneShare(
                     answer.complete(true)
                 } else {
                     decision = answer
+                    confirmDeadline = SystemClock.elapsedRealtime() + 60_000L
                     stage = PhoneStage.Confirm
                 }
             }
@@ -485,16 +581,70 @@ internal class PhoneShare(
         }
     }
 
-    val canReselect get() = stage == PhoneStage.Failed && files.isNotEmpty() && savedCount == 0
+    val canReselect get() = stage == PhoneStage.Failed && files.isNotEmpty()
+
+    private fun describeInterruption() {
+        if (desktopSend) {
+            if (desktopResults.isNotEmpty()) notice += "\n已交给 $peer ${desktopResults.size} 项，剩余 ${files.size} 项未发送。"
+            partial = desktopResults.isNotEmpty()
+            return
+        }
+        if (files.isEmpty()) {
+            if (received.isNotEmpty()) notice += "\n已保留 ${received.size} 个文件"
+            return
+        }
+        if (allianceSend && pending.isNotEmpty()) {
+            val attempted = (pending.size + savedCount).coerceAtMost(files.size)
+            notice += "\n$attempted 项已开始传输，请向对方核对。剩余 ${files.size - attempted} 项未发送。"
+            releasePrefix(attempted)
+            partial = true
+            return
+        }
+        val remaining = phoneRemainder(files.size, savedCount, committingIndex)
+        if (remaining.skip == 0) return
+        val uncertain = files.getOrNull(remaining.saved)?.text("name")
+        notice += "\n已确认 ${remaining.saved} 项，${remaining.uncertain} 项待核对，${remaining.notSent} 项未发送。"
+        if (remaining.uncertain > 0) notice += "\n请先核对「$uncertain」，补发时会跳过它。"
+        releasePrefix(remaining.skip)
+        partial = true
+    }
+
+    private fun releasePrefix(count: Int) {
+        val finished = files.take(count)
+        files = files.drop(count)
+        scope.launch(Dispatchers.IO) { sources.release(finished) }
+    }
 
     fun reselect() {
         if (!canReselect) return
-        shortcut = null
+        // A verified recipient stays pinned on a partial retry. Explicit
+        // reselection is still available if the other phone has changed.
+        shortcut = if (partial) receiverId?.let { PhoneShortcut(it, peer) } else null
         ++epoch
         notice = ""
         targets = emptyList()
         code = ""
+        index = 0
+        bytes = 0L
+        savedCount = 0
+        committingIndex = null
+        receiverId = null
+        partial = false
+        allianceSend = false
+        desktopSend = false
+        desktopResults = emptyList()
+        resultTitle = ""
         stage = PhoneStage.Choose
+    }
+
+    fun stopTransfer() {
+        if (stage !in setOf(PhoneStage.Sending, PhoneStage.Receiving, PhoneStage.Waiting, PhoneStage.Connecting)) return
+        ++epoch
+        operation?.cancel()
+        notice = "已停止传输"
+        describeInterruption()
+        failCurrent(notice)
+        stage = PhoneStage.Failed
     }
 
     // SO_TIMEOUT only bounds reads. Also close a blocked write, or an active stream on cancellation.
@@ -533,6 +683,7 @@ internal class PhoneShare(
             bytes = count
             stage = if (incoming) PhoneStage.Receiving else PhoneStage.Sending
             val row = mapOf("taskId" to id, "transferId" to id, "deviceName" to peer,
+                "batchId" to batch, "saveConfirmed" to (saved != null && !allianceSend),
                 "name" to if (incoming && saved != null) saved.name else name,
                 "bytesTransferred" to count, "totalBytes" to size,
                 "localFilePath" to if (incoming && saved != null) saved.path else "",
@@ -540,6 +691,7 @@ internal class PhoneShare(
             if (saved == null) pending[id] = row else pending.remove(id)
             if (saved != null) {
                 savedCount++
+                committingIndex = null
                 if (incoming) received = received + saved
             }
             if (fromTile) {
@@ -553,7 +705,12 @@ internal class PhoneShare(
     private fun failCurrent(error: String) {
         pending.values.forEach {
             val prefix = if (it.text("event").startsWith("file_")) "file_transfer_" else "phone_transfer_"
-            val row = it + mapOf("event" to prefix + "failed", "error" to error)
+            val state = when {
+                prefix == "phone_transfer_" && (committingIndex != null || allianceSend) -> "unconfirmed"
+                error.startsWith("已停止") || error.startsWith("已取消") -> "cancelled"
+                else -> "failed"
+            }
+            val row = it + mapOf("event" to prefix + state, "error" to error)
             if (fromTile) HingeNativeConnectionEvents.emit(row) else model?.recordTransfer(row, live = false)
         }
         pending.clear()
@@ -585,6 +742,15 @@ internal class PhoneShare(
         connection = ""
         code = ""
         received = emptyList()
+        desktopResults = emptyList()
+        desktopSend = false
+        committingIndex = null
+        receiverId = null
+        allianceSend = false
+        partial = false
+        resultTitle = ""
+        receivePaths = emptyList()
+        viaShare = false
         notice = ""
         index = 0
         savedCount = 0

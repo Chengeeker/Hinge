@@ -160,18 +160,26 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.primaryContainer) {
         Row(Modifier.padding(16.dp)) { Column(Modifier.weight(1f)) {
             Text("Hinge Work",style=MaterialTheme.typography.titleLarge,color=MaterialTheme.colorScheme.onPrimaryContainer)
-            Spacer(Modifier.height(8.dp)); Text(if(selected==null) "与附近手机互传文件，或连接电脑使用工作区。" else "当前设备 · ${selected.text("name")}",
-                style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onPrimaryContainer,
-                maxLines = if (selected == null) Int.MAX_VALUE else 1, overflow = TextOverflow.MiddleEllipsis)
+            Spacer(Modifier.height(8.dp))
+            val id = model.identity.text("deviceId")
+            val label = remember(id) { if (id.isBlank()) "" else java.security.MessageDigest.getInstance("SHA-256")
+                .digest(id.lowercase().toByteArray()).take(3).joinToString("") { "%02X".format(it) } }
+            Text(model.identity.text("name").ifBlank { android.os.Build.MODEL } +
+                if (label.isEmpty()) "" else " · 本机标识 $label",
+                style=MaterialTheme.typography.bodyMedium, color=MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
         }; BrandIcon(model) }
     }
     Spacer(Modifier.height(16.dp))
     PhoneActions(model) { open("传输记录") }
-    Spacer(Modifier.height(24.dp)); OriginalSectionHeading("设备"); Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(24.dp)); OriginalSectionHeading("我的电脑")
+    Text("与已配对电脑互传，无需开启附近接收。", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(12.dp))
     val connectionSummary = if (model.ready.isEmpty() && model.connections.values.any { it.text("state") == "suspended" }) {
         "正在确认连接…"
     } else "${model.ready.size} 台设备已连接"
-    OriginalCard { OriginalRow("已连接的机型",connectionSummary,"Symbols.devices_rounded",action={open("已连接的机型")},titleStyle=MaterialTheme.typography.bodyLarge); OriginalRow("连接设备","发现同一局域网中的电脑","Symbols.add_link_rounded",action={open("连接设备")},titleStyle=MaterialTheme.typography.bodyLarge) }
+    OriginalCard { OriginalRow("已连接的电脑",connectionSummary,"Symbols.devices_rounded",action={open("已连接的机型")},titleStyle=MaterialTheme.typography.bodyLarge); OriginalRow("连接电脑","发现同一局域网中的电脑","Symbols.add_link_rounded",action={open("连接设备")},titleStyle=MaterialTheme.typography.bodyLarge) }
     if(selected!=null) { Spacer(Modifier.height(16.dp)); DeviceSummary(model,selected,open) }
 }
 @Composable private fun BrandIcon(model:HingeModel){
@@ -194,10 +202,10 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
                 Text(peer.text("name"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                 Spacer(Modifier.height(4.dp))
                 Text(when {
-                    connected -> "已建立会话 · ${peer.text("remoteAddress",peer.text("address"))}"
+                    connected -> "已连接 · ${peer.text("remoteAddress",peer.text("address"))}"
                     checkingConnection -> "正在确认连接…"
                     discovered -> "已发现 · 可建立会话"
-                    else -> "等待设备上线"
+                    else -> "最近使用 · 离线"
                 },color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if(connected)HingeOutlinedButton(onClick={model.disconnect(peer)}){HIcon("Symbols.link_off_rounded");Spacer(Modifier.width(8.dp));Text("断开连接")}
@@ -286,7 +294,8 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         row("存储设置",null,"folder_special","存储路径")
     }
     section("手机服务") {
-        row("手机互传","蓝牙直连、陌生设备与免确认接收","nearby_share")
+        row("手机互传","附近发现、兼容厂商互传与自动接收","nearby_share")
+        row("电脑访问权限","按需选择日历、媒体、文件和通知","devices")
         row("投屏与远控",null,"cast")
         row("无线 ADB","扫码或使用配对码连接电脑","adb")
         row("剪贴板同步","同步手机与电脑之间复制的文字","content_paste")

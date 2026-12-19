@@ -247,44 +247,97 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         api.call("nativeSendFrame", mapOf("connectionId" to connection, "type" to type, "payload" to bytes))
     }
     suspend fun sendJson(connection: String, type: Int, data: Map<String, Any?>) = sendFrame(connection, type, JSONObject(data).toString().toByteArray())
-    suspend fun sendFile(file: Map<String, Any?>, deviceId: String) {
-        val relayConfig = settings["cloudRelay"].asMap()
-        if (ready.none { sameDeviceId(it.text("deviceId"), deviceId) } && relayPollingEnabled(relayConfig) && deviceId.isNotEmpty()) {
-            val trusted = withContext(storage) { readList("trust_store.json").any { sameDeviceId(it.text("deviceId"), deviceId) && it.text("trustState") == "trusted" } }
-            if (trusted) {
-                val source = File(file.text("path"))
-                val result = Relay(relayConfig, identity).send(
-                    source, file.text("name"), file.text("mimeType"), deviceId, File(activity.noBackupFilesDir, "relay-uploads")
+    internal fun computerName(deviceId: String): String {
+        val targets = desktopShareTargets(ready, recentDevices)
+        val row = targets.firstOrNull { sameDeviceId(it.text("deviceId"), deviceId) } ?: return "电脑"
+        return connectedDeviceLabel(row, targets).ifBlank { "电脑" }
+    }
+
+    internal val relayReady get() = settings["cloudRelay"].asMap().let {
+        relayPollingEnabled(it) && it.text("relayEncryptionKey").isNotBlank() &&
+            runCatching { relayEndpoint(it.text("endpoint")) }.isSuccess
+    }
+
+    internal suspend fun sendFile(
+        file: ShareRow, deviceId: String, batchId: String = "", label: String = computerName(deviceId),
+        allowRelay: Boolean = false,
+    ): DesktopDispatch {
+        require(deviceId.isNotBlank()) { "请先选择接收电脑" }
+        val source = File(file.text("path"))
+        val cached = withContext(storage) {
+            runCatching { source.canonicalPath.startsWith(activity.cacheDir.canonicalPath + File.separator) }.getOrDefault(false)
+        }
+        var reason = ""
+        if (allowRelay && ready.none { sameDeviceId(it.text("deviceId"), deviceId) } && relayReady) {
+            val trusted = withContext(storage) {
+                readList("trust_store.json").any { sameDeviceId(it.text("deviceId"), deviceId) && it.text("trustState") == "trusted" }
+            }
+            check(trusted) { "电脑已取消信任，请重新连接" }
+            var publishing = ""
+            var expiresAt = 0L
+            val name = file.text("name")
+            val size = source.length()
+            suspend fun record(id: String, bytes: Long, total: Long, stage: String) =
+                relayProgress(id, name, bytes, total, stage, "send", if (cached) "" else source.path,
+                    deviceId, label, batchId, expiresAt)
+            try {
+                val result = Relay(settings["cloudRelay"].asMap(), identity).send(
+                    source, name, file.text("mimeType"), deviceId, File(activity.noBackupFilesDir, "relay-uploads"),
+                    onPublishing = { id, expiry -> publishing = id; expiresAt = expiry }
                 ) { id, bytes, total, stage ->
-                    withContext(Dispatchers.Main) { relayProgress(id, file.text("name"), bytes, total, stage, "send", source.path) }
+                    if (publishing != id || stage != "failed") withContext(Dispatchers.Main) { record(id, bytes, total, stage) }
                 }
-                relayProgress(result.id, file.text("name"), source.length(), source.length(),
-                    if (result.delivered) "completed" else "awaitingPickup", "send", source.path)
+                val status = if (result.delivered) "completed" else "awaitingPickup"
+                record(result.id, size, size, status)
+                if (cached) source.delete()
                 activateRelayPolling()
-                return
+                return DesktopDispatch("cloud-upload-${result.id}", status)
+            } catch (_: RelayPeerUnavailable) {
+                reason = "电脑未开通中转，等待上线"
+            } catch (e: Exception) {
+                if (publishing.isBlank()) throw e
+                withContext(NonCancellable) {
+                    record(publishing, size, size, "unconfirmed")
+                    if (cached) source.delete()
+                    activateRelayPolling()
+                }
+                return DesktopDispatch("cloud-upload-$publishing", "unconfirmed")
             }
         }
-        val cached=withContext(storage){runCatching{File(file.text("path")).canonicalPath.startsWith(activity.cacheDir.canonicalPath+File.separator)}.getOrDefault(false)}
-        val args = file + mapOf("targetDeviceId" to deviceId, "deleteAfter" to cached)
+        val args = file + mapOf("targetDeviceId" to deviceId, "deleteAfter" to cached,
+            "deviceName" to label, "batchId" to batchId)
         val result = api.call("nativeEnqueueFile", args).asMap()
         check(result["accepted"] == true) { "文件不存在或无法加入发送队列" }
+        return DesktopDispatch("native-${result.text("taskId")}", "queued", reason)
     }
-    fun sendUri(uri: String, name: String, mime: String, deviceId: String) = run {
-        enqueueUri(uri, name, mime, deviceId)
-    }
+
     private suspend fun enqueueUri(uri: String, name: String, mime: String, deviceId: String) {
         val path = api.call("copyUriToCache", mapOf("uri" to uri, "fileName" to name)) as? String ?: error("无法读取文件")
         sendFile(mapOf("path" to path, "name" to name, "mimeType" to mime), deviceId)
     }
-    fun clearHistory() = run {
-        suppressedHistory.addAll(history.map { it.text("id") })
-        while (suppressedHistory.size > 1000) suppressedHistory.remove(suppressedHistory.first())
-        history = emptyList(); persistHistory()
+
+    fun clearHistory(ids: Set<String> = history.map { it.text("id") }.toSet()) = run {
+        val finished = history.filter { it.text("id") in ids && it.canClearTransfer() }
+        forgetTransfers(finished.map { it.text("id") }.toSet())
     }
-    fun deleteHistory(id:String) = run {
-        val row=history.firstOrNull{it.text("id")==id}?:return@run
-        if(row.text("status") in setOf("queued","transferring"))return@run
-        suppressedHistory.add(id);while(suppressedHistory.size>1000)suppressedHistory.remove(suppressedHistory.first());history=history.filterNot{it.text("id")==id};persistHistory()
+
+    fun deleteHistory(id: String) = run {
+        val row = history.firstOrNull { it.text("id") == id } ?: return@run
+        if (!row.transferActive()) forgetTransfers(setOf(id))
+    }
+
+    private suspend fun forgetTransfers(ids: Set<String>) {
+        suppressedHistory.addAll(ids)
+        while (suppressedHistory.size > 1000) suppressedHistory.remove(suppressedHistory.first())
+        history = history.filterNot { it.text("id") in ids }
+        persistHistory()
+    }
+
+    fun cancelQueued(id: String) = run {
+        val row = history.firstOrNull { it.text("id") == id } ?: return@run
+        if (!id.startsWith("native-") || row.text("status") != "queued") return@run
+        if (api.call("cancelQueuedTransfer", mapOf("taskId" to id.removePrefix("native-"))) != true)
+            message = "任务已开始或队列已变化，请查看最新进度"
     }
     private fun onNative(event: Map<String, Any?>) {
         val id = event.text("connectionId")
@@ -345,20 +398,11 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         }
     }
     // Only a new task goes to the top. Alternating send/receive events must not swap rows.
-    private fun updateHistory(index: Int, record: Map<String, Any?>) {
+    private fun updateHistory(index: Int, record: ShareRow) {
         val rows = history.toMutableList()
-        if (index >= 0) {
-            rows[index] = record
-        } else {
-            rows.add(0, record)
-            if (rows.size > 100) {
-                val oldestFinished = rows.indexOfLast {
-                    it.text("status") != "transferring" && it.text("status") != "queued"
-                }
-                rows.removeAt(if (oldestFinished > 0) oldestFinished else rows.lastIndex)
-            }
-        }
-        history = rows
+        if (index >= 0) rows[index] = record else rows.add(0, record)
+        history = if (rows.size <= 100 || (index >= 0 && record.text("status") == "transferring"))
+            rows else trimTransfers(rows)
     }
 
     internal fun recordTransfer(event: Map<String, Any?>, live: Boolean = true) {
@@ -368,12 +412,17 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         val index = history.indexOfFirst { it.text("id") == id }
         val previous = history.getOrNull(index).orEmpty()
         val kind = event.text("event")
-        val status = when { kind == "file_received" || kind.endsWith("completed") -> "completed"; kind == "transfer_failed" || kind.endsWith("queued") -> "queued"; kind.endsWith("failed") -> "failed"; else -> "transferring" }
-        if (previous.text("status") == "completed" && status != "completed") return
+        val status = transferStatus(kind)
+        if (previous.text("status") in setOf("completed", "sent", "cancelled", "unconfirmed") &&
+            status != previous.text("status")) return
+        val deviceId = event.text("deviceId", event.text("targetDeviceId", previous.text("deviceId")))
+        val label = event.text("deviceName").ifBlank { previous.text("deviceName") }
+            .ifBlank { if (deviceId.isBlank()) "" else computerName(deviceId) }
         val now = Instant.now().toString()
         val record = previous + mapOf("id" to id, "transferId" to event.text("transferId", previous.text("transferId")),
-            "deviceId" to event.text("deviceId", event.text("targetDeviceId", previous.text("deviceId"))),
-            "deviceName" to event.text("deviceName", previous.text("deviceName")), "fileName" to event.text("name", event.text("fileName", previous.text("fileName"))),
+            "deviceId" to deviceId, "deviceName" to label, "batchId" to event.text("batchId", previous.text("batchId")),
+            "saveConfirmed" to (event["saveConfirmed"] == true || incoming && status == "completed"),
+            "fileName" to event.text("name", event.text("fileName", previous.text("fileName"))),
             "localFilePath" to event.text("localFilePath", event.text("path", previous.text("localFilePath"))),
             "direction" to if (incoming) "receive" else "send", "status" to status,
             "bytesTransferred" to event.number("bytesTransferred", event.number("bytes", previous.number("bytesTransferred"))),
@@ -401,19 +450,30 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         withContext(storage) { atomicWrite(File(activity.filesDir, "transfer_history.json"), JSONObject(mapOf("records" to snapshot, "suppressedTransferIds" to suppressed)).toString()) }
         return true
     }
-    private suspend fun relayProgress(id: String, name: String, bytes: Long, total: Long, stage: String, direction: String, path: String = "") {
-        val key = "cloud-${if(direction=="send")"upload" else "download"}-$id"
+    private suspend fun relayProgress(
+        id: String, name: String, bytes: Long, total: Long, stage: String, direction: String,
+        path: String = "", deviceId: String = "", deviceName: String = "", batchId: String = "", expiresAt: Long = 0L,
+    ) {
+        val nativeDirection = if (direction == "send") "upload" else "download"
+        val key = "cloud-$nativeDirection-$id"
         val index = history.indexOfFirst { it.text("id") == key }
         val previous = history.getOrNull(index).orEmpty()
         val now = Instant.now().toString()
-        val row = previous + mapOf("id" to key, "transferId" to id, "fileName" to name, "localFilePath" to path.ifEmpty{previous.text("localFilePath")},
-            "direction" to direction, "status" to if (stage in setOf("completed", "awaitingPickup","failed")) stage else "transferring",
-            "bytesTransferred" to bytes, "totalBytes" to total, "createdAt" to previous.text("createdAt", now), "updatedAt" to now)
+        val terminal = stage in setOf("completed", "awaitingPickup", "failed", "unconfirmed")
+        val row = previous + mapOf("id" to key, "transferId" to id, "fileName" to name, "localFilePath" to path,
+            "deviceId" to deviceId, "deviceName" to deviceName, "batchId" to batchId, "expiresAt" to expiresAt,
+            "direction" to direction, "status" to if (terminal || stage == "publishing") stage else "transferring",
+            "saveConfirmed" to (stage == "completed"), "bytesTransferred" to bytes, "totalBytes" to total,
+            "createdAt" to previous.text("createdAt", now), "updatedAt" to now)
         if (key !in suppressedHistory) updateHistory(index, row)
         persistHistory()
-        val nativeDirection=if(direction=="send")"upload" else "download"
-        if(stage in setOf("completed","awaitingPickup","failed"))api.call("finishCloudRelayTransferNotification",mapOf("transferId" to id,"direction" to nativeDirection,"fileName" to name,"succeeded" to (stage!="failed")))
-        else api.call("showCloudRelayTransferProgress", mapOf("transferId" to id, "fileName" to name, "bytesTransferred" to bytes, "totalBytes" to total, "stage" to stage, "direction" to nativeDirection,"percentage" to if(total>0)(bytes.toDouble()/total*100).toInt().coerceIn(0,100)else 0))
+        val args = mapOf("transferId" to id, "direction" to nativeDirection, "fileName" to name, "stage" to stage)
+        // Notifications cannot change whether an upload was committed or a file saved.
+        runCatching {
+            if (terminal) api.call("finishCloudRelayTransferNotification", args + ("succeeded" to (stage != "failed")))
+            else api.call("showCloudRelayTransferProgress", args + mapOf("bytesTransferred" to bytes, "totalBytes" to total,
+                "percentage" to if (total > 0) (bytes.toDouble() / total * 100).toInt().coerceIn(0, 100) else 0))
+        }
     }
     private fun updateRelayPolling() {
         relaySchedule = RelayPollSchedule()
@@ -448,30 +508,47 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             val path = settings.text("fileStoragePath").ifEmpty { "/storage/emulated/0/Download/Hinge" }
             val relay=Relay(config,identity)
             val journal=withContext(storage){val file=File(activity.filesDir,"compose-relay-received.json");if(atomicExists(file))JSONObject(atomicRead(file)).toMap().mapValues{it.value.toString()}.toMutableMap() else mutableMapOf<String,String>()}
-            if (history.any { it.text("status") == "awaitingPickup" }) {
+            if (history.any { it.waitingForReceipt() }) {
                 for (receipt in relay.receipts(schedule)) {
-                    val key="cloud-upload-${receipt.text("transferId")}"
-                    val record = history.firstOrNull { it.text("id") == key }
-                    if (record?.text("status") == "transferring") continue
-                    if (record != null) {
-                        history = history.map { if (it.text("id") == key) it + mapOf("status" to "completed", "updatedAt" to Instant.now().toString()) else it }
-                        if (!persistHistory()) continue
-                        active = true
+                    val id = receipt.text("transferId")
+                    val key = "cloud-upload-$id"
+                    val row = history.firstOrNull { it.text("id") == key } ?: continue
+                    if (!row.waitingForReceipt()) continue
+                    val destination = row.text("deviceId")
+                    if (destination.isNotEmpty() && receipt.text("receiverRelayDeviceId") != RelayCrypto.id(relay.secret, destination)) continue
+                    history = history.map { if (it.text("id") == key) it + mapOf("status" to "completed",
+                        "saveConfirmed" to true, "updatedAt" to Instant.now().toString()) else it }
+                    if (!persistHistory()) continue
+                    active = true
+                    relay.deleteReceipt(id)
+                }
+                if (schedule.receiptsCursor == null) {
+                    val now = Instant.now().epochSecond
+                    val remaining = history.map { row ->
+                        if (row.waitingForReceipt() && row.number("expiresAt") in 1L..now)
+                            row + mapOf("status" to "unconfirmed", "expiresAt" to 0L, "error" to "已过期，未收到回执")
+                        else row
                     }
-                    relay.deleteReceipt(receipt.text("transferId"))
+                    if (remaining != history) { history = remaining; persistHistory() }
                 }
             }
-            relay.receive(File(path),trusted,journal,schedule,fileReady={id,file->
-                journal[id]=file.path
-                withContext(storage){atomicWrite(File(activity.filesDir,"compose-relay-received.json"),JSONObject(journal).toString())}
-                withContext(Dispatchers.Main){
+            val senders = mutableMapOf<String, String>()
+            relay.receive(File(path), trusted, journal, schedule, fileReady = { id, file ->
+                journal[id] = file.path
+                withContext(storage) { atomicWrite(File(activity.filesDir, "compose-relay-received.json"), JSONObject(journal).toString()) }
+                withContext(Dispatchers.Main) {
                     active = true
-                    relayProgress(id,file.name,file.length(),file.length(),"completed","receive",file.path)
+                    val sender = senders[id].orEmpty()
+                    relayProgress(id, file.name, file.length(), file.length(), "completed", "receive", file.path, sender, computerName(sender))
                     offerReceivedFile(receivedFilePrompt(history.firstOrNull { it.text("id") == "cloud-download-$id" }.orEmpty(), foreground))
-                    api.call("showFileReceivedNotification",mapOf("path" to file.path))
+                    api.call("showFileReceivedNotification", mapOf("path" to file.path))
                 }
-            }) { id, name, bytes, total, stage ->
-                withContext(Dispatchers.Main) { relayProgress(id, name, bytes, total, stage, "receive") }
+            }, destinationFor = { mime, name -> HingeNativeConnectionBroker.receiveDirectory(activity, mime, name) },
+                onSender = { id, device -> senders[id] = device }) { id, name, bytes, total, stage ->
+                withContext(Dispatchers.Main) {
+                    val sender = senders[id].orEmpty()
+                    relayProgress(id, name, bytes, total, stage, "receive", deviceId = sender, deviceName = computerName(sender))
+                }
             }
             relayStatus = ""
         } catch (e: CancellationException) {
@@ -812,7 +889,9 @@ internal fun reconcileTransferHistory(rows: List<Map<String, Any?>>, active: Set
     rows.map { row ->
         val id = row.text("id")
         val status = row.text("status")
-        if ((status == "transferring" || (status == "queued" && id.startsWith("native-"))) && id !in active) {
+        if (status == "publishing") {
+            row + mapOf("status" to "unconfirmed", "error" to "上传结果待核对")
+        } else if ((status == "transferring" || (status == "queued" && id.startsWith("native-"))) && id !in active) {
             row + mapOf("status" to "failed", "error" to "应用重启后传输已中断，可重新发送")
         } else row
     }

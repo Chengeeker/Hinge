@@ -1,0 +1,194 @@
+"""Drive only the two disposable AVDs made by the transfer-check job."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import time
+import xml.etree.ElementTree as ET
+
+
+APP = "com.hinge.office"
+ACTIVITY = f"{APP}/.MainActivity"
+SCREENS = Path("build/transfer-screens")
+APK = "app/build/outputs/apk/debug/app-debug.apk"
+
+
+def digest(sample):
+    return hashlib.sha256(sample.encode()).hexdigest()
+
+
+class Phone:
+    def __init__(self, port):
+        self.serial = f"emulator-{port}"
+        self.name = f"HingeTest{port}"
+        sp.run(["avdmanager", "create", "avd", "-n", self.name, "-k", os.environ["IMAGE"]],
+               input=b"no\n", check=True)
+        self.process = sp.Popen([
+            "emulator", "-avd", self.name, "-port", str(port), "-no-snapshot", "-no-audio",
+            "-no-window", "-no-boot-anim", "-no-metrics", "-gpu", "swiftshader", "-accel", "on",
+            "-cores", "2", "-memory", "2048", "-skin", "900x2000",
+            "-camera-front", "none", "-camera-back", "none",
+        ], stdout=sp.DEVNULL)
+        self.verified = False
+
+    def adb(self, *args, timeout=20):
+        return sp.check_output(["adb", "-s", self.serial, *args], timeout=timeout).decode().strip()
+
+    def ready(self):
+        self.adb("wait-for-device", timeout=150)
+        until = time.monotonic() + 150
+        while self.adb("shell", "getprop sys.boot_completed") != "1":
+            if time.monotonic() > until or self.process.poll() is not None:
+                raise RuntimeError(f"{self.serial} did not boot")
+            time.sleep(2)
+        assert self.adb("emu", "avd", "name").splitlines()[0] == self.name
+        assert self.adb("shell", "getprop ro.kernel.qemu") == "1"
+        self.verified = True
+        self.adb("shell", "wm size 900x2000; wm density 360; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+        self.adb("shell", "cmd wifi connect-network AndroidWifi open")
+        result = self.adb("install", "--no-streaming", APK, timeout=90)
+        assert "Success" in result, result
+        print(self.name, self.adb("shell", "ip -4 addr show wlan0"))
+
+    def capture(self, label):
+        assert self.verified
+        image = sp.check_output(["adb", "-s", self.serial, "exec-out", "screencap", "-p"], timeout=12)
+        assert image.startswith(b"\x89PNG")
+        (SCREENS / f"{label}.png").write_bytes(image)
+
+    def find(self, pattern, seconds=25):
+        until = time.monotonic() + seconds
+        texts = []
+        while time.monotonic() < until:
+            xml = self.adb("shell", "-tt", "uiautomator dump /dev/tty")
+            if "<hierarchy" not in xml or "</hierarchy>" not in xml:
+                time.sleep(0.4)
+                continue
+            root = ET.fromstring(xml[xml.index("<hierarchy"):xml.index("</hierarchy>") + 12])
+            nodes = [n for n in root.iter("node") if n.get("package") == APP and n.get("text")]
+            texts = [n.get("text") for n in nodes]
+            matches = [n for n in nodes if re.fullmatch(pattern, n.get("text"))]
+            if len(matches) == 1:
+                return matches[0]
+            time.sleep(0.4)
+        raise AssertionError(f"{self.name} expected one {pattern!r}, saw {texts}")
+
+    def tap(self, pattern):
+        node = self.find(pattern)
+        x, y, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+        assert 0 <= x < right <= 900 and 0 <= y < bottom <= 2000
+        self.adb("shell", f"input tap {(x + right) // 2} {(y + bottom) // 2}")
+        time.sleep(0.5)
+
+    def share(self, text):
+        self.adb("shell", f"am start -W -a android.intent.action.SEND -t text/plain "
+                          f"--es android.intent.extra.TEXT {text} -n {ACTIVITY}")
+
+    def files(self):
+        lines = self.adb("shell", r"find /sdcard/Download/Hinge -type f -exec sha256sum {} \;")
+        return {name.strip(): sha for sha, name in (s.split(maxsplit=1) for s in lines.splitlines())}
+
+    def close(self):
+        if self.verified:
+            self.adb("emu", "kill")
+        elif self.process.poll() is None:
+            self.process.terminate()
+
+
+def nearby(sender, receiver, sample, *, again=False, reject=False):
+    print("Nearby", sample)
+    receiver.tap("继续接收" if again else "接收附近文件")
+    label = receiver.find(r"设备码 [0-9A-Fa-f]{8}").get("text")
+    sender.share(sample)
+    sender.find(label)
+    if not again:
+        receiver.capture(sample + "-visible")
+        sender.capture(sample + "-choose")
+    sender.tap(label)
+    code = r"\d{3} \d{3}"
+    assert sender.find(code).get("text") == receiver.find(code).get("text")
+    if not again:
+        sender.capture(sample + "-wait")
+        receiver.capture(sample + "-confirm")
+    if reject:
+        before = receiver.files()
+        receiver.tap("拒绝")
+        sender.find("分享未完成")
+        sender.capture(sample + "-declined")
+        assert before == receiver.files()
+    else:
+        receiver.tap("接收")
+        receiver.find("已保存到本机")
+        sender.find("对方已保存")
+        assert list(receiver.files().values()).count(digest(sample)) == 1
+        receiver.capture(sample + "-saved")
+        sender.capture(sample + "-delivered")
+    sender.tap("关闭")
+
+
+def desktop(phone):
+    print("Testing desktop protocol in both directions")
+    phone.share("hinge-to-desktop")
+    phone.find("发送到")
+    port = phone.adb("forward", "tcp:0", "tcp:52831")
+    assert port.isdigit()
+    peer = Path(__file__).parent / "bin/Release/net8.0/TransferPeer.dll"
+    proc = sp.Popen(["dotnet", str(peer), port])
+    try:
+        phone.find("测试电脑")
+        phone.capture("pc-choose")
+        phone.tap("测试电脑")
+        phone.find("对方已保存")
+        phone.capture("pc-sent")
+        assert proc.wait(timeout=80) == 0
+        saved = phone.files()
+        ordinary = [v for k, v in saved.items() if "/Test/" not in k and "from-desktop" in k]
+        assert sorted(ordinary) == sorted(map(digest, ["ordinary-one", "ordinary-two"])), saved
+        explicit = {Path(k).name: v for k, v in saved.items() if "/Test/" in k}
+        assert explicit == {"from-desktop.txt": digest("replace"),
+                            "from-desktop (1).txt": digest("keep")}, saved
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        phone.adb("forward", "--remove", f"tcp:{port}")
+
+
+def main():
+    if os.getenv("GITHUB_ACTIONS") != "true" or not os.getenv("ANDROID_AVD_HOME"):
+        raise SystemExit("Run via the Transfer end-to-end check workflow.")
+    SCREENS.mkdir(parents=True, exist_ok=True)
+    sp.run(["adb", "start-server"], check=True)
+    assert not sp.check_output(["adb", "devices"]).decode().strip().splitlines()[1:]
+    phones = []
+    try:
+        for port in (5564, 5566):
+            phones.append(Phone(port))
+            time.sleep(4)
+        a, b = phones
+        for phone in phones:
+            phone.ready()
+        b.adb("shell", f"am start -W -n {ACTIVITY} -a android.intent.action.MAIN")
+        b.find("接收附近文件")
+        b.capture("home")
+        nearby(a, b, "first")
+        nearby(a, b, "second", again=True)
+        assert sorted(b.files().values()) == sorted(map(digest, ["first", "second"]))
+        b.tap("关闭")
+        a.adb("shell", f"am start -W -n {ACTIVITY} -a android.intent.action.MAIN")
+        nearby(b, a, "reverse")
+        nearby(b, a, "declined", again=True, reject=True)
+        desktop(b)
+        print("Passed nearby, repeat, collision, reverse, refusal and desktop transfer checks.")
+    except Exception:
+        for phone in phones:
+            if phone.verified:
+                phone.capture(phone.name + "-failure")
+        raise
+    finally:
+        for phone in phones:
+            phone.close()
+
+
+if __name__ == "__main__":
+    main()

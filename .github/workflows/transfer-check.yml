@@ -1,0 +1,58 @@
+name: Transfer end-to-end check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/transfer-check.yml'
+      - '.github/tests/transfer/**'
+
+permissions:
+  contents: read
+
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      IMAGE: 'system-images;android-35;google_apis;x86_64'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.8.2'
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-37.2 build-tools;36.0.0 platform-tools emulator ${{ env.IMAGE }}'
+          log-accepted-android-sdk-licenses: false
+      - name: Build the test app and the desktop protocol peer
+        run: |
+          dotnet build .github/tests/transfer/TransferPeer.csproj --configuration Release
+          gradle :app:assembleDebug --console=plain --no-daemon
+      - name: Test on two fresh Android devices
+        run: |
+          sudo chgrp "$(id -g)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/transfer-avds"
+          mkdir "$ANDROID_AVD_HOME"
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          emulator -version
+          python3 -u .github/tests/transfer/nearby.py
+      - name: Keep only test screens
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hinge-transfer-screens
+          path: build/transfer-screens/*.png
+          retention-days: 7
+          if-no-files-found: warn

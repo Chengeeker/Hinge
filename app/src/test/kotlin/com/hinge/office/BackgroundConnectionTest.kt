@@ -65,7 +65,7 @@ class BackgroundConnectionTest {
         }
     }
 
-    @Test fun temporaryPortConflictRestoresListeningWithoutReopeningTheApp() {
+    @Test fun receiveCoreRecoversTemporaryPortConflictWithoutReopeningTheApp() {
         val port = ServerSocket(0).use { busy ->
             set(broker, "listenPort", busy.localPort)
             broker.start()
@@ -82,7 +82,7 @@ class BackgroundConnectionTest {
         assertEquals(false, broker.listenerStatus()["retrying"])
     }
 
-    @Test fun networkSwitchDiscardsAnOlderRetryAndKeepsTheNewListener() {
+    @Test fun receiveCoreNetworkSwitchDiscardsAnOlderRetryAndKeepsTheNewListener() {
         val retry = ServerSocket(0).use { busy ->
             set(broker, "listenPort", busy.localPort)
             broker.start()
@@ -98,7 +98,7 @@ class BackgroundConnectionTest {
         assertEquals(false, broker.listenerStatus()["retrying"])
     }
 
-    @Test fun stoppingServiceCancelsScheduledBind() {
+    @Test fun receiveCoreStoppingServiceCancelsScheduledBind() {
         ServerSocket(0).use { busy ->
             set(broker, "listenPort", busy.localPort)
             broker.start()

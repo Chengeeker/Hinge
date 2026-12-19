@@ -11,6 +11,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.*
@@ -248,6 +250,39 @@ class PhoneShareUiTest {
             } }
             compose.onNodeWithText("确认取消").performClick()
             compose.runOnIdle { assertEquals(listOf("1"), cancelled) }
+        } finally { model.close() }
+    }
+
+    @Test fun narrowHomeKeepsBothActionsReadableWithoutShrinkingSystemText() {
+        val model = HingeModel(org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
+        var scale by mutableFloatStateOf(1f)
+        try {
+            compose.setContent {
+                val colors = originalPalette(0xff6750a4L, dark = false)
+                CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
+                    MaterialTheme(colorScheme = colors, typography = hingeTypography(0, colors, 0)) {
+                        Surface(Modifier.fillMaxSize()) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp)) { PhoneActions(model) {} }
+                        }
+                    }
+                }
+            }
+            for (size in listOf(1f, 1.5f, 2f)) {
+                compose.runOnIdle { scale = size }
+                val positions = listOf("发送文件", "接收附近文件").map { label ->
+                    val node = compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+                    val text = layouts.single()
+                    assertEquals(1, text.lineCount)
+                    assertFalse(text.hasVisualOverflow)
+                    assertEquals(size, text.layoutInput.density.fontScale, .01f)
+                    node.fetchSemanticsNode().boundsInRoot
+                }
+                if (size == 1f) assertEquals(positions[0].top, positions[1].top, 1f)
+                if (size == 1.5f) capture("large")
+                if (size == 2f) assertTrue(positions[1].top >= positions[0].bottom)
+            }
         } finally { model.close() }
     }
 

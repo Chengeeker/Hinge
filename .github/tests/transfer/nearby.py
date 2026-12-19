@@ -222,7 +222,16 @@ def main():
         nearby(b, a, "reverse")
         nearby(b, a, "declined", again=True, reject=True)
         desktop(b)
-        print("Passed nearby, repeat, collision, reverse, refusal and desktop transfer checks.")
+        # Exercise the actual sheet and home actions at 320 dp and large system type.
+        a.adb("shell", "wm size 720x1600; settings put system font_scale 1.5")
+        time.sleep(2)
+        a.adb("shell", f"am start -W -n {ACTIVITY} -a android.intent.action.MAIN")
+        send = a.find("发送文件")
+        receive = a.find("接收附近文件")
+        assert int(re.findall(r"\d+", send.get("bounds"))[3]) <= int(re.findall(r"\d+", receive.get("bounds"))[1])
+        a.capture("large-home")
+        nearby(b, a, "large")
+        print("Passed nearby, repeat, collision, reverse, refusal, desktop and large font transfer checks.")
     except Exception:
         for phone in phones:
             if phone.verified:

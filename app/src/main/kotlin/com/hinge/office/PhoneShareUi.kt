@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package com.hinge.office
 
 import android.content.Intent
@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -63,12 +65,28 @@ import androidx.compose.ui.unit.dp
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         if (it.isNotEmpty()) model.phone.prepare(it, external = false)
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    val receiveLabel = "接收附近文件"
+    val inset = 8.dp
+    val gap = 12.dp
+    @Composable fun Actions(modifier: Modifier) {
         HingeFilledButton(onClick = {
             runCatching { picker.launch(arrayOf("*/*")) }.onFailure { model.message = "找不到系统文件选择器" }
-        }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) { Text("发送文件") }
-        HingeTonalButton(onClick = { model.phone.receive() }, modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(8.dp)) { Text("接收附近文件") }
+        }, modifier = modifier, contentPadding = PaddingValues(inset)) { Text("发送文件") }
+        HingeTonalButton(onClick = { model.phone.receive() }, modifier = modifier,
+            contentPadding = PaddingValues(inset)) { Text(receiveLabel) }
+    }
+    // Measure the longer label with the active font and the actual pane width.
+    val label = rememberTextMeasurer(cacheSize = 1).measure(receiveLabel,
+        style = MaterialTheme.typography.labelLarge, softWrap = false)
+    val minActionWidth = with(LocalDensity.current) { label.size.width.toDp() } + inset * 2
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= minActionWidth * 2 + gap) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Actions(Modifier.weight(1f))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Actions(Modifier.fillMaxWidth()) }
+        }
     }
     Spacer(Modifier.height(8.dp))
     Text("接收时附近手机可发现我，最多 10 分钟。", style = MaterialTheme.typography.bodySmall,
@@ -100,7 +118,7 @@ import androidx.compose.ui.unit.dp
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (items.size > 1) TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
                     Text(if (expanded) "收起" else "展开清单")
                 }
@@ -297,8 +315,10 @@ import androidx.compose.ui.unit.dp
                             Text("请当面确认来源，陌生设备无法验证身份。")
                             Text(request.items.first().name, style = MaterialTheme.typography.titleMedium)
                             Text("共 ${share.allianceCount} 个文件 · ${formatBytes(request.items.first().size)}")
+                            Text("保存到手机设置的分类接收目录")
                         } else {
                             PhoneConfirmation(request, share.code)
+                            share.receivePaths.forEach { path -> Text("保存到 $path", style = MaterialTheme.typography.bodySmall) }
                             if (request.verifiedId != null) Row(Modifier.fillMaxWidth()
                                 .toggleable(trust, role = Role.Checkbox, onValueChange = { trust = it })
                                 .heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -310,8 +330,6 @@ import androidx.compose.ui.unit.dp
                                 }
                             }
                         }
-                        if (share.allianceCount > 0) Text("保存到手机设置的分类接收目录")
-                        else share.receivePaths.forEach { path -> Text("保存到 $path", style = MaterialTheme.typography.bodySmall) }
                     }
                     PhoneStage.Desktop -> {
                         val current = share.files.firstOrNull()
@@ -382,8 +400,8 @@ import androidx.compose.ui.unit.dp
                 }
                 if (share.receiving && !share.fromTile && receiveHelp) PhoneHotspot(stage == PhoneStage.Visible)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 if (stage == PhoneStage.Confirm) {
                     TextButton(onClick = { share.decide(false) }) { Text("拒绝") }
                     HingeFilledButton(onClick = { share.decide(true, trust) }) { Text("接收") }

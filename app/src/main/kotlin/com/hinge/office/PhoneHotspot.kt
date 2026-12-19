@@ -134,11 +134,6 @@ internal fun hotspotPermissions(api: Int): Array<String> = when {
 
 @Composable
 internal fun PhoneHotspot(showControls: Boolean) {
-    var expanded by remember { mutableStateOf(false) }
-    if (!expanded) {
-        if (showControls) TextButton(onClick = { expanded = true }) { Text("没有共同 Wi-Fi？") }
-        return
-    }
     if (Build.VERSION.SDK_INT < 26) {
         if (showControls) Text("请在一部手机上开启个人热点，让另一部连接后回到 Hinge。")
         return

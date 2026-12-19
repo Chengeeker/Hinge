@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.dp
     var radio by remember(target) { mutableStateOf<RadioPeer?>(null) }
     PhoneTitle(target.name)
     ShareFiles(share.files.map { PhoneItem(it.text("name"), it.number("sizeBytes"), it.text("mimeType")) }, share)
-    PhoneRadioPanel(model, false) { radio = it }
+    PhoneRadioPanel(model, false, showHelp = lan == null) { radio = it }
     if (lan == null && radio == null) {
         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
         Text("正在查找这台手机，请让对方打开「接收附近文件」。", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -117,7 +117,7 @@ import androidx.compose.ui.unit.dp
     items: List<PhoneItem>, phones: List<PhoneTarget>, ready: List<ShareRow>, recent: List<ShareRow>,
     error: String, relay: Boolean, onPhone: (PhoneTarget) -> Unit, onDesktop: (String) -> Unit,
     retry: () -> Unit, wifi: () -> Unit, edit: PhoneShare? = null,
-    connect: (() -> Unit)? = null, radio: (@Composable () -> Boolean)? = null,
+    connect: (() -> Unit)? = null, radio: (@Composable (Boolean) -> Boolean)? = null,
 ) {
     ShareFiles(items, edit)
     val desktops = desktopShareTargets(ready, recent)
@@ -166,16 +166,20 @@ import androidx.compose.ui.unit.dp
             }
         }
     }
-    val hasRadioTargets = radio?.invoke() ?: false
+    var connectionHelp by remember { mutableStateOf(false) }
+    val showHelp = connectionHelp || error.isNotBlank()
+    val hasRadioTargets = radio?.invoke(showHelp) ?: false
     if (phones.isEmpty() && !hasRadioTargets) {
         Text(error.ifBlank { "让对方在 Hinge 首页点「接收附近文件」，并保持页面打开。" },
             color = if (error.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
         if (error.isBlank()) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
-        Row {
-            if (error.isNotEmpty()) TextButton(onClick = retry) { Text("重试") }
-            TextButton(onClick = wifi) { Text("连接 Wi-Fi 或热点") }
-        }
+        if (error.isNotEmpty()) TextButton(onClick = retry) { Text("重试") }
     }
+    if (showHelp) {
+        Text("两台手机可连接同一 Wi-Fi，或让接收方在「对方找不到我？」里开启临时热点。",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = wifi) { Text("连接 Wi-Fi 或热点") }
+    } else TextButton(onClick = { connectionHelp = true }) { Text("找不到目标手机？") }
     if (desktops.isEmpty() && connect != null) Computers()
 }
 
@@ -210,6 +214,7 @@ import androidx.compose.ui.unit.dp
     var restart by remember { mutableIntStateOf(0) }
     var openError by remember(stage) { mutableStateOf("") }
     var trust by remember(share.offer) { mutableStateOf(false) }
+    var receiveHelp by remember(share) { mutableStateOf(false) }
     val initialized = model.initialized
     var offline by remember { mutableStateOf<String?>(null) }
     val dispatches = if (share.desktopResults.isEmpty()) emptyList() else share.desktopRows(model.history)
@@ -263,7 +268,7 @@ import androidx.compose.ui.unit.dp
                             else share.desktop(id)
                         }, { restart++ },
                         { runCatching { model.activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } },
-                        edit = share, connect = connect, radio = { PhoneRadioPanel(model, false) })
+                        edit = share, connect = connect, radio = { help -> PhoneRadioPanel(model, false, showHelp = help) })
                     PhoneStage.Visible -> {
                         PhoneTitle(model.identity.text("name"))
                         if (share.pin.isNotEmpty()) Text("设备码 ${share.pin.take(8)}", color = MaterialTheme.colorScheme.primary,
@@ -274,9 +279,12 @@ import androidx.compose.ui.unit.dp
                             Text(PhoneTileSession.state().detail, color = MaterialTheme.colorScheme.primary)
                         } else {
                             Text("让对方点「发送文件」或从系统分享至 Hinge，再选择这台手机。切到后台会暂停发现。")
-                            PhoneRadioPanel(model, true)
                         }
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (!share.fromTile) {
+                            if (!receiveHelp) TextButton(onClick = { receiveHelp = true }) { Text("对方找不到我？") }
+                            PhoneRadioPanel(model, true, showHelp = receiveHelp)
+                        }
                     }
                     PhoneStage.Connecting -> {
                         Text(share.connection)
@@ -372,7 +380,7 @@ import androidx.compose.ui.unit.dp
                     }
                     else -> HingeLinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                if (share.receiving && !share.fromTile) PhoneHotspot(stage == PhoneStage.Visible)
+                if (share.receiving && !share.fromTile && receiveHelp) PhoneHotspot(stage == PhoneStage.Visible)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically) {

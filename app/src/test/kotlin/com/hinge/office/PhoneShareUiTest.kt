@@ -96,7 +96,11 @@ class PhoneShareUiTest {
         }
         compose.onNodeWithText("项目资料.pdf").assertIsDisplayed()
         compose.onNodeWithText("连接电脑").assertExists()
+        compose.onNodeWithText("连接 Wi-Fi 或热点").assertDoesNotExist()
         capture("empty")
+        compose.onNodeWithText("找不到目标手机？").performClick()
+        compose.onNodeWithText("连接 Wi-Fi 或热点").assertExists()
+        compose.runOnIdle { assertEquals(0, connect) }
         compose.onNodeWithText("连接电脑").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(1, connect) }
     }

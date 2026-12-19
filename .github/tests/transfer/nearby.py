@@ -103,8 +103,13 @@ def nearby(sender, receiver, sample, *, again=False, reject=False):
     sender.share(sample)
     sender.find(label)
     if not again:
+        receiver.find("对方找不到我？")
         receiver.capture(sample + "-visible")
         sender.capture(sample + "-choose")
+        if sample == "first":
+            receiver.tap("对方找不到我？")
+            receiver.find("开启临时热点")
+            receiver.capture("first-help")
     sender.tap(label)
     code = r"\d{3} \d{3}"
     assert sender.find(code).get("text") == receiver.find(code).get("text")

@@ -130,7 +130,9 @@ internal class PhonePreferences(context: Context) {
         dismissButton = { TextButton(onClick = { prompt = false }) { Text("取消") } })
 }
 
-@Composable internal fun PhoneRadioPanel(model: HingeModel, receiving: Boolean, picked: ((RadioPeer?) -> Unit)? = null): Boolean {
+@Composable internal fun PhoneRadioPanel(
+    model: HingeModel, receiving: Boolean, showHelp: Boolean, picked: ((RadioPeer?) -> Unit)? = null,
+): Boolean {
     val context = model.activity
     val share = model.phone
     val options = share.preferences
@@ -161,12 +163,14 @@ internal class PhonePreferences(context: Context) {
             error = (e as? java.io.IOException)?.message ?: "蓝牙或 Wi-Fi 直连不可用，可使用同一 Wi-Fi"
         }
     }
+    // An already-authorized scan remains active while troubleshooting controls are collapsed.
+    if (!showHelp && (!allowed || error.isNotEmpty())) return false
     val nearby = rows.withoutDuplicates(share.targets)
     if (!allowed) {
         if (revision > 0) Text("未开启直连，仍可通过同一 Wi-Fi 互传。", style = MaterialTheme.typography.bodyMedium)
         Row {
             TextButton(onClick = { request.launch(permissions) }) {
-                Text(if (revision == 0) "不在同一网络？尝试直连" else "允许直连")
+                Text(if (revision == 0) "尝试附近直连" else "允许直连")
             }
             if (revision > 0) TextButton(onClick = { runCatching {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -182,7 +186,7 @@ internal class PhonePreferences(context: Context) {
             }
         }
     } else if (receiving) {
-        Text(if (options.alliance) "蓝牙直连已开启 · 互传联盟可见" else "蓝牙直连已开启，无需连接同一 Wi-Fi。",
+        Text(if (options.alliance) "附近直连已开启 · 互传联盟可见" else "附近直连已开启，无需连接同一 Wi-Fi。",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     val direct = share.shortcut

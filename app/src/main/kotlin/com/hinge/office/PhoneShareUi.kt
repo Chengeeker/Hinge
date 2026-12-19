@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -66,18 +67,23 @@ import androidx.compose.ui.unit.dp
         if (it.isNotEmpty()) model.phone.prepare(it, external = false)
     }
     val receiveLabel = "接收附近文件"
+    val labelStyle = MaterialTheme.typography.labelLarge
     val inset = 8.dp
     val gap = 12.dp
     @Composable fun Actions(modifier: Modifier) {
         HingeFilledButton(onClick = {
             runCatching { picker.launch(arrayOf("*/*")) }.onFailure { model.message = "找不到系统文件选择器" }
-        }, modifier = modifier, contentPadding = PaddingValues(inset)) { Text("发送文件") }
+        }, modifier = modifier, contentPadding = PaddingValues(inset)) {
+            Text("发送文件", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = labelStyle)
+        }
         HingeTonalButton(onClick = { model.phone.receive() }, modifier = modifier,
-            contentPadding = PaddingValues(inset)) { Text(receiveLabel) }
+            contentPadding = PaddingValues(inset)) {
+            Text(receiveLabel, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = labelStyle)
+        }
     }
     // Measure the longer label with the active font and the actual pane width.
     val label = rememberTextMeasurer(cacheSize = 1).measure(receiveLabel,
-        style = MaterialTheme.typography.labelLarge, softWrap = false)
+        style = labelStyle, softWrap = false)
     val minActionWidth = with(LocalDensity.current) { label.size.width.toDp() } + inset * 2
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxWidth >= minActionWidth * 2 + gap) {

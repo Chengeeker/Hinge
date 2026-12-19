@@ -274,9 +274,11 @@ class PhoneShareUiTest {
                     val layouts = mutableListOf<TextLayoutResult>()
                     node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
                     val text = layouts.single()
-                    assertEquals(1, text.lineCount)
-                    assertFalse(text.hasVisualOverflow)
-                    assertEquals(size, text.layoutInput.density.fontScale, .01f)
+                    val detail = "$label at $size, ${text.size} within ${text.layoutInput.constraints}, " +
+                        "paragraph ${text.multiParagraph.width} × ${text.multiParagraph.height}"
+                    assertEquals(detail, 1, text.lineCount)
+                    assertFalse(detail, text.hasVisualOverflow)
+                    assertEquals(detail, size, text.layoutInput.density.fontScale, .01f)
                     node.fetchSemanticsNode().boundsInRoot
                 }
                 if (size == 1f) assertEquals(positions[0].top, positions[1].top, 1f)

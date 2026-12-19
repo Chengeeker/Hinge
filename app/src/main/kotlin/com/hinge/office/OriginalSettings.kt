@@ -59,7 +59,13 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
     val connected=page=="已连接的机型"
     var diagnostics by remember { mutableStateOf(false) }
     var listener by remember{mutableStateOf<Map<String,Any?>>(emptyMap())}
-    LaunchedEffect(model.initialized,model.foreground){model.run{listener=model.api.call("nativeListenerStatus").asMap()}}
+    LaunchedEffect(model.initialized, model.foreground, model.listenerRevision) {
+        try {
+            listener = model.api.call("nativeListenerStatus").asMap()
+        } catch (error: NativeFailure) {
+            listener = mapOf("error" to error.message)
+        }
+    }
     OriginalPage(model.settings["floatingCapsuleNavigation"]==true) {
         Row(verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)){OriginalSection(if (connected) "已连接的电脑" else "连接电脑",if(connected)"可接收文件的电脑" else "电脑打开 Hinge，两端连接同一 Wi-Fi 或热点")}
@@ -71,11 +77,36 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(12.dp))
         }
-        if (!connected && (diagnostics || model.discoveryError.isNotEmpty() || listener.text("error").isNotEmpty())) {
-            if(model.discoveryError.isNotEmpty())OriginalError("发现服务异常","${model.discoveryError}\n请检查系统防火墙是否允许 UDP 52830。")
-            if(listener.text("error").isNotEmpty())OriginalError("会话监听异常","${listener.text("error")}\n电脑无法被手机连接时，请确认 TCP 52831 已放行，并且没有同时运行旧版本客户端。")
-            OriginalCard{OriginalRow(if(model.discoveryListening)"正在监听局域网发现" else "发现服务未监听标准端口",if(model.discoveryListening)"每 3 秒发送广播，并每 10 秒补充探测当前 Wi-Fi 子网。" else "当前只能发送探测，无法接收设备回应；这通常是端口冲突或系统权限问题。",if(model.discoveryListening)"Symbols.wifi_rounded" else "Symbols.wifi_off_rounded",iconColor=MaterialTheme.colorScheme.primary)}
-            OriginalCard{OriginalRow(if(listener["listening"]==true)"正在监听设备会话" else "设备会话未监听",if(listener["listening"]==true)"TCP 52831 可接受手机主动连接。" else "手机发现电脑后仍连接超时，通常是端口被占用或防火墙未放行。",if(listener["listening"]==true)"Symbols.link_rounded" else "Symbols.link_off_rounded",iconColor=MaterialTheme.colorScheme.primary)}
+        val recovering = listener["retrying"] == true
+        if (!connected && listener.text("error").isNotEmpty()) {
+            if (recovering) {
+                Text("正在恢复电脑连接…", style = MaterialTheme.typography.bodyMedium)
+            } else {
+                OriginalCard {
+                    OriginalRow("手机暂时无法接收电脑连接", "检查是否有其他应用占用了连接端口。",
+                        "Symbols.link_off_rounded", trailing = {
+                            TextButton(onClick = { model.run { model.api.call("wakeConnection") } }) { Text("重试") }
+                        })
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        if (!connected && (diagnostics || model.discoveryError.isNotEmpty())) {
+            if (model.discoveryError.isNotEmpty()) OriginalError("发现服务异常", model.discoveryError)
+            if (diagnostics && listener.text("error").isNotEmpty()) {
+                OriginalError("TCP 52831 监听异常", listener.text("error"))
+            }
+            OriginalCard {
+                OriginalRow(if (model.discoveryListening) "正在监听局域网发现" else "发现服务未监听标准端口",
+                    if (model.discoveryListening) "每 3 秒发送广播，并每 10 秒补充探测当前 Wi-Fi 子网。" else "请检查 UDP 52830 是否被占用。",
+                    if (model.discoveryListening) "Symbols.wifi_rounded" else "Symbols.wifi_off_rounded", iconColor = MaterialTheme.colorScheme.primary)
+            }
+            val listening = listener["listening"] == true
+            OriginalCard {
+                OriginalRow(if (listening) "正在监听设备会话" else "设备会话未监听",
+                    if (listening) "手机可通过 TCP 52831 接收电脑连接。" else if (recovering) "正在重新监听 TCP 52831。" else "请检查手机上的 TCP 52831 端口。",
+                    if (listening) "Symbols.link_rounded" else "Symbols.link_off_rounded", iconColor = MaterialTheme.colorScheme.primary)
+            }
             Spacer(Modifier.height(16.dp))
         }
         val trusted=model.recentDevices.map{it.text("deviceId")}.toSet()

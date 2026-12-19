@@ -132,10 +132,43 @@ def nearby(sender, receiver, sample, *, again=False, reject=False):
     sender.tap("关闭")
 
 
+def rejoin_wifi(phone):
+    # Keep the same process and the open send sheet across a real network change.
+    assert phone.verified and phone.adb("shell", "getprop ro.kernel.qemu") == "1"
+    pid = phone.adb("shell", f"pidof {APP}")
+    assert pid
+    phone.adb("shell", "svc wifi disable")
+    for _ in range(20):
+        if "inet " not in phone.adb("shell", "ip -4 addr show wlan0 2>/dev/null || true"):
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("Wi-Fi did not disconnect")
+    phone.adb("shell", "svc wifi enable")
+    time.sleep(2)
+    phone.adb("shell", "cmd wifi connect-network AndroidWifi open")
+    for _ in range(30):
+        if "inet " in phone.adb("shell", "ip -4 addr show wlan0 2>/dev/null || true"):
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("Wi-Fi did not reconnect")
+    phone.tap("连接电脑")
+    phone.find("已保留 1 项，连接好或返回后继续选择收件人。")
+    phone.tap("连接诊断")
+    phone.find("正在监听设备会话")
+    phone.capture("pc-reconnected")
+    phone.adb("shell", "input keyevent KEYCODE_BACK")
+    phone.find("发送到")
+    assert phone.adb("shell", f"pidof {APP}") == pid
+    print("Verified Wi-Fi rejoin with the same process and retained selection.")
+
+
 def desktop(phone):
     print("Testing desktop protocol in both directions")
     phone.share("hinge-to-desktop")
     phone.find("发送到")
+    rejoin_wifi(phone)
     port = phone.adb("forward", "tcp:0", "tcp:52831")
     assert port.isdigit()
     peer = Path(__file__).parent / "bin/Release/net8.0/TransferPeer.dll"

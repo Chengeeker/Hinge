@@ -137,6 +137,7 @@ private const val FOREGROUND_RECOVERY_GRACE_MS = 15_000L
 private const val FOREGROUND_RESUME_PROBE_MS = 5_000L
 private const val INCOMING_TRANSFER_IDLE_MS = 30_000L
 private const val FOREGROUND_RECOVERY_HEARTBEAT_INTERVAL_MS = 1_000L
+private val LISTENER_RETRY_MS = longArrayOf(250L, 1_000L, 3_000L, 10_000L, 30_000L)
 private val RECONNECT_BACKOFF_MS = longArrayOf(
     2_000L,
     5_000L,
@@ -284,6 +285,8 @@ class HingeNativeConnectionBroker(
     @Volatile
     private var listener: ServerSocket? = null
     private var listenerError: String? = null
+    private var listenerEpoch = 0L
+    private var listenerRetry: ScheduledFuture<*>? = null
     @Volatile
     private var identity: NativeIdentity? = null
     @Volatile
@@ -696,13 +699,16 @@ class HingeNativeConnectionBroker(
             "\n" + original
     }
 
-    fun listenerStatus(): Map<String, Any?> = synchronized(listenerLock) { mapOf("listening" to (listener != null), "error" to listenerError) }
+    fun listenerStatus(): Map<String, Any?> = synchronized(listenerLock) {
+        mapOf("listening" to (listener != null), "error" to listenerError, "retrying" to (listenerRetry != null))
+    }
 
     fun clearDiagnostics() = diagnostics.clear()
 
     fun emitCurrentSnapshotForFlutter() = emitSnapshot()
 
     fun revalidateForegroundSessions() {
+        ensureListener()
         connections.values.forEach { it.probeOnForeground() }
         scheduleHistoricalReconnects(0L)
     }
@@ -825,8 +831,12 @@ class HingeNativeConnectionBroker(
     fun stop() {
         if (!started.compareAndSet(true, false)) return
         diagnostics.log("connection_service_stop")
-        listener?.let { runCatching { it.close() } }
-        listener = null
+        synchronized(listenerLock) {
+            clearListenerRetryLocked()
+            listener?.let { runCatching { it.close() } }
+            listener = null
+            listenerError = null
+        }
         connections.values.toList().forEach { it.close(false) }
         connections.clear()
         transferWaiters.values.forEach { it.completeExceptionally(IllegalStateException("service_stopped")) }
@@ -843,67 +853,110 @@ class HingeNativeConnectionBroker(
         scheduler.shutdownNow()
     }
 
-    private fun ensureListener() {
+    private fun clearListenerRetryLocked() {
+        listenerEpoch++
+        listenerRetry?.cancel(false)
+        listenerRetry = null
+    }
+
+    private fun publishListenerStatus() {
+        // A screen may be showing connection help while a rebind is in flight.
+        if (HingeNativeConnectionEvents.isAttached()) {
+            HingeNativeConnectionEvents.emit(mapOf("event" to "listener_changed"))
+        }
+    }
+
+    // Called under listenerLock. Android may keep a port busy briefly after closing
+    // a server with an outstanding accept(). Use the existing service scheduler.
+    private fun listenerFailedLocked(error: Exception, attempt: Int) {
+        listener = null
+        listenerError = error.message ?: error.javaClass.simpleName
+        diagnostics.log("tcp_listener_failed", mapOf(
+            "port" to listenPort, "reason" to error.javaClass.simpleName, "attempt" to attempt,
+        ))
+        val delay = LISTENER_RETRY_MS.getOrNull(attempt)
+        if (started.get() && delay != null && error is java.io.IOException) {
+            val epoch = listenerEpoch
+            listenerRetry = scheduler.schedule({
+                synchronized(listenerLock) {
+                    if (epoch == listenerEpoch && started.get()) {
+                        listenerRetry = null
+                        ensureListener(attempt + 1)
+                    }
+                }
+            }, delay, TimeUnit.MILLISECONDS)
+        }
+        publishListenerStatus()
+    }
+
+    private fun ensureListener() = ensureListener(0)
+
+    private fun ensureListener(attempt: Int) {
         synchronized(listenerLock) {
             if (listener != null || !started.get()) return
+            clearListenerRetryLocked()
+            var candidate: ServerSocket? = null
             try {
                 val server = ServerSocket()
+                candidate = server
                 server.reuseAddress = true
                 // TCP negotiates the receive window before accept() returns.
                 runCatching { server.receiveBufferSize = BULK_SOCKET_BUFFER_SIZE }
                 server.bind(InetSocketAddress("0.0.0.0", listenPort))
                 listener = server
                 listenerError = null
+                executor.execute { acceptConnections(server) }
                 diagnostics.log("tcp_listener_started", mapOf("port" to listenPort))
-                executor.execute {
-                    while (started.get() && listener === server) {
-                        try {
-                            val socket = server.accept()
-                            tuneSocket(socket)
-                            val id = "native-${UUID.randomUUID()}"
-                            registerConnection(
-                                NativeConnection(
-                                    connectionId = id,
-                                    acceptedSocket = socket,
-                                    address = socket.inetAddress.hostAddress.orEmpty(),
-                                    // socket.port is the peer's ephemeral source
-                                    // port, not its Hinge listener port. Persisting
-                                    // it makes the next historical reconnect target
-                                    // a dead port after the first disconnect.
-                                    port = listenPort,
-                                    isOutbound = false,
-                                    remotePairingCode = "",
-                                ),
-                            )
-                        } catch (error: Exception) {
-                            if (started.get()) {
-                                diagnostics.log(
-                                    "tcp_accept_error",
-                                    mapOf("reason" to error.javaClass.simpleName),
-                                )
-                            }
-                            break
-                        }
+                publishListenerStatus()
+            } catch (error: Exception) {
+                runCatching { candidate?.close() }
+                listenerFailedLocked(error, attempt)
+            }
+        }
+    }
+
+    private fun acceptConnections(server: ServerSocket) {
+        while (started.get() && listener === server) {
+            val socket = try {
+                server.accept()
+            } catch (error: Exception) {
+                synchronized(listenerLock) {
+                    // Closing a retired socket must never invalidate its replacement.
+                    if (started.get() && listener === server) {
+                        runCatching { server.close() }
+                        diagnostics.log("tcp_accept_error", mapOf("reason" to error.javaClass.simpleName))
+                        listenerFailedLocked(error, 0)
                     }
                 }
-            } catch (error: Exception) {
-                diagnostics.log(
-                    "tcp_listener_failed",
-                    mapOf("port" to listenPort, "reason" to error.javaClass.simpleName),
-                )
-                listener = null
-                listenerError = error.message ?: error.javaClass.simpleName
+                return
+            }
+            synchronized(listenerLock) {
+                if (!started.get() || listener !== server) {
+                    runCatching { socket.close() }
+                    return
+                }
+                tuneSocket(socket)
+                registerConnection(NativeConnection(
+                    connectionId = "native-${UUID.randomUUID()}",
+                    acceptedSocket = socket,
+                    address = socket.inetAddress.hostAddress.orEmpty(),
+                    // socket.port is the peer's ephemeral source port.
+                    port = listenPort,
+                    isOutbound = false,
+                    remotePairingCode = "",
+                ))
             }
         }
     }
 
     private fun restartListener() {
         synchronized(listenerLock) {
+            clearListenerRetryLocked()
             val previous = listener
             listener = null
             runCatching { previous?.close() }
+            ensureListener()
         }
-        ensureListener()
     }
 
     private fun tuneSocket(socket: Socket) {

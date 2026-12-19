@@ -13,6 +13,8 @@ import java.io.ByteArrayOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.UUID
@@ -61,6 +63,60 @@ class BackgroundConnectionTest {
         listOf("executor", "bridgeWriteExecutor", "scheduler").forEach {
             get<ExecutorService>(broker, it).shutdownNow()
         }
+    }
+
+    @Test fun temporaryPortConflictRestoresListeningWithoutReopeningTheApp() {
+        val port = ServerSocket(0).use { busy ->
+            set(broker, "listenPort", busy.localPort)
+            broker.start()
+            assertEquals(false, broker.listenerStatus()["listening"])
+            assertEquals(true, broker.listenerStatus()["retrying"])
+            busy.localPort
+        }
+        awaitListener()
+        Socket("127.0.0.1", port).use { client ->
+            client.soTimeout = 3_000
+            assertTrue("The recovered socket must accept a new session", client.getInputStream().read() >= 0)
+        }
+        assertNull(broker.listenerStatus()["error"])
+        assertEquals(false, broker.listenerStatus()["retrying"])
+    }
+
+    @Test fun networkSwitchDiscardsAnOlderRetryAndKeepsTheNewListener() {
+        val retry = ServerSocket(0).use { busy ->
+            set(broker, "listenPort", busy.localPort)
+            broker.start()
+            get<ScheduledFuture<*>>(broker, "listenerRetry")
+        }
+        broker.onPhysicalNetworkAvailable(ShadowNetwork.newInstance(123))
+        awaitListener()
+        val current = get<ServerSocket>(broker, "listener")
+        assertTrue(retry.isDone)
+        broker.revalidateForegroundSessions()
+        assertSame(current, get<ServerSocket>(broker, "listener"))
+        assertFalse(current.isClosed)
+        assertEquals(false, broker.listenerStatus()["retrying"])
+    }
+
+    @Test fun stoppingServiceCancelsScheduledBind() {
+        ServerSocket(0).use { busy ->
+            set(broker, "listenPort", busy.localPort)
+            broker.start()
+            val pending = get<ScheduledFuture<*>>(broker, "listenerRetry")
+            broker.stop()
+            assertTrue(pending.isDone)
+        }
+        assertEquals(false, broker.listenerStatus()["listening"])
+        assertEquals(false, broker.listenerStatus()["retrying"])
+        assertNull(broker.listenerStatus()["error"])
+    }
+
+    private fun awaitListener() {
+        repeat(150) {
+            if (broker.listenerStatus()["listening"] == true) return
+            Thread.sleep(20)
+        }
+        fail("Listener did not recover: ${broker.listenerStatus()}")
     }
 
     @Test fun screenOffKeepsResponsiveSessionAndWakeLockBeyondIdleWindow() {

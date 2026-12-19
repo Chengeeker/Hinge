@@ -56,6 +56,8 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         // Replacing a path makes the old preview unsafe to open. Keep only the current copy.
         receivedFiles = (receivedFiles.filterNot { it.path == file.path } + file).takeLast(256)
     }
+    internal var listenerRevision by mutableIntStateOf(0)
+        private set
     var discoveryListening by mutableStateOf(false)
     var discoveryError by mutableStateOf("")
     var connectingDevice by mutableStateOf("")
@@ -382,6 +384,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     private fun onNative(event: Map<String, Any?>) {
         val id = event.text("connectionId")
         when (event.text("event")) {
+            "listener_changed" -> listenerRevision++
             "active_connections" -> {
                 val activeIds = (event["connectionIds"] as? List<*>).orEmpty().toSet()
                 connections = connections.filterKeys { it in activeIds }

@@ -77,7 +77,7 @@
                                        Style="{StaticResource HingeCaptionStyle}" TextWrapping="Wrap" />
                         </StackPanel>
                         <TextBlock x:Name="EmptyConnectedDevicesMessage"
-                                   Text="尚无已连接的手机。请在右侧附近设备中连接，或打开手机端 Hinge。"
+                                   Text="请在手机上打开 Hinge，再从「附近设备」中选择手机。"
                                    Style="{StaticResource HingeM3BodyVariantStyle}" TextWrapping="Wrap"
                                    Margin="4,14,4,14" />
                         <StackPanel x:Name="ConnectedDeviceCards" Spacing="12" />
@@ -129,7 +129,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Spacing="2">
                             <TextBlock Text="传输记录" Style="{StaticResource HingeSectionTitleStyle}" />
-                            <TextBlock Text="展开查看每个文件。清理记录会保留排队、传输中及待确认的任务。" Style="{StaticResource HingeCaptionStyle}" />
+                            <TextBlock Text="展开批次可取消单项排队。清理记录会保留进行中和待核对的任务。" TextWrapping="Wrap" Style="{StaticResource HingeCaptionStyle}" />
                         </StackPanel>
                         <local:HandCursorButton
                             x:Name="ClearTransferHistoryButton" AutomationProperties.AutomationId="HomePage.ClearTransferHistoryButton"

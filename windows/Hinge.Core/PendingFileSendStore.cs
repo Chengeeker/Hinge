@@ -97,6 +97,28 @@ public sealed class PendingFileSendStore
         }
     }
 
+    public bool ContainsPath(string id, string path)
+    {
+        lock (_sync)
+            return LoadLocked().Any(item => item.Id == id && item.FilePaths.Contains(path, StringComparer.OrdinalIgnoreCase));
+    }
+
+    // Called from the same UI dispatcher that claims the next row for a send, with no
+    // await between the path check and the transition to Transferring on either route.
+    public bool CancelWaitingFile(TransferHistoryRecord request, TransferHistoryStore history)
+    {
+        if (!request.CanCancelWaitingFile) return false;
+        lock (_sync)
+        {
+            var current = history.GetAll().FirstOrDefault(row => row.Id == request.Id && row.PendingId == request.PendingId &&
+                row.DeviceId == request.DeviceId && string.Equals(row.FilePath, request.FilePath, StringComparison.OrdinalIgnoreCase));
+            if (current?.CanCancelWaitingFile != true || !ContainsPath(current.PendingId, current.FilePath) ||
+                !SettlePaths(current.PendingId, new[] { current.FilePath })) return false;
+            history.Upsert(current with { State = TransferState.Cancelled, Error = "用户取消", UpdatedAtUtc = DateTimeOffset.UtcNow });
+            return true;
+        }
+    }
+
     // Prune only the marked paths. Inaccessible siblings may be on a removable drive.
     public bool SettlePaths(string id, IEnumerable<string> paths)
     {

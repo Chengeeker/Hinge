@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
 using Hinge.Core;
 
 namespace Hinge.App;
@@ -22,7 +23,7 @@ public sealed partial class HomePage : Page
     public TextBlock ConnectedDeviceCountLabel => ConnectedDevicesCount;
     public TextBlock EmptyConnectedDeviceHint => EmptyConnectedDevicesMessage;
 
-    public event EventHandler<TransferHistoryRecord>? TransferCancelRequested;
+    public event EventHandler<TransferHistoryDisplay>? TransferCancelRequested;
     public event EventHandler<TransferHistoryRecord>? TransferHistoryDeleteRequested;
     public event EventHandler? TransferHistoryClearRequested;
 
@@ -186,6 +187,8 @@ public sealed partial class HomePage : Page
             MinHeight = 64,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -226,7 +229,7 @@ public sealed partial class HomePage : Page
         row.Children.Add(details);
 
         var cancel = CreateTransferHistoryAction("取消发送", "HingeM3TonalButtonStyle", TransferHistoryCancel_Click);
-        var delete = CreateTransferHistoryAction("删除", "HingeM3TextButtonStyle", TransferHistoryDelete_Click);
+        var delete = CreateTransferHistoryAction("删除记录", "HingeM3TextButtonStyle", TransferHistoryDelete_Click);
         var more = CreateTransferHistoryAction("展开", "HingeM3TextButtonStyle", TransferHistoryDetails_Click);
         var actions = new StackPanel
         {
@@ -235,6 +238,16 @@ public sealed partial class HomePage : Page
         };
         Grid.SetColumn(actions, 2);
         row.Children.Add(actions);
+        row.SizeChanged += (_, args) =>
+        {
+            // Reserve a full line for the filename and status in compact layouts.
+            bool compact = args.NewSize.Width < 510;
+            if (compact == (Grid.GetRow(actions) == 1)) return;
+            Grid.SetRow(actions, compact ? 1 : 0);
+            Grid.SetColumn(actions, compact ? 0 : 2);
+            Grid.SetColumnSpan(actions, compact ? 3 : 1);
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+        };
 
         return new ListViewItem
         {
@@ -313,13 +326,17 @@ public sealed partial class HomePage : Page
         row.Cancel.Content = display.IsBatch ? $"取消剩余 {display.Cancellable} 项"
             : record.State == TransferState.WaitingAccept ? "取消排队" : "停止发送";
         row.Delete.Visibility = !display.IsBatch && record.CanDelete ? Visibility.Visible : Visibility.Collapsed;
-        row.Cancel.Tag = record;
+        row.Cancel.Tag = display;
         row.Delete.Tag = record;
         row.DetailsButton.Tag = display;
         row.DetailsButton.Visibility = display.IsBatch ||
             (record.Direction == TransferDirection.Receive && record.State == TransferState.Completed &&
              !string.IsNullOrEmpty(record.FilePath)) ? Visibility.Visible : Visibility.Collapsed;
         row.DetailsButton.Content = display.IsBatch ? (display.Expanded ? "收起" : "展开") : "查看位置";
+        var target = $"{record.DeviceName}，{record.FileName}";
+        AutomationProperties.SetName(row.Cancel, $"{row.Cancel.Content}，{target}");
+        AutomationProperties.SetName(row.Delete, $"删除记录，{target}");
+        AutomationProperties.SetName(row.DetailsButton, $"{row.DetailsButton.Content}，{target}");
         row.Display = display;
     }
 
@@ -337,8 +354,8 @@ public sealed partial class HomePage : Page
 
     private void TransferHistoryCancel_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: TransferHistoryRecord { CanCancel: true } record })
-            TransferCancelRequested?.Invoke(this, record);
+        if (sender is Button { Tag: TransferHistoryDisplay { Cancellable: > 0 } row })
+            TransferCancelRequested?.Invoke(this, row);
     }
 
     private void TransferHistoryDelete_Click(object sender, RoutedEventArgs e)

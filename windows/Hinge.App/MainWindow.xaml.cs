@@ -4930,9 +4930,17 @@ public sealed partial class MainWindow : Window
         RefreshTransferHistory();
     }
 
-    private void Home_TransferCancelRequested(object? sender, TransferHistoryRecord record)
+    private void Home_TransferCancelRequested(object? sender, TransferHistoryDisplay row)
     {
-        _ = CancelTransferHistoryAsync(record);
+        if (row.Child)
+        {
+            StatusText.Text = _pendingFileSendStore.CancelWaitingFile(row.Record, _transferHistoryStore)
+                ? $"已取消「{row.Record.FileName}」排队，其他文件不受影响。"
+                : "文件已开始发送或队列已变化，请查看最新记录。";
+            RefreshTransferHistory();
+            return;
+        }
+        _ = CancelTransferHistoryAsync(row.Record);
     }
 
     private void Home_TransferLocationRequested(object? sender, TransferHistoryRecord record)
@@ -8378,6 +8386,11 @@ public sealed partial class MainWindow : Window
             if (wake && FileConnection(pending.DeviceId) == null)
                 await TryWakeDeviceAsync(pending.DeviceId, token);
             token.ThrowIfCancellationRequested();
+            // While the phone woke up a user could have cancelled just one waiting file.
+            var current = _pendingFileSendStore.GetAll().FirstOrDefault(item => item.Id == pending.Id);
+            if (current == null) return null;
+            paths = paths.Intersect(current.FilePaths, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (paths.Length == 0) return null;
             var connection = FileConnection(pending.DeviceId);
             // Only use relay for the initial authorized action. Reconnect never changes the route.
             var result = connection != null
@@ -8397,7 +8410,9 @@ public sealed partial class MainWindow : Window
             }
             if (!_pendingFileSendStore.GetAll().Any(item => item.Id == pending.Id) &&
                 result.SettledPaths.Count < paths.Length) return result;
-            var remaining = paths.Except(result.SettledPaths, StringComparer.OrdinalIgnoreCase).ToArray();
+            var stillQueued = _pendingFileSendStore.GetAll().FirstOrDefault(item => item.Id == pending.Id);
+            var remaining = paths.Except(result.SettledPaths, StringComparer.OrdinalIgnoreCase)
+                .Intersect(stillQueued?.FilePaths ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase).ToArray();
             if (!_pendingFileSendStore.SettlePaths(pending.Id, result.SettledPaths))
                 _trayManager.ShowNotification("Hinge", "无法更新本地待发送队列，请检查存储状态。");
             if (remaining.Length > 0)
@@ -8409,6 +8424,7 @@ public sealed partial class MainWindow : Window
                 facts.Add(connection == null ? $"已上传 {result.Completed - result.Confirmed} 项，等待接收"
                     : $"已发出 {result.Completed - result.Confirmed} 项，对方未提供保存回执");
             if (result.Skipped > 0) facts.Add($"已跳过 {result.Skipped} 项");
+            if (result.Rejected > 0) facts.Add($"对方未能接收 {result.Rejected} 项，请查看记录");
             if (result.Unconfirmed > 0) facts.Add($"{result.Unconfirmed} 项待核对，不会自动重发");
             if (remaining.Length > 0) facts.Add($"{remaining.Length} 项等待重试");
             var message = name + " · " + string.Join("，", facts);
@@ -8522,9 +8538,10 @@ public sealed partial class MainWindow : Window
         string DestinationLabel,
         IReadOnlyList<string> SettledPaths,
         int Confirmed,
-        int Skipped = 0)
+        int Skipped = 0,
+        int Rejected = 0)
     {
-        public int Unconfirmed => SettledPaths.Count - Completed - Skipped;
+        public int Unconfirmed => SettledPaths.Count - Completed - Skipped - Rejected;
     }
 
     private void RecordSettled(TransferHistoryRecord record)
@@ -8700,7 +8717,7 @@ public sealed partial class MainWindow : Window
         foreach (var path in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (pendingId != null && !_pendingFileSendStore.GetAll().Any(item => item.Id == pendingId)) break;
+            if (pendingId != null && !_pendingFileSendStore.ContainsPath(pendingId, path)) continue;
             if (!FileRouteAllowed(deviceId) || transfer.IsCancellationRequested) break;
             var fileInfo = new FileInfo(path);
             var trusted = _trustStore.GetDevice(deviceId);
@@ -8920,6 +8937,7 @@ public sealed partial class MainWindow : Window
         }
 
         int skipped = 0;
+        int rejected = 0;
         var completed = 0;
         var failures = new List<string>();
         var settledPaths = new List<string>();
@@ -8927,7 +8945,7 @@ public sealed partial class MainWindow : Window
         foreach (var path in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (pendingId != null && !_pendingFileSendStore.GetAll().Any(item => item.Id == pendingId)) break;
+            if (pendingId != null && !_pendingFileSendStore.ContainsPath(pendingId, path)) continue;
             if (connection.EstablishedPeer is not { } remote || !FileRouteAllowed(remote.DeviceId))
                 break;
             var fileInfo = new FileInfo(path);
@@ -9080,6 +9098,18 @@ public sealed partial class MainWindow : Window
                 if (completedHistory.SaveConfirmed) confirmed++;
                 settledPaths.Add(path);
             }
+            catch (TransferRejectedException exception)
+            {
+                StopProgress();
+                RecordSettled(latestHistory with
+                {
+                    State = TransferState.Failed, FinalFailure = true,
+                    Error = exception.Message, UpdatedAtUtc = DateTimeOffset.UtcNow
+                });
+                settledPaths.Add(path);
+                rejected++;
+                failures.Add($"{fileInfo.Name}：{exception.Message}");
+            }
             catch (TransferUnconfirmedException exception)
             {
                 StopProgress();
@@ -9134,7 +9164,7 @@ public sealed partial class MainWindow : Window
             ? "手机默认目录"
             : $"手机 /{destination}";
 
-        var result = new TransferBatchResult(completed, failures, destinationLabel, settledPaths, confirmed, skipped);
+        var result = new TransferBatchResult(completed, failures, destinationLabel, settledPaths, confirmed, skipped, rejected);
         if (failures.Count == 0)
         {
             StatusText.Text = $"已发出 {completed} 项到{destinationLabel}" +

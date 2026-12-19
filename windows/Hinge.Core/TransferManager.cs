@@ -223,7 +223,7 @@ public class TransferManager : IDisposable
                 {
                     if (offer.AskIfExists && Guid.TryParseExact(rejection.ConflictToken, "D", out _))
                         acceptTcs.TrySetException(new DestinationConflictException(rejection.ConflictToken!));
-                    else acceptTcs.TrySetException(new InvalidOperationException($"手机拒绝接收，{rejection.Reason}"));
+                    else acceptTcs.TrySetException(new TransferRejectedException($"手机拒绝接收，{rejection.Reason}"));
                 }
             }
             else if (frame.Type == MessageType.FileSaveResult && saveResult != null)
@@ -273,7 +273,7 @@ public class TransferManager : IDisposable
 #endif
                 if (!accept.Accepted)
                 {
-                    throw new InvalidOperationException($"手机拒绝接收，{accept.Reason}");
+                    throw new TransferRejectedException($"手机拒绝接收，{accept.Reason}");
                 }
 
                 int fileChunkSize = ProtocolFrame.GetNegotiatedFileChunkSize(
@@ -487,7 +487,7 @@ public class TransferManager : IDisposable
                 };
                 transferToken.ThrowIfCancellationRequested();
                 if (saveResult?.Task.IsCompletedSuccessfully == true && !saveResult.Task.Result.Success)
-                    throw new InvalidOperationException(saveResult.Task.Result.Error ?? "手机未能写入文件。");
+                    throw new TransferRejectedException(saveResult.Task.Result.Error ?? "手机未能写入文件。");
                 committing?.Invoke(transferId);
                 Volatile.Write(ref awaitingSave, 1);
                 phase = "complete";
@@ -502,7 +502,7 @@ public class TransferManager : IDisposable
                     deadline.CancelAfter(_sendIdleTimeout);
                     var result = await saveResult.Task.WaitAsync(transferToken).ConfigureAwait(false);
                     if (!result.Success)
-                        throw new InvalidOperationException(string.IsNullOrWhiteSpace(result.Error) ? "手机未能保存文件。" : result.Error);
+                        throw new TransferRejectedException(string.IsNullOrWhiteSpace(result.Error) ? "手机未能保存文件。" : result.Error);
                 }
 
                 var finalProg = new TransferProgress

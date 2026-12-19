@@ -6,6 +6,39 @@ namespace Hinge.Tests;
 public sealed class TransferHistoryTests
 {
     [Fact]
+    public void CancellingOneWaitingFileDoesNotStopItsSiblingsOrReviveRejectedFiles()
+    {
+        var dir = Directory.CreateTempSubdirectory("hinge-cancel-one-");
+        try
+        {
+            var files = new[] { "first", "second", "third" }.Select(name => Path.Combine(dir.FullName, name)).ToArray();
+            foreach (var path in files) File.WriteAllText(path, "test");
+            var queue = new PendingFileSendStore(Path.Combine(dir.FullName, "queue.json"));
+            var history = new TransferHistoryStore(Path.Combine(dir.FullName, "history.json"));
+            var batch = queue.Enqueue("phone", files, "Pictures");
+            var rows = files.Select(file => new TransferHistoryRecord
+            {
+                Id = Path.GetFileName(file), FilePath = file, PendingId = batch.Id,
+                DeviceId = "phone", State = TransferState.WaitingAccept
+            }).ToArray();
+            history.UpsertRange(rows);
+            history.Upsert(rows[0] with { State = TransferState.Transferring });
+            Assert.False(queue.CancelWaitingFile(rows[0], history));
+            Assert.True(queue.CancelWaitingFile(rows[1], history));
+            Assert.False(queue.CancelWaitingFile(rows[1], history));
+            Assert.False(queue.ContainsPath(batch.Id, files[1]));
+            Assert.True(File.Exists(files[1]));
+            var queued = Assert.Single(queue.GetAll());
+            Assert.Equal("Pictures", queued.DestinationPath);
+            Assert.Equal(new[] { files[0], files[2] }, queued.FilePaths);
+            Assert.Equal(TransferState.Cancelled, history.GetAll().Single(row => row.Id == "second").State);
+            history.Upsert(rows[0] with { State = TransferState.Failed, FinalFailure = true });
+            Assert.Equal(new[] { files[2] }, queued.OutstandingPaths(history.GetAll()));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public void PublishedAndUncertainFilesCannotBeCancelledOrRequeuedAfterRestart()
     {
         var directory = Directory.CreateTempSubdirectory("hinge-history-");
@@ -42,7 +75,8 @@ public sealed class TransferHistoryTests
             Assert.Contains("待核对 2 项", closed.Summary);
             var open = TransferHistoryDisplay.Build(records, new HashSet<string> { "b" });
             Assert.Equal(5, open.Count);
-            Assert.All(open.Skip(1), row => Assert.True(row.Child && row.Cancellable == 0));
+            Assert.All(open.Skip(1), row => Assert.True(row.Child));
+            Assert.Equal("e", Assert.Single(open.Where(row => row.Child && row.Cancellable > 0)).Record.Id);
         }
         finally { directory.Delete(true); }
     }

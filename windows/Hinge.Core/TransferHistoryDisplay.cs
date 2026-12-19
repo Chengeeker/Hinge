@@ -49,7 +49,8 @@ public sealed record TransferHistoryDisplay(TransferHistoryRecord Record, string
             if (running != null && row.TotalBytes > 0)
                 text += $" · {Math.Clamp(100d * row.BytesTransferred / row.TotalBytes, 0, 100):F0}%";
             rows.Add(new(row, text, items.Count(item => item.CanCancel), open));
-            if (open) rows.AddRange(items.Select(item => new TransferHistoryDisplay(item, Child: true)));
+            if (open) rows.AddRange(items.Select(item =>
+                new TransferHistoryDisplay(item, Cancellable: item.CanCancelWaitingFile ? 1 : 0, Child: true)));
         }
         return rows;
     }

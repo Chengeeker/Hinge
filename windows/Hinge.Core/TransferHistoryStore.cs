@@ -83,8 +83,15 @@ public sealed record TransferHistoryRecord
     [JsonIgnore]
     public bool CanClear => CanDelete && State != TransferState.Unconfirmed;
 
+    [JsonPropertyName("finalFailure")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FinalFailure { get; init; }
+
     [JsonIgnore]
-    public bool SettledForQueue => State is TransferState.Completed or TransferState.AwaitingPickup
+    public bool CanCancelWaitingFile => CanCancel && State == TransferState.WaitingAccept && !string.IsNullOrWhiteSpace(PendingId);
+
+    [JsonIgnore]
+    public bool SettledForQueue => (State == TransferState.Failed && FinalFailure) || State is TransferState.Completed or TransferState.AwaitingPickup
         or TransferState.Cancelled or TransferState.Verifying or TransferState.Unconfirmed or TransferState.Skipped;
 
     [JsonIgnore]

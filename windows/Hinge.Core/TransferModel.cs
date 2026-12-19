@@ -151,6 +151,8 @@ public sealed class DestinationConflictException(string token) : IOException("ç›
     public string Token { get; } = token;
 }
 
+public sealed class TransferRejectedException(string message) : InvalidOperationException(message);
+
 public sealed class TransferUnconfirmedException(string message, Exception cause) : IOException(message, cause);
 
 public sealed class FileTransferStartException(string message, Exception cause) : IOException(message, cause);

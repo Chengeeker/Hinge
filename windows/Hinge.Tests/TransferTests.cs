@@ -137,7 +137,7 @@ public class TransferTests
                 if (saved.Value)
                     Assert.Equal(transferId, await sending.WaitAsync(TimeSpan.FromSeconds(5)));
                 else
-                    Assert.Equal("文件保存失败", (await Assert.ThrowsAsync<InvalidOperationException>(() => sending)).Message);
+                    Assert.Equal("文件保存失败", (await Assert.ThrowsAsync<TransferRejectedException>(() => sending)).Message);
             }
             else
             {

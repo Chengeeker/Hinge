@@ -172,7 +172,7 @@ public sealed partial class MainWindow
         if (_homePage == null) return;
         var connected = targets.Where(t => t.IsConnected).ToArray();
         var selected = _deviceWorkspace.SelectedDeviceId;
-        var fingerprint = string.Join("|", connected.Select(t => t.DeviceId + ":" + t.Name))
+        var fingerprint = string.Join("|", connected.Select(t => t.DeviceId + ":" + t.RecipientName(targets)))
             + "|" + selected;
         if (_homeDeviceCardsFingerprint == fingerprint) return;
         _homeDeviceCardsFingerprint = fingerprint;
@@ -231,14 +231,16 @@ public sealed partial class MainWindow
             var labels = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
             labels.Children.Add(new TextBlock
             {
-                Text = phone.RecipientName(targets),
+                Text = phone.Name,
                 FontSize = 16,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
             labels.Children.Add(new TextBlock
             {
-                Text = "已连接 · 局域网会话可用",
+                Text = phone.RecipientName(targets) == phone.Name ? "已连接 · 局域网会话可用"
+                    : $"已连接 · 本机标识 {PhoneDeviceTarget.Label(phone.DeviceId)}",
+                TextWrapping = TextWrapping.Wrap,
                 FontSize = 12,
                 Foreground = ThemeBrushes.Secondary(PageRoot)
             });
@@ -292,7 +294,7 @@ public sealed partial class MainWindow
                 BorderThickness = new Thickness(1.5),
                 UseLayoutRounding = true
             };
-            AutomationProperties.SetName(files, $"浏览 {phone.Name} 的文件");
+            AutomationProperties.SetName(files, $"浏览 {phone.RecipientName(targets)} 的文件");
             files.Click += (_, _) =>
             {
                 // Navigate through the real sidebar selection, not by opening
@@ -312,7 +314,7 @@ public sealed partial class MainWindow
                     Padding = new Thickness(10, 7, 10, 7),
                     Style = (Style)Application.Current.Resources["HingeM3TextButtonStyle"]
                 };
-                AutomationProperties.SetName(use, $"设 {phone.Name} 为当前工作设备");
+                AutomationProperties.SetName(use, $"设 {phone.RecipientName(targets)} 为当前工作设备");
                 // Do not remove a clicked WinUI element during its own pointer event.
                 use.Click += (_, _) => DispatcherQueue.TryEnqueue(() => SelectWorkspaceDevice(phone.DeviceId));
                 actions.Children.Add(use);

@@ -1,0 +1,46 @@
+name: Windows transfer UI check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-transfer-ui.yml'
+      - '.github/tests/windows/transfer-ui.ps1'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  transfer-ui:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Get the matching portable build from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $latest = gh run list -w windows-build.yml --event push --branch main --status success --limit 1 --json databaseId,headSha | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$latest.headSha) { throw 'No successful Windows build' }
+          git diff --quiet $latest.headSha HEAD -- windows scripts installer .github/workflows/windows-build.yml
+          if ($LASTEXITCODE) { throw 'Windows build inputs changed. Wait for a matching build.' }
+          gh run download $latest.databaseId --name hinge-windows-x64 --dir "$env:RUNNER_TEMP/bundle"
+          if ($LASTEXITCODE) { throw 'Windows build is unavailable' }
+          $zip = "$env:RUNNER_TEMP/bundle/Hinge-Windows.zip"
+          "Windows build $($latest.headSha) SHA256 $((Get-FileHash -LiteralPath $zip).Hash)"
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/portable"
+      - name: Exercise the WinUI transfer history on the isolated runner
+        shell: powershell
+        run: ./.github/tests/windows/transfer-ui.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hinge-windows-transfer-ui
+          path: build/windows-transfer-ui/
+          if-no-files-found: warn
+          retention-days: 7

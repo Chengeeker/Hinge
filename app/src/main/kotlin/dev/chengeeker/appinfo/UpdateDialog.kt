@@ -3,21 +3,30 @@ package dev.chengeeker.appinfo
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -138,73 +147,182 @@ internal fun UpdateDialog(
         } catch (_: RateLimited) {
             CheckResult(error = "请求过于频繁，请稍后重试")
         } catch (_: Exception) {
-            CheckResult(error = "检查失败，请稍后重试")
+            CheckResult(error = "检查失败")
         }
     }
     val busy = active != null && result == null
     val candidate = result?.candidate
     val failure = result?.error
+    val update = candidate?.takeIf { it.newer }
     val message = when {
-        openFailed -> "无法打开浏览器"
         failure != null -> failure
         busy -> "正在检查…"
-        active == null -> null
+        active == null -> "尚未检查"
         candidate == null -> if (preview) "暂无预发行版" else "暂无正式版"
-        candidate.newer -> "发现新版本 ${candidate.label}"
+        update != null -> update.label
         else -> "已是最新版本"
     }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text("检查更新") },
-        text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                Text("当前版本 $installed（$code）", style = MaterialTheme.typography.bodyMedium)
+    val colors = MaterialTheme.colorScheme
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 320.dp).fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = AlertDialogDefaults.containerColor
+        ) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState())
+                    .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 17.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    "检查更新", Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = 20.sp, lineHeight = 29.sp, fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(14.dp))
+                VersionRow("当前版本", "$installed（$code）")
                 Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth().selectableGroup()) {
-                    listOf("正式版", "预发行版").forEachIndexed { index, label ->
-                        val selected = preview == (index == 1)
-                        Row(
-                            Modifier.weight(1f).heightIn(min = 48.dp).selectable(
-                                selected, role = Role.RadioButton, onClick = {
-                                    if (!selected) {
-                                        request = null
-                                        preview = index == 1
-                                        prefs.edit().putBoolean("preview", preview).apply()
-                                    }
-                                }
-                            ),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(selected = selected, onClick = null)
-                            Text(label, Modifier.padding(start = 8.dp))
-                        }
+                VersionRow(if (update == null) "检查结果" else "最新版本", message,
+                    busy = busy, error = failure != null, announce = true)
+                Spacer(Modifier.height(14.dp))
+                UpdateChannels(preview) { selected ->
+                    if (selected != preview) {
+                        request = null
+                        preview = selected
+                        prefs.edit().putBoolean("preview", selected).apply()
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (busy) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.height(10.dp))
+                if (update != null) {
+                    Button(
+                        onClick = {
+                            val link = feed.link(update)
+                            openFailed = runCatching {
+                                if (open != null) open(link) else context.startActivity(browserIntent(link))
+                            }.isFailure
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        ReleaseActionIcon(download = update.apk != null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (update.apk == null) "查看发行页" else "下载更新", textAlign = TextAlign.Center)
                     }
-                    if (message != null) {
-                        Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                            color = if (failure != null || openFailed) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurface)
+                    if (openFailed) {
+                        Text(
+                            "无法打开浏览器",
+                            Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                            color = colors.error, style = MaterialTheme.typography.bodyMedium
+                        )
                     }
+                    Spacer(Modifier.height(4.dp))
                 }
-            }
-        },
-        dismissButton = { TextButton(onClick = close) { Text("关闭") } },
-        confirmButton = {
-            TextButton(onClick = { request = CheckRequest(preview) }, enabled = !busy) { Text("检查更新") }
-            if (candidate?.newer == true) {
-                TextButton(onClick = {
-                    val link = feed.link(candidate)
-                    openFailed = runCatching {
-                        if (open != null) open(link) else context.startActivity(browserIntent(link))
-                    }.isFailure
-                }) { Text(if (candidate.apk == null) "查看发行页" else "下载更新") }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextButton(
+                        onClick = close,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            containerColor = if (update == null) colors.onSurface.copy(alpha = .07f) else Color.Transparent,
+                            contentColor = colors.onSurfaceVariant
+                        )
+                    ) { Text("关闭", textAlign = TextAlign.Center) }
+                    TextButton(
+                        onClick = { request = CheckRequest(preview) }, enabled = !busy,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            containerColor = if (update == null) colors.secondaryContainer else Color.Transparent,
+                            contentColor = if (update == null) colors.onSecondaryContainer else colors.primary,
+                            disabledContainerColor = colors.onSurface.copy(alpha = .08f)
+                        )
+                    ) { Text("检查更新", textAlign = TextAlign.Center) }
+                }
             }
         }
-    )
+    }
+}
+
+@Composable
+private fun VersionRow(
+    label: String,
+    value: String,
+    busy: Boolean = false,
+    error: Boolean = false,
+    announce: Boolean = false
+) {
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography.bodyMedium
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 22.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = colors.onSurfaceVariant, style = type)
+        Spacer(Modifier.width(10.dp))
+        if (busy) {
+            Spacer(Modifier.weight(1f))
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            value,
+            (if (busy) Modifier else Modifier.weight(1f)).semantics {
+                if (announce) liveRegion = LiveRegionMode.Polite
+            },
+            color = if (error) colors.error else colors.onSurface,
+            textAlign = TextAlign.End, style = type
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UpdateChannels(preview: Boolean, select: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        listOf("正式版", "预发行版").forEachIndexed { index, label ->
+            val selected = preview == (index == 1)
+            SegmentedButton(
+                selected = selected,
+                onClick = { select(index == 1) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
+                modifier = Modifier.heightIn(min = 42.dp),
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = colors.primary.copy(alpha = .11f).compositeOver(AlertDialogDefaults.containerColor),
+                    activeContentColor = colors.primary,
+                    inactiveContainerColor = Color.Transparent,
+                    inactiveContentColor = colors.onSurfaceVariant
+                ),
+                border = BorderStroke(1.dp, if (selected) colors.primary else colors.outline)
+            ) {
+                Text(label, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReleaseActionIcon(download: Boolean) {
+    val ink = LocalContentColor.current
+    Canvas(Modifier.size(18.dp)) {
+        val unit = size.minDimension / 24f
+        fun line(x1: Int, y1: Int, x2: Int, y2: Int) {
+            drawLine(ink, Offset(x1 * unit, y1 * unit), Offset(x2 * unit, y2 * unit),
+                strokeWidth = 2 * unit, cap = StrokeCap.Round)
+        }
+        if (download) {
+            line(12, 3, 12, 15)
+            line(7, 10, 12, 15)
+            line(12, 15, 17, 10)
+            line(4, 16, 4, 21)
+            line(4, 21, 20, 21)
+            line(20, 21, 20, 16)
+        } else {
+            line(10, 4, 4, 4)
+            line(4, 4, 4, 20)
+            line(4, 20, 20, 20)
+            line(20, 20, 20, 14)
+            line(10, 14, 20, 4)
+            line(14, 4, 20, 4)
+            line(20, 4, 20, 10)
+        }
+    }
 }

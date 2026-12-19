@@ -150,6 +150,8 @@ class PhoneShareUiTest {
             }
             compose.setContent { MaterialTheme { OriginalHistory(model) {} } }
             compose.onNodeWithText("发给 书房电脑").assertIsDisplayed()
+            compose.onNodeWithText("文件0.jpg 等 3 个文件").assertIsDisplayed()
+            compose.onNodeWithText("${formatBytes(6144L)} · ", substring = true).assertIsDisplayed()
             compose.onNodeWithText("展开").performClick()
             compose.onNodeWithText("文件2.jpg").assertIsDisplayed()
             compose.onNodeWithText("取消排队").assertExists()

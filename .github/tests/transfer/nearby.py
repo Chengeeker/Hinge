@@ -185,6 +185,12 @@ def desktop(phone):
         phone.capture("pc-received")
         phone.tap("完成")
         phone.find("接收附近文件")
+        phone.tap("传输记录")
+        phone.find(r"from-desktop\.txt 等 2 个文件")
+        phone.find(r"from-desktop\.txt 等 3 个文件")
+        phone.capture("pc-history")
+        phone.adb("shell", "input keyevent KEYCODE_BACK")
+        phone.find("接收附近文件")
         saved = phone.files()
         ordinary = [v for k, v in saved.items() if "/Test/" not in k and "from-desktop" in k]
         assert sorted(ordinary) == sorted(map(digest, ["ordinary-one", "ordinary-two"])), saved

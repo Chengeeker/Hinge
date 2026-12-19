@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package com.hinge.office
 
 import android.graphics.BitmapFactory
@@ -202,23 +202,38 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
         confirmButton = { HingeFilledButton(onClick = { model.clearHistory(clear); clear = emptySet() }) { Text("清理记录") } })
 }
 
+private val transferTimeFormat = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+
+private fun transferTime(raw: String) = runCatching {
+    Instant.parse(raw).atZone(ZoneId.systemDefault()).format(transferTimeFormat)
+}.getOrDefault("")
+
 @Composable internal fun TransferBatchCard(
     rows: List<ShareRow>, open: Boolean, cancelQueued: (Set<String>) -> Unit, toggle: () -> Unit,
 ) {
     val first = rows.first()
     val send = first.text("direction") == "send"
     val peer = first.text("deviceName").ifBlank { "设备" }
+    // New tasks are prepended. Keep the first file and start time stable as later items arrive.
+    val start = rows.last()
+    val example = start.text("fileName")
+    val startedAt = start.text("createdAt").ifBlank { start.text("updatedAt") }
+    val time = remember(startedAt) { transferTime(startedAt) }
     val total = rows.sumOf { it.number("totalBytes") }
     val done = rows.sumOf { it.number("bytesTransferred") }
     OriginalCard(Modifier.clickable(onClick = toggle)) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text((if (send) "发给 " else "来自 ") + peer, style = MaterialTheme.typography.titleMedium,
-                maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${rows.size} 个文件 · ${formatBytes(total)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text((if (send) "发给 " else "来自 ") + peer, Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
                 Text(if (open) "收起" else "展开", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
             }
-            Text(batchStatus(rows), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val count = "${rows.size} 个文件"
+            Text(if (example.isBlank()) count else "$example 等 $count", maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.bodyMedium)
+            Text(batchStatus(rows), style = MaterialTheme.typography.bodyMedium)
+            Text(listOf(formatBytes(total), time).filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (rows.any { it.text("status") == "transferring" } && total > 0L) {
                 HingeLinearProgressIndicator(progress = { (done.toFloat() / total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 Text("${formatBytes(done)} / ${formatBytes(total)}", style = MaterialTheme.typography.labelSmall)
@@ -267,8 +282,7 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
                     HIcon("Icons.delete_outline_rounded", "删除记录")
                 }
             }
-            val time = runCatching { Instant.parse(row.text("updatedAt")).atZone(ZoneId.systemDefault())
-                .format(DateTimeFormatter.ofPattern("MM-dd HH:mm")) }.getOrDefault("")
+            val time = transferTime(row.text("updatedAt"))
             val device = row.text("deviceName")
             val direction = if (send) "发给" else "来自"
             val name = if (device.isBlank()) (if (send) "发送" else "接收") else "$direction $device"
@@ -288,7 +302,7 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
             if (row.canCancelQueued()) TextButton(onClick = { model.cancelQueued(setOf(id)) }) { Text("取消排队") }
             if (received) {
                 Text(java.io.File(path).parent.orEmpty(), style = MaterialTheme.typography.bodySmall)
-                Row {
+                FlowRow {
                     TextButton(onClick = { openFile() }) { Text("打开文件") }
                     TextButton(onClick = { model.receivedLocation = path }) { Text("查看位置") }
                 }

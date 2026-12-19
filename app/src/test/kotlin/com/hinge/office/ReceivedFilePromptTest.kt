@@ -58,6 +58,32 @@ class ReceivedFilePromptTest {
         assertNull(receivedFilePrompt(receipt - "localFilePath", liveForeground = true))
     }
 
+    @Test fun closeAppliesOnlyToTheShownBatchesAndStillRecordsLateFiles() {
+        val model = HingeModel(Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
+        model.use {
+            model.foreground = true
+            fun receive(id: String, path: String, pc: String = "first", batch: String = "photos") {
+                model.recordTransfer(mapOf("event" to "file_received", "deviceId" to pc, "deviceName" to "电脑",
+                    "batchId" to batch, "transferId" to id, "localFilePath" to "/Download/Hinge/$path"))
+            }
+            receive("1", "report.txt")
+            receive("2", "report (1).txt")
+            receive("3", "report.txt")
+            assertEquals(listOf("lan-2", "lan-3"), model.receivedFiles.map { it.id })
+            val shown = model.receivedFiles
+            receive("4", "another.txt", pc = "second")
+            model.dismissReceivedFiles(shown)
+            receive("5", "late.txt")
+            assertEquals("lan-4", model.receivedFiles.single().id)
+            assertEquals(5, model.history.size)
+            receive("6", "new.txt", batch = "other")
+            assertEquals(2, model.receivedFiles.size)
+            model.dismissReceivedFiles(model.receivedFiles)
+            receive("7", "legacy.txt", batch = "")
+            assertEquals("lan-7", model.receivedFiles.single().id)
+        }
+    }
+
     @Test fun previewsDistinguishMediaAndCommonDocuments() {
         assertEquals(ReceivedFileKind.IMAGE, receivedFileKind("photo.HEIC"))
         assertEquals(ReceivedFileKind.VIDEO, receivedFileKind("clip.mkv"))

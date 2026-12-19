@@ -41,12 +41,14 @@ jobs:
           gradle :app:assembleDebug --console=plain --no-daemon
       - name: Test on two fresh Android devices
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 libgl1 libxkbcommon-x11-0
           sudo chgrp "$(id -g)" /dev/kvm
           sudo chmod g+rw /dev/kvm
           export ANDROID_AVD_HOME="$RUNNER_TEMP/transfer-avds"
           mkdir "$ANDROID_AVD_HOME"
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-          emulator -version
+          emulator -no-window -version
           python3 -u .github/tests/transfer/nearby.py
       - name: Keep only test screens
         if: always()

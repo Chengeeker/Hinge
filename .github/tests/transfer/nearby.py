@@ -141,7 +141,12 @@ def desktop(phone):
         phone.tap("测试电脑")
         phone.find("对方已保存")
         phone.capture("pc-sent")
+        phone.tap("关闭")
         assert proc.wait(timeout=80) == 0
+        phone.find("已保存 4 个文件")
+        phone.capture("pc-received")
+        phone.tap("完成")
+        phone.find("接收附近文件")
         saved = phone.files()
         ordinary = [v for k, v in saved.items() if "/Test/" not in k and "from-desktop" in k]
         assert sorted(ordinary) == sorted(map(digest, ["ordinary-one", "ordinary-two"])), saved

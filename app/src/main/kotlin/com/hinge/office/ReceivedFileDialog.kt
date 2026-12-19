@@ -8,6 +8,8 @@ import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -28,7 +30,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-internal data class ReceivedFile(val id: String, val path: String, val name: String, val bytes: Long)
+internal data class ReceivedFile(
+    val id: String, val path: String, val name: String, val bytes: Long,
+    val sender: String = "", val group: String = "",
+)
 
 internal enum class ReceivedFileKind(val symbol: String, val label: String) {
     APK("android", "APK"), IMAGE("image", "图片"), VIDEO("movie", "视频"),
@@ -59,14 +64,64 @@ internal fun receivedFilePrompt(record: Map<String, Any?>, liveForeground: Boole
     val id = record.text("id")
     val path = record.text("localFilePath")
     if (id.isBlank() || path.isBlank()) return null
-    return ReceivedFile(id, path, record.text("fileName").ifBlank { File(path).name }, record.number("totalBytes"))
+    val group = if (record.text("batchId").isNotBlank() && record.text("deviceId").isNotBlank())
+        record.transferGroup() else ""
+    return ReceivedFile(id, path, record.text("fileName").ifBlank { File(path).name }, record.number("totalBytes"),
+        record.text("deviceName"), group)
+}
+
+@Composable
+internal fun ReceivedFileDialog(model: HingeModel, files: List<ReceivedFile>, history: () -> Unit) {
+    val single = files.singleOrNull()
+    var failed by remember { mutableStateOf<Pair<String, String>?>(null) }
+    fun dismiss() = model.dismissReceivedFiles(files)
+    fun locate(file: ReceivedFile) {
+        model.receivedLocation = file.path
+        dismiss()
+    }
+    fun open(file: ReceivedFile) {
+        val result = model.activity.openReceivedWithSystem(file.path)
+        if (result != ReceivedOpenResult.Opened) failed = file.id to result.message
+        else {
+            failed = null
+            if (single != null) dismiss()
+        }
+    }
+    HingeAlertDialog(
+        onDismissRequest = ::dismiss,
+        title = { Text(if (single != null) "文件接收完成" else "已保存 ${files.size} 个文件") },
+        text = {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 384.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(files, key = { it.id }) { file ->
+                    Column {
+                        ReceivedFileInfo(model, file, compact = single == null)
+                        failed?.takeIf { it.first == file.id }?.let { Text(it.second, color = MaterialTheme.colorScheme.error) }
+                        if (single == null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { locate(file) }) { Text("查看位置") }
+                            TextButton(onClick = { open(file) }) { Text("打开") }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (single == null) TextButton(onClick = { dismiss(); history() }) { Text("传输记录") }
+            else Row {
+                TextButton(onClick = ::dismiss) { Text("关闭") }
+                TextButton(onClick = { locate(single) }) { Text("查看位置") }
+            }
+        },
+        confirmButton = {
+            if (single == null) HingeFilledButton(onClick = ::dismiss) { Text("完成") }
+            else HingeFilledButton(onClick = { open(single) }) { Text("打开") }
+        },
+    )
 }
 
 @Suppress("DEPRECATION")
 @Composable
-internal fun ReceivedFileDialog(model: HingeModel, file: ReceivedFile) {
+private fun ReceivedFileInfo(model: HingeModel, file: ReceivedFile, compact: Boolean) {
     val activity = model.activity
-    var error by remember(file) { mutableStateOf("") }
     val kind = remember(file) { receivedFileKind(file.name) }
     val preview by produceState<ImageBitmap?>(null, file) {
         value = null
@@ -87,42 +142,21 @@ internal fun ReceivedFileDialog(model: HingeModel, file: ReceivedFile) {
             }.getOrNull()
         }
     }
-    fun dismiss() = model.dismissReceivedFile(file)
-    HingeAlertDialog(
-        onDismissRequest = ::dismiss,
-        title = { Text("文件接收完成") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ReceivedFilePreview(kind, preview)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(file.name, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        Text(formatBytes(file.bytes), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = {
-            Row {
-                TextButton(onClick = ::dismiss) { Text("取消") }
-                TextButton(onClick = {
-                    model.receivedLocation = file.path
-                    dismiss()
-                }) { Text("查看") }
-            }
-        },
-        confirmButton = {
-            HingeFilledButton(onClick = {
-                val result = activity.openReceivedWithSystem(file.path)
-                if (result == ReceivedOpenResult.Opened) dismiss() else error = result.message
-            }) { Text("打开") }
-        },
-    )
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        ReceivedFilePreview(kind, preview, compact)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(file.name, maxLines = 3, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.titleMedium)
+            val details = listOf(file.sender, formatBytes(file.bytes)).filter(String::isNotBlank)
+            Text(details.joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+            if (compact) Text(File(file.path).parent.orEmpty(), maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
-private fun ReceivedFilePreview(kind: ReceivedFileKind, preview: ImageBitmap?) {
+private fun ReceivedFilePreview(kind: ReceivedFileKind, preview: ImageBitmap?, compact: Boolean) {
     val colors = MaterialTheme.colorScheme
     val (background, foreground) = when (kind) {
         ReceivedFileKind.PDF -> colors.errorContainer to colors.onErrorContainer
@@ -130,7 +164,7 @@ private fun ReceivedFilePreview(kind: ReceivedFileKind, preview: ImageBitmap?) {
         ReceivedFileKind.EXCEL, ReceivedFileKind.APK -> colors.secondaryContainer to colors.onSecondaryContainer
         else -> colors.primaryContainer to colors.onPrimaryContainer
     }
-    Box(Modifier.size(76.dp).clip(RoundedCornerShape(16.dp)).background(background), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(if (compact) 56.dp else 76.dp).clip(RoundedCornerShape(16.dp)).background(background), contentAlignment = Alignment.Center) {
         if (preview != null) {
             Image(preview, contentDescription = if (kind == ReceivedFileKind.VIDEO) "视频封面" else null,
                 modifier = if (kind == ReceivedFileKind.APK) Modifier.size(48.dp) else Modifier.fillMaxSize(),

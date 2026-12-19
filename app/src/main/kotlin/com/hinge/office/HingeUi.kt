@@ -390,7 +390,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         }},confirmButton={HingeFilledButton(onClick={if(code.length!=6)error=true else{model.connectPeer(peer,code);model.pairingRequest=null}}){Text("连接")}},dismissButton={TextButton(onClick={model.pairingRequest=null}){Text("取消")}})
     }
     if (model.foreground && model.pairingRequest == null && settingsDialog.isEmpty()) {
-        model.receivedFile?.let { file -> ReceivedFileDialog(model, file) }
+        if (model.receivedFiles.isNotEmpty()) ReceivedFileDialog(model, model.receivedFiles) { navigate("传输记录") }
     }
     when(settingsDialog){
         "电脑访问权限" -> WorkspacePermissions(model) { settingsDialog = "" }

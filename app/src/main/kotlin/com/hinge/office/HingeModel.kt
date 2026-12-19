@@ -36,15 +36,25 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     var desktop by mutableStateOf<Map<String, Any?>>(emptyMap())
     var initialized by mutableStateOf(false)
     var foreground by mutableStateOf(false)
-    private val receivedFiles = mutableStateListOf<ReceivedFile>()
-    internal val receivedFile get() = receivedFiles.firstOrNull()
+    internal var receivedFiles by mutableStateOf<List<ReceivedFile>>(emptyList())
+        private set
     internal var receivedLocation by mutableStateOf<String?>(null)
+    private val dismissedBatches = linkedSetOf<String>()
 
-    internal fun dismissReceivedFile(file: ReceivedFile) { receivedFiles.remove(file) }
+    internal fun dismissReceivedFiles(shown: List<ReceivedFile>) {
+        // A long-running batch must not reopen the same prompt after the user closes it.
+        // Late arrivals still have their individual notifications and history rows.
+        val groups = shown.mapNotNullTo(mutableSetOf()) { it.group.takeIf(String::isNotEmpty) }
+        dismissedBatches.addAll(groups)
+        while (dismissedBatches.size > 64) dismissedBatches.remove(dismissedBatches.first())
+        val ids = shown.mapTo(mutableSetOf()) { it.id }
+        receivedFiles = receivedFiles.filterNot { it.id in ids || it.group in groups }
+    }
 
     private fun offerReceivedFile(file: ReceivedFile?) {
-        if (file == null || receivedFiles.any { it.id == file.id }) return
-        if (receivedFiles.size < 8) receivedFiles.add(file)
+        if (file == null || file.group in dismissedBatches || receivedFiles.any { it.id == file.id }) return
+        // Replacing a path makes the old preview unsafe to open. Keep only the current copy.
+        receivedFiles = (receivedFiles.filterNot { it.path == file.path } + file).takeLast(256)
     }
     var discoveryListening by mutableStateOf(false)
     var discoveryError by mutableStateOf("")

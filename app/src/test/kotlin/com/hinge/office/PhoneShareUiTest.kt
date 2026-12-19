@@ -101,6 +101,37 @@ class PhoneShareUiTest {
         compose.runOnIdle { assertEquals(1, connect) }
     }
 
+    @Test fun foregroundReceiptsUseOneScrollableListWithOneDismissAction() {
+        val model = HingeModel(org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
+        try {
+            compose.runOnIdle {
+                model.foreground = true
+                repeat(12) { index ->
+                    model.recordTransfer(mapOf("event" to "file_received", "transferId" to "$index",
+                        "batchId" to "reports", "deviceId" to "pc", "deviceName" to "书房电脑",
+                        "name" to "文件$index.txt", "totalBytes" to 1024L,
+                        "localFilePath" to "/Download/Hinge/文件$index.txt"))
+                }
+            }
+            compose.setContent {
+                MaterialTheme {
+                    if (model.receivedFiles.isNotEmpty()) ReceivedFileDialog(model, model.receivedFiles) {
+                        error("Dismiss must not navigate")
+                    }
+                }
+            }
+            compose.onNodeWithText("已保存 12 个文件").assertIsDisplayed()
+            compose.onNodeWithText("文件0.txt").assertIsDisplayed()
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(11)
+            compose.onNodeWithText("文件11.txt").assertIsDisplayed()
+            compose.onNodeWithText("完成").performClick()
+            compose.runOnIdle {
+                assertTrue(model.receivedFiles.isEmpty())
+                assertEquals(12, model.history.size)
+            }
+        } finally { model.close() }
+    }
+
     @Test fun historyGroupsRemainExpandableAndPendingReceiptsStayProtected() {
         val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get()
         val model = HingeModel(activity, NativeApi())

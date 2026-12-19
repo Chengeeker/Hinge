@@ -6552,7 +6552,9 @@ public sealed partial class MainWindow : Window
             ClearFileItemViews();
             filePage.ShowPhoneDisconnectedState();
             filePage.ReconnectPhone.Visibility = filePage.SelectedPhoneDeviceId == null ? Visibility.Collapsed : Visibility.Visible;
-            FileManagementStatusText.Text = filePage.SelectedPhoneDeviceId == null ? "请先连接手机" : "此手机已离线；重新连接后可浏览，发送文件可使用 Cloud Relay。";
+            FileManagementStatusText.Text = filePage.SelectedPhoneDeviceId == null ? "请先连接手机"
+                : _cloudRelaySettings.IsConfigured ? "此手机已离线，发送时可等它上线或尝试云中转。"
+                : "此手机已离线，发送的文件会排队等待它上线。";
             return;
         }
         filePage.HidePhoneDisconnectedState();
@@ -8239,12 +8241,14 @@ public sealed partial class MainWindow : Window
         }
 
         bool allowCloud = FileConnection(cloudDeviceId) == null && _cloudRelaySettings.IsConfigured;
-        if (allowCloud && !string.IsNullOrWhiteSpace(args.DestinationPath))
+        if (allowCloud)
         {
             var prompt = new ContentDialog
             {
                 Title = $"{TransferDeviceName(cloudDeviceId)} 已离线",
-                Content = $"等手机上线可发送到 /{args.DestinationPath}。云中转会改用手机的默认接收目录，无法保留指定位置。",
+                Content = string.IsNullOrWhiteSpace(args.DestinationPath)
+                    ? "可以等手机上线后直接发送，也可以尝试云中转。文件按手机的接收设置保存，上传后无法撤回。"
+                    : $"等手机上线可发送到 /{args.DestinationPath}。云中转会改用手机的默认接收目录，上传后无法撤回。",
                 PrimaryButtonText = "等待上线",
                 SecondaryButtonText = "尝试云中转",
                 CloseButtonText = "取消",
@@ -8275,7 +8279,7 @@ public sealed partial class MainWindow : Window
 
     private Task SendShellFilesAsync(ShellSendRequest request) =>
         QueueFilesAsync(request.DeviceId, request.FilePaths, string.Empty,
-            allowCloud: _cloudRelaySettings.IsConfigured);
+            allowCloud: request.AllowRelay && _cloudRelaySettings.IsConfigured);
 
     private bool FileRouteAllowed(string deviceId) =>
         !_allowClose && !AdbProcessGate.Shared.SessionEnding &&
@@ -9236,7 +9240,8 @@ public sealed partial class MainWindow : Window
         var phones = GetPhoneTargets();
         ExplorerSendMenu.Refresh(Environment.ProcessPath, PhoneDeviceTarget.ForSendMenu(phones, lastDeviceId)
             .Select(device => new ExplorerSendDevice(device.DeviceId, device.RecipientName(phones) +
-                (device.IsConnected ? "" : _cloudRelaySettings.IsConfigured ? "（离线，尝试云中转）" : "（离线，等待上线）"))),
+                (device.IsConnected ? "" : _cloudRelaySettings.IsConfigured ? "（离线，尝试云中转）" : "（离线，等待上线）"),
+                AllowRelay: !device.IsConnected && _cloudRelaySettings.IsConfigured)),
             App.LogLifecycle);
     }
 

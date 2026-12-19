@@ -178,54 +178,90 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     }
     Spacer(Modifier.height(16.dp))
     PhoneActions(model) { open("传输记录") }
-    Spacer(Modifier.height(24.dp)); OriginalSectionHeading("我的电脑")
+    Spacer(Modifier.height(16.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        OriginalSectionHeading("我的电脑", Modifier.weight(1f))
+        if (ready.isNotEmpty()) TextButton(onClick = { open("已连接的机型") }) {
+            Text("已连接 ${ready.size} 台")
+            HIcon("Symbols.chevron_right_rounded", size = 18.dp)
+        }
+    }
     Text("与已配对电脑互传，无需开启附近接收。", style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(12.dp))
-    val connectionSummary = if (model.ready.isEmpty() && model.connections.values.any { it.text("state") == "suspended" }) {
-        "正在确认连接…"
-    } else "${model.ready.size} 台设备已连接"
-    OriginalCard { OriginalRow("已连接的电脑",connectionSummary,"Symbols.devices_rounded",action={open("已连接的机型")},titleStyle=MaterialTheme.typography.bodyLarge); OriginalRow("连接电脑","发现同一局域网中的电脑","Symbols.add_link_rounded",action={open("连接设备")},titleStyle=MaterialTheme.typography.bodyLarge) }
+    OriginalCard {
+        peers.forEach { peer ->
+            val id = peer.text("deviceId")
+            val connected = ready.any { sameDeviceId(it.text("deviceId"), id) }
+            val checking = !connected && model.isCheckingConnection(id)
+            val nearby = model.devices.any { sameDeviceId(it.text("deviceId"), id) }
+            val connecting = sameDeviceId(model.connectingDevice, id)
+            val state = when {
+                connected -> "已连接"
+                connecting -> "正在连接…"
+                checking -> "正在确认连接…"
+                nearby -> "已发现"
+                else -> "最近使用 · 离线"
+            }
+            val address = if (connected || nearby) peer.text("remoteAddress").ifBlank { peer.text("address") } else ""
+            ComputerSummaryRow(peer, known, state, address) {
+                if (connected || nearby) TextButton(
+                    enabled = connected || !checking && model.connectingDevice.isEmpty(),
+                    onClick = {
+                        if (connected) model.disconnect(peer)
+                        else if (peer["pairingRequired"] == true) model.pairingRequest = peer
+                        else model.connectPeer(peer)
+                    },
+                    contentPadding = PaddingValues(horizontal = 4.dp),
+                    modifier = Modifier.semantics {
+                        contentDescription = (if (connected) "断开 " else "连接 ") + connectedDeviceLabel(peer, known)
+                    },
+                ) { Text(if (connected) "断开" else "连接") }
+            }
+        }
+        val checking = ready.isEmpty() && model.connections.values.any { it.text("state") == "suspended" }
+        OriginalRow("连接电脑", if (checking && peers.isEmpty()) "正在确认连接…" else "发现同一局域网中的电脑",
+            "Symbols.add_link_rounded", action = { open("连接设备") })
+    }
     if (peers.isNotEmpty() || known.isNotEmpty()) {
         Spacer(Modifier.height(16.dp))
-        DeviceSummary(model, peers, known, open)
+        PhoneStorageSummary(model)
     }
 }
+
+@Composable internal fun ComputerSummaryRow(
+    peer: ShareRow, devices: List<ShareRow>, state: String, address: String, controls: @Composable () -> Unit,
+) {
+    val name = peer.text("name")
+    val duplicate = connectedDeviceLabel(peer, devices) != name
+    val status = if (duplicate) "$state · ID ${peer.text("deviceId").take(8)}" else state
+    OriginalRow(name.ifBlank { "电脑" }, if (address.isBlank()) status else "$status\n$address",
+        leading = { OriginalDeviceIcon(peer.text("platform", "windows"), 32.dp) },
+        startPadding = 16.dp, endPadding = 12.dp, singleLineTitle = true, trailing = controls)
+}
+
 @Composable private fun BrandIcon(model:HingeModel){
     val name="${model.identity.text("manufacturer")} ${model.identity.text("model")}".lowercase()
     val asset=when{ "honor" in name->"honor.png";"vivo" in name->"vivo.png";listOf("xiaomi","redmi","poco").any{it in name}->"xiaomi.png";"samsung" in name||"galaxy" in name->"samsung.png";"huawei" in name->"huawei.png";"oppo" in name->"oppo.png";else->"android-default.jpg"}
     val bitmap by produceState<android.graphics.Bitmap?>(null,asset){value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){model.activity.assets.open("brands/$asset").use{android.graphics.BitmapFactory.decodeStream(it)}}}
     Surface(Modifier.width(56.dp).height(48.dp),shape=RoundedCornerShape(8.dp),color=Color.White){bitmap?.let{androidx.compose.foundation.Image(it.asImageBitmap(),null,Modifier.padding(horizontal=6.dp),contentScale=androidx.compose.ui.layout.ContentScale.Fit)}}
 }
-@Composable private fun DeviceSummary(model:HingeModel, peers:List<ShareRow>, known:List<ShareRow>, open:(String)->Unit){
-    var storage by remember{mutableStateOf<Map<String,Any?>>(emptyMap())}
-    var failure by remember{mutableStateOf("")};var loading by remember{mutableStateOf(true)}
-    LaunchedEffect(model.foreground){loading=true;failure="";try{storage=model.api.call("storageInfo").asMap()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){failure=e.message.orEmpty()}finally{loading=false}}
-    OriginalCard{Column(Modifier.padding(16.dp)){
-        peers.forEach { peer ->
-            val id = peer.text("deviceId")
-            val connected = model.ready.any { sameDeviceId(it.text("deviceId"), id) }
-            val checkingConnection = !connected && model.isCheckingConnection(id)
-            val discovered = model.devices.any { sameDeviceId(it.text("deviceId"), id) }
-            Row(verticalAlignment=Alignment.CenterVertically){
-                OriginalDeviceIcon(peer.text("platform"),32.dp);Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)){
-                    Text(connectedDeviceLabel(peer, known), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
-                    Spacer(Modifier.height(4.dp))
-                    Text(when {
-                        connected -> "已连接 · ${peer.text("remoteAddress",peer.text("address"))}"
-                        checkingConnection -> "正在确认连接…"
-                        discovered -> "已发现 · 可建立会话"
-                        else -> "最近使用 · 离线"
-                    },color=MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if(connected)HingeOutlinedButton(onClick={model.disconnect(peer)}){HIcon("Symbols.link_off_rounded");Spacer(Modifier.width(8.dp));Text("断开连接")}
-                else HingeFilledButton(enabled = !checkingConnection,onClick={if(discovered&&model.connectingDevice.isEmpty()){if(peer["pairingRequired"]==true)model.pairingRequest=peer else model.connectPeer(peer)}else open("连接设备")}){
-                    HIcon(if(discovered)"Symbols.link_rounded" else "Symbols.search_rounded");Spacer(Modifier.width(8.dp));Text(if(model.connectingDevice==peer.text("deviceId"))"连接中…" else if(discovered)"连接" else "查找设备")
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-        }
+@Composable private fun PhoneStorageSummary(model: HingeModel) {
+    var storage by remember { mutableStateOf<ShareRow>(emptyMap()) }
+    var failure by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(model.foreground) {
+        loading = true
+        failure = ""
+        try {
+            storage = model.api.call("storageInfo").asMap()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure = e.message.orEmpty()
+        } finally { loading = false }
+    }
+    OriginalCard { Column(Modifier.padding(16.dp)) {
         if(loading)HingeLinearProgressIndicator(Modifier.fillMaxWidth())
         if(failure.isNotBlank()){Text(failure,Modifier.padding(vertical=8.dp),color=MaterialTheme.colorScheme.error);Spacer(Modifier.height(10.dp))}
         Text("手机存储",style=MaterialTheme.typography.labelLarge);Spacer(Modifier.height(8.dp))

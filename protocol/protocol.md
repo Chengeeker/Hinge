@@ -137,17 +137,20 @@ EnvelopeVersion (1B) + Flags (1B, must be 0) + InnerMessageType (2B, big-endian)
 `FILE_COMPLETE.sha256` 提交完整文件摘要。接收端对连续到达的块也可以边写入边校验。
 
 如果任一端没有声明该能力，发送端必须在 `FILE_OFFER` 前计算并填写完整 SHA-256，保持旧版
-客户端的行为。续传（`FILE_ACCEPT.offset > 0`）仍需要完整文件摘要；接收端发现块 offset
-不连续时必须放弃增量摘要并回退到完整临时文件流式校验。
+客户端的行为。续传（`FILE_ACCEPT.offset > 0`）仍需要完整文件摘要。Windows 接收端发现块偏移不连续时回退到完整临时文件校验。Android 使用追加写入，偏移不连续时会拒绝本次写入。
 
 该能力只改变摘要计算时机，不改变 `FILE_ACCEPT`、`FILE_CHUNK` 子头、`FILE_COMPLETE` 或
 旧版互操作语义；BLE 仍然只是唤醒通道，不能承载文件数据。
 
-Android 接收端声明 `file-save-result-v1` 后，Windows 发送端可在 `FILE_OFFER` 加上
+### 3.2.2 文件回执与批次
+
+Android 和 Windows 都可作为收发端。接收端声明 `file-save-result-v1` 后，发送端可在 `FILE_OFFER` 加上
 `requireSaveResult: true`。接收端校验大小和 SHA-256 并成功原子更名后，在原会话上发送
 `FILE_SAVE_RESULT`，包含 `transferId`、`success: true`。校验或保存失败时发送
 `success: false` 和 `error`。发送端按连接与传输 ID 匹配结果，只有收到肯定确认才标记完成。
-等待超时或断线时结果未知，须以接收端记录确认。未声明能力的接收端沿用原协议。
+发出 `FILE_COMPLETE` 后等待超时或断线，发送端标为待核对，停止自动重发。未声明能力的接收端沿用原协议，发送端只显示已发出。可选 `batchId`（UUID）只用于收发记录分组，每个文件仍使用独立的 `transferId` 和回执。
+
+Android 额外声明 `file-conflict-choice-v1` 时，Windows 可在指定目录的前台邀请中附带 `askIfExists: true`。遇到同名文件，Android 在接收文件内容之前返回 `FILE_REJECT` 和一次性的 `conflictToken`。选择保留两份时以普通邀约重试，跳过则不再发起。只有用户选择替换时才以 `replaceToken` 回传该值。凭据只在原连接的下一个指定文件邀约上使用，有效期 120 秒。接收端在邀约和最终保存时复核目标路径、大小和修改时间。复核不符时另存，不先删除旧文件。后台排队和中转均不主动请求替换。
 
 ### 3.1 工作区工具命令 (`TOOL_COMMAND` / `TOOL_RESULT`)
 

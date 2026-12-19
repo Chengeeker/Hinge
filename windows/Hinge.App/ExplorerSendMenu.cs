@@ -5,11 +5,12 @@ using Microsoft.Win32;
 
 namespace Hinge.App;
 
-internal readonly record struct ExplorerSendDevice(string DeviceId, string Name);
+internal readonly record struct ExplorerSendDevice(string DeviceId, string Name, bool AllowRelay = false);
 
 internal sealed record ShellSendRequest(
     string DeviceId,
-    IReadOnlyList<string> FilePaths)
+    IReadOnlyList<string> FilePaths,
+    bool AllowRelay = false)
 {
     private const string ShellSendArgument = "--shell-send";
     private const string DeviceIdArgument = "--device-id";
@@ -29,6 +30,7 @@ internal sealed record ShellSendRequest(
         if (markerIndex < 0) return false;
 
         string? deviceId = null;
+        bool allowRelay = false;
         var pathStart = markerIndex + 1;
         for (var index = pathStart; index < parsed.Count; index++)
         {
@@ -44,6 +46,13 @@ internal sealed record ShellSendRequest(
             if (argument.StartsWith(DeviceIdArgument + "=", StringComparison.OrdinalIgnoreCase))
             {
                 deviceId = argument[(DeviceIdArgument.Length + 1)..];
+                pathStart = index + 1;
+                continue;
+            }
+
+            if (string.Equals(argument, "--allow-relay", StringComparison.OrdinalIgnoreCase))
+            {
+                allowRelay = true;
                 pathStart = index + 1;
                 continue;
             }
@@ -69,7 +78,7 @@ internal sealed record ShellSendRequest(
             .ToArray();
         if (paths.Length == 0) return false;
 
-        request = new ShellSendRequest(deviceId, paths);
+        request = new ShellSendRequest(deviceId, paths, allowRelay);
         return true;
     }
 
@@ -301,7 +310,8 @@ internal static class ExplorerSendMenu
             // parameter list and can be empty even for a nonempty selection.
             yield return ($"device_{index}_{ShortHash(device.DeviceId)}",
                 DisplayName(device, devices),
-                $"{Quote(executable)} --silent --shell-send --device-id {Quote(device.DeviceId)} \"%1\"");
+                $"{Quote(executable)} --silent --shell-send --device-id {Quote(device.DeviceId)}" +
+                    (device.AllowRelay ? " --allow-relay" : "") + " \"%1\"");
         }
     }
 
@@ -395,6 +405,7 @@ internal static class ExplorerSendMenu
             using var child = deviceRoot.CreateSubKey(ShortHash(device.DeviceId), writable: true);
             child?.SetValue("DeviceId", device.DeviceId, RegistryValueKind.String);
             child?.SetValue("Name", device.Name, RegistryValueKind.String);
+            child?.SetValue("AllowRelay", device.AllowRelay ? "1" : "0", RegistryValueKind.String);
         }
     }
 
@@ -413,8 +424,13 @@ internal static class ExplorerSendMenu
             "version\t1",
             $"executable\t{SanitizeSnapshotValue(executablePath)}",
         };
-        lines.AddRange(devices.Select(device =>
-            $"device\t{SanitizeSnapshotValue(device.DeviceId)}\t{SanitizeSnapshotValue(device.Name)}"));
+        foreach (var device in devices)
+        {
+            var id = SanitizeSnapshotValue(device.DeviceId);
+            lines.Add($"device\t{id}\t{SanitizeSnapshotValue(device.Name)}");
+            // Older extensions skip unknown lines and therefore default to a LAN-only request.
+            if (device.AllowRelay) lines.Add($"relay\t{id}");
+        }
         File.WriteAllLines(
             temporaryPath,
             lines,
@@ -456,7 +472,7 @@ internal static class ExplorerSendMenu
         var raw = new StringBuilder(executablePath ?? string.Empty);
         foreach (var device in devices)
         {
-            raw.Append('\n').Append(device.DeviceId).Append('\n').Append(device.Name);
+            raw.Append('\n').Append(device.DeviceId).Append('\n').Append(device.Name).Append('\n').Append(device.AllowRelay);
         }
 
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw.ToString())));

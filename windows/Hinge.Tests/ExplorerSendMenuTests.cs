@@ -85,6 +85,25 @@ public sealed class ExplorerSendMenuTests : IDisposable
     }
 
     [Fact]
+    public void OnlyAnExplicitlyLabelledOfflineVerbEnablesRelay()
+    {
+        using var menu = Registry.CurrentUser.CreateSubKey(_path);
+        ExplorerSendDevice[] devices = [new("phone", "手机（离线，尝试云中转）", AllowRelay: true)];
+        ExplorerSendMenu.WriteLegacyMenu(menu, Exe, devices);
+        using var shell = menu.OpenSubKey(Shell)!;
+        using var command = shell.OpenSubKey(shell.GetSubKeyNames().Single() + @"\command")!;
+        var template = Assert.IsType<string>(command.GetValue(string.Empty));
+        const string path = @"C:\测试 文件\文档.zip";
+        Assert.True(ShellSendRequest.TryParse(template.Replace("%1", path), out var request));
+        Assert.True(request!.AllowRelay);
+        Assert.Equal(path, Assert.Single(request.FilePaths));
+        Assert.True(ShellSendRequest.TryParse(
+            "--silent --shell-send --device-id phone \"C:\\a b.zip\" \"C:\\二.txt\"", out var old));
+        Assert.False(old!.AllowRelay);
+        Assert.False(ExplorerSendMenu.HasCurrentCommands(menu, Exe, [devices[0] with { AllowRelay = false }]));
+    }
+
+    [Fact]
     public void NativeMultiSelectKeepsPathsAndRejectsMissingSelections()
     {
         const string prefix = "--silent --shell-send --device-id \"phone\"";

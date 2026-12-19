@@ -138,6 +138,18 @@ class PhoneShareUiTest {
         val first = mapOf("name" to "同名电脑", "deviceId" to "11111111-pc", "state" to "connected")
         val second = first + ("deviceId" to "22222222-pc")
         val phone = model.phone
+        fun awaitStage(expected: PhoneStage) {
+            val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            val deadline = System.nanoTime() + 5_000_000_000L
+            // This job runs on HingeModel's real IO dispatcher and posts to the paused Android
+            // main looper. Advancing Compose frames alone does not run that continuation.
+            while (System.nanoTime() < deadline) {
+                looper.idle()
+                if (phone.stage == expected || phone.stage == PhoneStage.Failed) break
+                Thread.sleep(5)
+            }
+            assertEquals("stage=${phone.stage}, notice=${phone.notice}, message=${model.message}", expected, phone.stage)
+        }
         try {
             compose.runOnIdle {
                 model.initialized = true
@@ -145,7 +157,7 @@ class PhoneShareUiTest {
                 model.connections = mapOf("a" to first, "b" to second)
                 phone.prepare(emptyList(), "测试内容", external = false)
             }
-            compose.waitUntil(5_000L) { phone.stage == PhoneStage.Choose }
+            awaitStage(PhoneStage.Choose)
             compose.runOnIdle {
                 assertTrue(calls.isEmpty())
                 phone.desktop("unknown")
@@ -153,7 +165,7 @@ class PhoneShareUiTest {
                 phone.desktop("22222222-pc")
                 phone.stopDesktop()
             }
-            compose.waitUntil(5_000L) { phone.stage == PhoneStage.Failed }
+            awaitStage(PhoneStage.Failed)
             compose.runOnIdle {
                 assertTrue(calls.isEmpty())
                 assertTrue(phone.canReselect)
@@ -162,7 +174,7 @@ class PhoneShareUiTest {
                 phone.desktop("22222222-pc")
                 model.connections = mapOf("a" to first)
             }
-            compose.waitUntil(5_000L) { phone.stage == PhoneStage.Done }
+            awaitStage(PhoneStage.Done)
             compose.runOnIdle {
                 val request = calls.single()
                 assertEquals("nativeEnqueueFile", request.method)
@@ -227,8 +239,9 @@ class PhoneShareUiTest {
             }
             compose.onNodeWithText("发送文件").assertIsDisplayed()
             compose.onNodeWithText("接收附近文件").assertIsDisplayed()
-            compose.onNodeWithText("同名电脑 · 11111111").assertExists()
-            compose.onNodeWithText("同名电脑 · 22222222").assertExists()
+            compose.onNodeWithText("ID 11111111", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("ID 22222222", substring = true).assertIsDisplayed()
+            compose.onAllNodesWithText("同名电脑").assertCountEquals(2)
             compose.onNodeWithText("当前设备").assertDoesNotExist()
             capture("home")
         } finally { model.close() }

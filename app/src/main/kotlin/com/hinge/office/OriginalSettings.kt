@@ -89,22 +89,15 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
             val addresses=(peer["networkAddresses"] as? List<*>)?.joinToString(", ")?:peer.text("address",peer.text("remoteAddress"))
             @Composable fun controls(){
                 if(connected&&model.connectingDevice==peer.text("deviceId"))HingeCircularProgressIndicator(Modifier.size(24.dp),strokeWidth=2.dp)
-                else if(session!=null)HingeOutlinedButton(onClick={model.disconnect(session)}){Text("断开连接")}
+                else if(session!=null)TextButton(onClick={model.disconnect(session)}){Text("断开")}
                 else if(!online && WakeOnLan.trustedComputer(model.recentDevices, peer.text("deviceId")) != null)
                     WakeComputerButton(model, peer)
                 else HingeFilledButton(enabled=online&&model.connectingDevice.isEmpty(),onClick={if(peer["pairingRequired"]==true){device=peer;manual=true}else model.connectPeer(peer)}){Text(if(model.connectingDevice==peer.text("deviceId"))"连接中…" else "连接")}
             }
             OriginalCard{
-                if(connected)OriginalRow(connectedDeviceLabel(peer, devices),"已建立 TCP 会话",leading={OriginalDeviceIcon(peer.text("platform"))},startPadding=20.dp,endPadding=20.dp,verticalInset=10.dp,trailing={controls()},singleLineTitle=true)
-                else Row(Modifier.padding(18.dp),verticalAlignment=Alignment.CenterVertically){
-                    OriginalDeviceIcon(peer.text("platform","android"));Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(peer.text("name"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                        Spacer(Modifier.height(4.dp))
-                        Text("${if(session!=null)"已连接" else if(online)"在线" else "离线"} · $addresses", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    controls()
-                }
+                ComputerSummaryRow(peer, devices,
+                    if (session != null) "已连接" else if (online) "已发现" else "离线",
+                    addresses) { controls() }
             };Spacer(Modifier.height(12.dp))
         }
         if (!connected) TextButton(onClick = { diagnostics = !diagnostics }) {

@@ -39,6 +39,7 @@ constexpr wchar_t kSnapshotFileName[] = L"explorer-send.txt";
 struct DeviceEntry {
     std::wstring id;
     std::wstring name;
+    bool allowRelay = false;
 };
 
 struct SnapshotData {
@@ -202,6 +203,11 @@ SnapshotData ReadSnapshotFile() {
             snapshot.executable = line.substr(firstTab + 1);
             continue;
         }
+        if (kind == L"relay" && !snapshot.devices.empty() &&
+            snapshot.devices.back().id == line.substr(firstTab + 1)) {
+            snapshot.devices.back().allowRelay = true;
+            continue;
+        }
         if (kind != L"device") continue;
         const auto secondTab = line.find(L'\t', firstTab + 1);
         if (secondTab == std::wstring::npos) continue;
@@ -310,7 +316,8 @@ std::vector<DeviceEntry> ReadDevices() {
 
             HKEY child = nullptr;
             if (RegOpenKeyExW(parent, subkeyName, 0, KEY_READ, &child) != ERROR_SUCCESS) continue;
-            DeviceEntry entry{ReadStringValue(child, L"DeviceId"), ReadStringValue(child, L"Name")};
+            DeviceEntry entry{ReadStringValue(child, L"DeviceId"), ReadStringValue(child, L"Name"),
+                              ReadStringValue(child, L"AllowRelay") == L"1"};
             RegCloseKey(child);
             if (entry.id.empty()) continue;
             if (entry.name.empty()) entry.name = L"已连接设备";
@@ -458,7 +465,7 @@ HRESULT DuplicateString(const std::wstring& value, PWSTR* output) {
     return SHStrDupW(value.c_str(), output);
 }
 
-HRESULT LaunchHinge(const std::wstring& deviceId, IShellItemArray* items) {
+HRESULT LaunchHinge(const std::wstring& deviceId, bool allowRelay, IShellItemArray* items) {
     if (!items) return E_INVALIDARG;
 
     DWORD count = 0;
@@ -467,6 +474,7 @@ HRESULT LaunchHinge(const std::wstring& deviceId, IShellItemArray* items) {
 
     std::wstring arguments =
         L"--silent --shell-send --device-id " + QuoteArgument(deviceId);
+    if (allowRelay) arguments += L" --allow-relay";
     DWORD pathCount = 0;
     for (DWORD index = 0; index < count; ++index) {
         ComPtr<IShellItem> item;
@@ -518,9 +526,10 @@ HRESULT LaunchHinge(const std::wstring& deviceId, IShellItemArray* items) {
 class DeviceCommand final : public RuntimeClass<
     RuntimeClassFlags<ClassicCom | InhibitRoOriginateError>, IExplorerCommand> {
 public:
-    DeviceCommand(std::wstring id, std::wstring name)
+    DeviceCommand(std::wstring id, std::wstring name, bool allowRelay)
         : id_(std::move(id)),
-          name_(name.empty() ? std::wstring(L"请先连接设备") : std::move(name)) {}
+          name_(name.empty() ? std::wstring(L"请先连接设备") : std::move(name)),
+          allowRelay_(allowRelay) {}
 
     IFACEMETHODIMP GetTitle(IShellItemArray*, PWSTR* name) override {
         return DuplicateString(name_, name);
@@ -551,7 +560,7 @@ public:
 
     IFACEMETHODIMP Invoke(IShellItemArray* items, IBindCtx*) override {
         if (id_.empty()) return HRESULT_FROM_WIN32(ERROR_NOT_CONNECTED);
-        return LaunchHinge(id_, items);
+        return LaunchHinge(id_, allowRelay_, items);
     }
 
     IFACEMETHODIMP GetFlags(EXPCMDFLAGS* flags) override {
@@ -569,6 +578,7 @@ public:
 private:
     std::wstring id_;
     std::wstring name_;
+    bool allowRelay_;
 };
 
 class CommandEnumerator final : public RuntimeClass<
@@ -577,7 +587,7 @@ public:
     explicit CommandEnumerator(std::vector<DeviceEntry> devices) {
         commands_.reserve(devices.size());
         for (auto& device : devices) {
-            auto command = Make<DeviceCommand>(std::move(device.id), std::move(device.name));
+            auto command = Make<DeviceCommand>(std::move(device.id), std::move(device.name), device.allowRelay);
             if (command) commands_.push_back(command);
         }
     }

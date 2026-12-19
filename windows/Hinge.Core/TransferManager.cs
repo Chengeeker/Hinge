@@ -148,7 +148,8 @@ public class TransferManager : IDisposable
         IProgress<TransferProgress>? progress = null,
         CancellationToken cancellationToken = default,
         bool precomputeHash = true,
-        string? destinationPath = null)
+        string? destinationPath = null,
+        Action<string>? committing = null)
     {
         if (!File.Exists(filePath))
         {
@@ -463,6 +464,8 @@ public class TransferManager : IDisposable
                     Sha256 = sha256,
                     Success = true
                 };
+                transferToken.ThrowIfCancellationRequested();
+                committing?.Invoke(transferId);
                 phase = "complete";
                 await conn.SendJsonAsync(MessageType.FileComplete, completeMsg, transferToken).ConfigureAwait(false);
 #if HINGE_TRANSFER_DIAGNOSTICS
@@ -503,8 +506,11 @@ public class TransferManager : IDisposable
             _log?.Invoke($"file_send_interrupted transferId={transferId} phase={phase} " +
                 $"bytes={bytesSent} size={fileInfo.Length} disconnected={disconnected} " +
                 $"timeout={timedOut} cancelled={cts.IsCancellationRequested} error={error.GetType().Name}");
-            if (phase == "save_result" && !cts.IsCancellationRequested)
-                throw new IOException("未收到手机保存确认，请查看手机传输记录。", error);
+            if (phase is "complete" or "save_result")
+            {
+                if (phase == "complete") conn.Dispose();
+                throw new TransferUnconfirmedException("未收到手机保存确认，请查看手机传输记录。", error);
+            }
             if (cts.IsCancellationRequested || timedOut || disconnected) conn.Dispose();
             cts.Token.ThrowIfCancellationRequested();
             if (bytesSent == 0 && phase != "complete" && (timedOut || disconnected))
@@ -682,6 +688,7 @@ public class TransferManager : IDisposable
             return;
         }
 
+        bool published = false;
         try
         {
             await context.FileStream.FlushAsync();
@@ -705,14 +712,11 @@ public class TransferManager : IDisposable
             string expectedHash = string.IsNullOrWhiteSpace(complete.Sha256)
                 ? context.Offer.Sha256
                 : complete.Sha256;
-            if (!string.IsNullOrWhiteSpace(expectedHash) &&
+            if (complete.Success && context.BytesReceived == context.Offer.FileSize && !string.IsNullOrWhiteSpace(expectedHash) &&
                 string.Equals(localHash, expectedHash, StringComparison.OrdinalIgnoreCase))
             {
-                if (File.Exists(context.FinalFilePath))
-                {
-                    File.Delete(context.FinalFilePath);
-                }
-                File.Move(context.TempFilePath, context.FinalFilePath);
+                context.FinalFilePath = IncomingFiles.Publish(context.TempFilePath, context.FinalFilePath);
+                published = true;
 
                 var prog = new TransferProgress
                 {
@@ -725,7 +729,10 @@ public class TransferManager : IDisposable
                 };
                 TransferProgressChanged?.Invoke(this, prog);
                 FileReceived?.Invoke(this, context.FinalFilePath);
-                FileReceivedFromDevice?.Invoke(this, new FileReceipt(context.DeviceId, context.FinalFilePath, complete.TransferId));
+                FileReceivedFromDevice?.Invoke(this, new FileReceipt(context.DeviceId, context.FinalFilePath, complete.TransferId)
+                {
+                    OfferedName = context.Offer.FileName
+                });
             }
             else
             {
@@ -743,7 +750,23 @@ public class TransferManager : IDisposable
             context.Hash?.Dispose();
             context.Hash = null;
             DeleteFileIfExists(context.TempFilePath);
-            ReportTransferFailure(context, exception.Message, complete.TransferId);
+            if (!published) ReportTransferFailure(context, exception.Message, complete.TransferId);
+        }
+        finally
+        {
+            // Failure to return a receipt must not invalidate an already published file.
+            if (context.Offer.RequireSaveResult)
+            {
+                try
+                {
+                    await conn.SendJsonAsync(MessageType.FileSaveResult, new FileSaveResultMessage
+                    {
+                        TransferId = complete.TransferId, Success = published,
+                        Error = published ? null : "电脑未能校验或保存文件"
+                    }, conn.DisconnectedToken);
+                }
+                catch (Exception ex) { _log?.Invoke($"file_receipt_failed error={ex.GetType().Name}"); }
+            }
         }
     }
 

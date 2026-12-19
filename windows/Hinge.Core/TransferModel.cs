@@ -13,7 +13,8 @@ public enum TransferState
     AwaitingPickup,
     Completed,
     Failed,
-    Cancelled
+    Cancelled,
+    Unconfirmed
 }
 
 public class TextTransferMessage
@@ -121,6 +122,11 @@ public sealed class TransferFailure
     public string Error { get; init; } = string.Empty;
 }
 
-public sealed record FileReceipt(string DeviceId, string FilePath, string TransferId);
+public sealed record FileReceipt(string DeviceId, string FilePath, string TransferId)
+{
+    public string? OfferedName { get; init; }
+}
+
+public sealed class TransferUnconfirmedException(string message, Exception cause) : IOException(message, cause);
 
 public sealed class FileTransferStartException(string message, Exception cause) : IOException(message, cause);

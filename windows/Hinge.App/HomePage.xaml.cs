@@ -92,9 +92,17 @@ public sealed partial class HomePage : Page
         QueueTransferHistoryHeightUpdate();
     }
 
-    public void SetTransferHistory(IReadOnlyList<TransferHistoryRecord> records)
+    private readonly HashSet<string> _expandedTransfers = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<TransferHistoryRecord> _history = Array.Empty<TransferHistoryRecord>();
+    public event EventHandler<TransferHistoryRecord>? TransferLocationRequested;
+
+    public void SetTransferHistory(IReadOnlyList<TransferHistoryRecord> history)
     {
-        ClearTransferHistoryButton.IsEnabled = records.Any(record => record.CanDelete);
+        _history = history;
+        _expandedTransfers.IntersectWith(history.Select(item => item.PendingId));
+        var display = TransferHistoryDisplay.Build(history, _expandedTransfers);
+        IReadOnlyList<TransferHistoryRecord> records = display.Select(item => item.Record).ToArray();
+        ClearTransferHistoryButton.IsEnabled = history.Any(record => record.CanClear);
         var items = TransferHistoryListView.Items;
         if (records.Count == 0)
         {
@@ -134,7 +142,7 @@ public sealed partial class HomePage : Page
 
             var existing = oldIndex < items.Count;
             var item = existing ? (ListViewItem)items[oldIndex] : CreateTransferHistoryItem();
-            UpdateTransferHistoryRow((TransferHistoryRow)item.Tag, record);
+            UpdateTransferHistoryRow((TransferHistoryRow)item.Tag, display[index]);
             if (existing && oldIndex == index) continue;
 
             if (existing) items.RemoveAt(oldIndex);
@@ -158,7 +166,7 @@ public sealed partial class HomePage : Page
 
     private sealed class TransferHistoryRow(
         Grid logoSlot, TextBlock title, StackPanel details, ProgressBar progress,
-        Button cancel, Button delete)
+        Button cancel, Button delete, Button detailsButton)
     {
         public Grid LogoSlot { get; } = logoSlot;
         public TextBlock Title { get; } = title;
@@ -166,7 +174,9 @@ public sealed partial class HomePage : Page
         public ProgressBar Progress { get; } = progress;
         public Button Cancel { get; } = cancel;
         public Button Delete { get; } = delete;
-        public TransferHistoryRecord? Record { get; set; }
+        public Button DetailsButton { get; } = detailsButton;
+        public TransferHistoryDisplay? Display { get; set; }
+        public TransferHistoryRecord? Record => Display?.Record;
     }
 
     private ListViewItem CreateTransferHistoryItem()
@@ -200,7 +210,7 @@ public sealed partial class HomePage : Page
             Minimum = 0,
             Maximum = 100,
             Height = 6,
-            MinWidth = 180,
+            MinWidth = 0,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Margin = new Thickness(0, 3, 0, 0),
             IsHitTestVisible = false
@@ -217,13 +227,19 @@ public sealed partial class HomePage : Page
 
         var cancel = CreateTransferHistoryAction("取消发送", "HingeM3TonalButtonStyle", TransferHistoryCancel_Click);
         var delete = CreateTransferHistoryAction("删除", "HingeM3TextButtonStyle", TransferHistoryDelete_Click);
-        row.Children.Add(cancel);
-        row.Children.Add(delete);
+        var more = CreateTransferHistoryAction("展开", "HingeM3TextButtonStyle", TransferHistoryDetails_Click);
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+            Children = { more, cancel, delete }
+        };
+        Grid.SetColumn(actions, 2);
+        row.Children.Add(actions);
 
         return new ListViewItem
         {
             Content = row,
-            Tag = new TransferHistoryRow(logoSlot, title, details, progress, cancel, delete),
+            Tag = new TransferHistoryRow(logoSlot, title, details, progress, cancel, delete, more),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(0),
@@ -246,10 +262,12 @@ public sealed partial class HomePage : Page
         return button;
     }
 
-    private void UpdateTransferHistoryRow(TransferHistoryRow row, TransferHistoryRecord record)
+    private void UpdateTransferHistoryRow(TransferHistoryRow row, TransferHistoryDisplay display)
     {
+        if (row.Display == display) return;
+        var record = display.Record;
         var previous = row.Record;
-        if (previous == record) return;
+        row.LogoSlot.Visibility = display.Child ? Visibility.Collapsed : Visibility.Visible;
 
         if (previous is null || previous.DeviceName != record.DeviceName)
         {
@@ -265,9 +283,11 @@ public sealed partial class HomePage : Page
         if (previous is null || previous.Direction != record.Direction || previous.FileName != record.FileName)
             row.Title.Text = $"{record.DirectionText} · {record.FileName}";
 
-        var status = string.IsNullOrWhiteSpace(record.DeviceName)
-            ? $"{record.StatusText} · {record.TimeText}"
-            : $"{record.DeviceName} · {record.StatusText} · {record.TimeText}";
+        var detail = display.IsBatch ? display.Summary : record.StatusText;
+        var status = display.Child || string.IsNullOrWhiteSpace(record.DeviceName)
+            ? $"{detail} · {record.TimeText}"
+            : $"{record.DeviceName} · {detail} · {record.TimeText}";
+        ToolTipService.SetToolTip(row.Title, record.FileName);
         if (previous?.CanCancel != record.CanCancel)
         {
             row.Details.Children[1] = ThemeBrushes.Text(new TextBlock
@@ -289,14 +309,30 @@ public sealed partial class HomePage : Page
             if (row.Progress.Value != percentage) row.Progress.Value = percentage;
         }
 
-        if (previous?.CanCancel != record.CanCancel || previous?.CanDelete != record.CanDelete)
-        {
-            row.Cancel.Visibility = record.CanCancel ? Visibility.Visible : Visibility.Collapsed;
-            row.Delete.Visibility = !record.CanCancel && record.CanDelete ? Visibility.Visible : Visibility.Collapsed;
-        }
+        row.Cancel.Visibility = display.Cancellable > 0 ? Visibility.Visible : Visibility.Collapsed;
+        row.Cancel.Content = display.IsBatch ? $"取消剩余 {display.Cancellable} 项"
+            : record.State == TransferState.WaitingAccept ? "取消排队" : "停止发送";
+        row.Delete.Visibility = !display.IsBatch && record.CanDelete ? Visibility.Visible : Visibility.Collapsed;
         row.Cancel.Tag = record;
         row.Delete.Tag = record;
-        row.Record = record;
+        row.DetailsButton.Tag = display;
+        row.DetailsButton.Visibility = display.IsBatch ||
+            (record.Direction == TransferDirection.Receive && record.State == TransferState.Completed &&
+             !string.IsNullOrEmpty(record.FilePath)) ? Visibility.Visible : Visibility.Collapsed;
+        row.DetailsButton.Content = display.IsBatch ? (display.Expanded ? "收起" : "展开") : "查看位置";
+        row.Display = display;
+    }
+
+    private void TransferHistoryDetails_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: TransferHistoryDisplay display }) return;
+        if (!display.IsBatch)
+        {
+            TransferLocationRequested?.Invoke(this, display.Record);
+            return;
+        }
+        if (!_expandedTransfers.Add(display.Record.PendingId)) _expandedTransfers.Remove(display.Record.PendingId);
+        SetTransferHistory(_history);
     }
 
     private void TransferHistoryCancel_Click(object sender, RoutedEventArgs e)

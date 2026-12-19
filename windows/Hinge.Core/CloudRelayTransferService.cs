@@ -54,7 +54,7 @@ public sealed class CloudRelayTransferService
     public async Task<CloudRelaySendResult> SendWithStatusAsync(
         CloudRelaySettings settings, string localHingeDeviceId, string peerHingeDeviceId, string filePath,
         string? fileName = null, string? mimeType = null, IProgress<TransferProgress>? progress = null,
-        CancellationToken cancellationToken = default, string? pendingId = null)
+        CancellationToken cancellationToken = default, string? pendingId = null, Action<string, long>? publishing = null)
     {
         if (!settings.IsConfigured) throw new InvalidOperationException("Cloud Relay 尚未配置。");
         var sender = CloudRelayCrypto.ComputeRelayDeviceId(settings.RelayEncryptionKey, localHingeDeviceId);
@@ -66,7 +66,7 @@ public sealed class CloudRelayTransferService
         try
         {
             return await SendCoreAsync(settings, localHingeDeviceId, peerHingeDeviceId, info, sender, receiver,
-                statePath, fileName, mimeType, progress, cancellationToken, pendingId).ConfigureAwait(false);
+                statePath, fileName, mimeType, progress, cancellationToken, pendingId, publishing).ConfigureAwait(false);
         }
         finally { ActiveSends.TryRemove(statePath, out _); }
     }
@@ -74,7 +74,7 @@ public sealed class CloudRelayTransferService
     private async Task<CloudRelaySendResult> SendCoreAsync(
         CloudRelaySettings settings, string localHingeDeviceId, string peerHingeDeviceId, FileInfo info,
         string sender, string receiver, string statePath, string? fileName, string? mimeType,
-        IProgress<TransferProgress>? progress, CancellationToken cancellationToken, string? pendingId)
+        IProgress<TransferProgress>? progress, CancellationToken cancellationToken, string? pendingId, Action<string, long>? publishing)
     {
         // Hold a single read-only handle for both passes. The first pass binds the complete file
         // and each part to the bytes we intend to encrypt, including same-size, same-mtime edits.
@@ -190,6 +190,8 @@ public sealed class CloudRelayTransferService
             upload = upload with { Manifest = manifest, UploadId = session.UploadId, CompleteParts = parts };
             Save(statePath, upload);
         }
+        cancellationToken.ThrowIfCancellationRequested();
+        publishing?.Invoke(transferId, manifest.ExpiresAt);
         bool delivered;
         try
         {
@@ -324,10 +326,11 @@ public sealed class CloudRelayTransferService
                 output.Flush(flushToDisk: true);
             }
             finally { CryptographicOperations.ZeroMemory(key); }
-            target = UniquePath(directory, name);
-            state = state with { Destination = target };
-            Save(statePath, state);
-            File.Move(partial, target);
+            target = IncomingFiles.Publish(partial, Path.Combine(directory, name), candidate =>
+            {
+                state = state with { Destination = candidate };
+                Save(statePath, state);
+            });
         }
         // Destination is journaled before rename so a crash between rename and commit can be recovered.
         Save(statePath, state with { Saved = true });
@@ -336,7 +339,7 @@ public sealed class CloudRelayTransferService
             TransferId = id, FileName = name, BytesTransferred = metadata.FileSize,
             TotalBytes = metadata.FileSize, State = TransferState.Completed
         });
-        return new CloudRelayReceiveResult(id, manifest.SenderRelayDeviceId, target, name, metadata.FileSize);
+        return new CloudRelayReceiveResult(id, manifest.SenderRelayDeviceId, target, Path.GetFileName(target), metadata.FileSize);
     }
 
     private static async Task<bool> MatchesAsync(string path, long length, byte[] expected, CancellationToken token)
@@ -345,15 +348,5 @@ public sealed class CloudRelayTransferService
         await using var file = File.OpenRead(path);
         return file.Length == length &&
             CryptographicOperations.FixedTimeEquals(await SHA256.HashDataAsync(file, token).ConfigureAwait(false), expected);
-    }
-
-    private static string UniquePath(string directory, string name)
-    {
-        var path = Path.Combine(directory, name);
-        string stem = Path.GetFileNameWithoutExtension(name);
-        string extension = Path.GetExtension(name);
-        for (int i = 2; File.Exists(path) || Directory.Exists(path); i++)
-            path = Path.Combine(directory, $"{stem} ({i}){extension}");
-        return path;
     }
 }

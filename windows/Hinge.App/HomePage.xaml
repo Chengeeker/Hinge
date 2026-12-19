@@ -129,12 +129,12 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Spacing="2">
                             <TextBlock Text="传输记录" Style="{StaticResource HingeSectionTitleStyle}" />
-                            <TextBlock Text="最新记录在上方；进行中的任务可取消，历史记录可删除。" Style="{StaticResource HingeCaptionStyle}" />
+                            <TextBlock Text="展开查看每个文件。清理记录会保留排队、传输中及待确认的任务。" Style="{StaticResource HingeCaptionStyle}" />
                         </StackPanel>
                         <local:HandCursorButton
                             x:Name="ClearTransferHistoryButton" AutomationProperties.AutomationId="HomePage.ClearTransferHistoryButton"
                             Grid.Column="1"
-                            Content="清空记录"
+                            Content="清理已结束"
                             Style="{StaticResource HingeM3TextButtonStyle}"
                             MinHeight="36"
                             VerticalAlignment="Center"

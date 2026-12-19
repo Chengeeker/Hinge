@@ -26,7 +26,8 @@ public sealed partial class MainWindow
     }
 
     private async Task<IReadOnlyList<PhoneDeviceTarget>> SelectRecipientsAsync(
-        string actionTitle, PhoneDeviceTarget[] candidates)
+        string actionTitle, PhoneDeviceTarget[] candidates, bool sendingFiles = false,
+        Action<bool>? allowRelay = null)
     {
         if (candidates.Length == 0)
         {
@@ -38,7 +39,8 @@ public sealed partial class MainWindow
         // A single connected phone is unambiguous only when it matches the
         // explicitly pinned workspace. If another phone is pinned but offline,
         // still ask the user before operating on the sole online alternative.
-        if (candidates.Length == 1 && candidates[0].IsConnected &&
+        if ((!sendingFiles || _deviceWorkspace.HasExplicitSelection) &&
+            candidates.Length == 1 && candidates[0].IsConnected &&
             (!_deviceWorkspace.HasExplicitSelection ||
              _deviceWorkspace.IsSelected(candidates[0].DeviceId)))
             return new[] { candidates[0] };
@@ -46,7 +48,7 @@ public sealed partial class MainWindow
         var stack = new StackPanel { Spacing = 12, MinWidth = 240 };
         stack.Children.Add(new TextBlock
         {
-            Text = "请选择接收设备。可以勾选多台手机；没有勾选的手机不会收到内容。",
+            Text = sendingFiles ? "可多选。离线手机默认等上线后发送。" : "请选择接收设备，可多选。",
             TextWrapping = TextWrapping.Wrap
         });
         var options = new List<(HandCursorCheckBox Check, PhoneDeviceTarget Phone)>();
@@ -54,20 +56,32 @@ public sealed partial class MainWindow
         {
             var check = new HandCursorCheckBox
             {
-                Content = item.Name + (item.IsConnected ? " · 已连接" : " · 离线，恢复后发送"),
-                IsChecked = _deviceWorkspace.IsSelected(item.DeviceId),
+                Content = item.RecipientName(candidates) + (item.IsConnected ? " · 已连接" : " · 离线"),
+                IsChecked = (!sendingFiles || _deviceWorkspace.HasExplicitSelection) && _deviceWorkspace.IsSelected(item.DeviceId),
                 MinHeight = 34
             };
             stack.Children.Add(check);
             options.Add((check, item));
         }
 
+        HandCursorCheckBox? relay = null;
+        if (allowRelay != null && candidates.Any(item => !item.IsConnected))
+        {
+            relay = new HandCursorCheckBox
+            {
+                Content = "离线时尝试云中转，无法使用则继续排队",
+                IsChecked = false,
+                MinHeight = 36
+            };
+            stack.Children.Add(relay);
+        }
+
         var dialog = new ContentDialog
         {
             Title = actionTitle + " · 选择手机",
-            Content = stack,
+            Content = new ScrollViewer { Content = stack, MaxHeight = 400 },
             XamlRoot = ((FrameworkElement)Content).XamlRoot,
-            PrimaryButtonText = "继续",
+            PrimaryButtonText = sendingFiles ? "发送" : "继续",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
@@ -82,6 +96,7 @@ public sealed partial class MainWindow
         if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary)
             return Array.Empty<PhoneDeviceTarget>();
 
+        allowRelay?.Invoke(relay?.IsChecked == true);
         return options.Where(option => option.Check.IsChecked == true)
             .Select(option => option.Phone)
             .ToArray();

@@ -16,8 +16,8 @@ public sealed record PendingFileSend(
     public string[] OutstandingPaths(IEnumerable<TransferHistoryRecord> history)
     {
         var settled = history.Where(record =>
-                record.PendingId == Id && record.DeviceId == DeviceId &&
-                record.State is TransferState.Completed or TransferState.AwaitingPickup or TransferState.Cancelled)
+                record.PendingId == Id && string.Equals(record.DeviceId, DeviceId, StringComparison.OrdinalIgnoreCase) &&
+                record.SettledForQueue)
             .Select(record => record.FilePath);
         return FilePaths.Except(settled, StringComparer.OrdinalIgnoreCase).ToArray();
     }
@@ -97,6 +97,22 @@ public sealed class PendingFileSendStore
         }
     }
 
+    // Prune only the marked paths. Inaccessible siblings may be on a removable drive.
+    public bool SettlePaths(string id, IEnumerable<string> paths)
+    {
+        lock (_sync)
+        {
+            var items = LoadLocked();
+            int index = items.FindIndex(item => item.Id == id);
+            if (index < 0) return true;
+            var item = items[index];
+            var remaining = item.FilePaths.Except(paths, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (remaining.Length == 0) items.RemoveAt(index);
+            else items[index] = item with { FilePaths = remaining };
+            return SaveLocked(items);
+        }
+    }
+
     // Remove exactly the resumed file from the old batch, preserving even temporarily
     // inaccessible siblings. ReplacePaths normalizes away missing files, so avoid it here.
     public bool SettleRelayRetry(string deviceId, string filePath, IReadOnlyList<string> resumedPendingIds)
@@ -109,7 +125,7 @@ public sealed class PendingFileSendStore
             for (int i = items.Count - 1; i >= 0; i--)
             {
                 var item = items[i];
-                if (item.DeviceId != deviceId || !resumedPendingIds.Contains(item.Id)) continue;
+                if (!string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase) || !resumedPendingIds.Contains(item.Id)) continue;
                 var remaining = item.FilePaths.Where(path =>
                     !string.Equals(path, filePath, StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (remaining.Length == item.FilePaths.Count) continue;

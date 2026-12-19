@@ -68,7 +68,7 @@ public class TransferTests
             }
             else
             {
-                Assert.Contains("未收到手机保存确认", (await Assert.ThrowsAsync<IOException>(() => sending)).Message);
+                Assert.Contains("未收到手机保存确认", (await Assert.ThrowsAsync<TransferUnconfirmedException>(() => sending)).Message);
                 Assert.Equal(SessionState.Connected, connection.State);
             }
         }
@@ -337,9 +337,11 @@ public class TransferTests
             string receivedPath = Path.Combine(downloadDir, "same-name.jpg");
             Assert.True(File.Exists(receivedPath));
             byte[] receivedBytes = File.ReadAllBytes(receivedPath);
+            var otherBytes = File.ReadAllBytes(Path.Combine(downloadDir, "same-name (1).jpg"));
             Assert.True(
-                receivedBytes.SequenceEqual(firstBytes) ||
-                receivedBytes.SequenceEqual(secondBytes));
+                (receivedBytes.SequenceEqual(firstBytes) && otherBytes.SequenceEqual(secondBytes)) ||
+                (receivedBytes.SequenceEqual(secondBytes) && otherBytes.SequenceEqual(firstBytes)));
+            Assert.Equal(2, Directory.GetFiles(downloadDir).Length);
         }
         finally
         {

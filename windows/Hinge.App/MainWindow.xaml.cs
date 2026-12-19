@@ -592,6 +592,16 @@ public sealed partial class MainWindow : Window
         {
             HandleActivationArguments(arguments);
         });
+        var pendingFiles = _pendingFileSendStore.GetAll();
+        _transferHistoryStore.Recover(pendingFiles);
+        foreach (var pending in pendingFiles)
+        {
+            var paths = pending.OutstandingPaths(_transferHistoryStore.GetAll());
+            if (paths.Length < pending.FilePaths.Count)
+                _pendingFileSendStore.SettlePaths(pending.Id, pending.FilePaths.Except(paths, StringComparer.OrdinalIgnoreCase));
+            if (paths.Length > 0) EnsurePendingTransferHistory(pending with { FilePaths = paths });
+        }
+        RefreshTransferHistory();
         StartCloudRelayPolling();
         App.LogLifecycle("main-window-constructor-complete");
         if (_desktopSharingEnabled)
@@ -913,6 +923,7 @@ public sealed partial class MainWindow : Window
         page.TransferCancelRequested += Home_TransferCancelRequested;
         page.TransferHistoryDeleteRequested += Home_TransferHistoryDeleteRequested;
         page.TransferHistoryClearRequested += Home_TransferHistoryClearRequested;
+        page.TransferLocationRequested += Home_TransferLocationRequested;
     }
 
     private void ConfigureFileManagementPage(FileManagementPage page)
@@ -3960,7 +3971,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var destination = "Download";
+        var destination = string.Empty;
         if (ContentFrame.Content is FileManagementPage webDavPage && !webDavPage.IsPhoneSelected)
         {
             _ = webDavPage.UploadNativeDropAsync(paths);
@@ -4004,7 +4015,12 @@ public sealed partial class MainWindow : Window
         // It uses the same transfer pipeline as the XAML Drop event.
         ComputerFilesDropped(
             this,
-            new ComputerFilesDroppedEventArgs(paths, destination));
+            new ComputerFilesDroppedEventArgs(paths, destination, ContentFrame.Content switch
+            {
+                FileManagementPage filePage => filePage.SelectedPhoneDeviceId,
+                PhotosPage albumPage => albumPage.AlbumDeviceId,
+                _ => null
+            }));
     }
 
     private bool IsNavigationPanePoint(NativePoint point)
@@ -4836,7 +4852,7 @@ public sealed partial class MainWindow : Window
         if (_pendingRemoteMedia != null &&
             string.Equals(receipt.DeviceId, _pendingRemoteMediaDeviceId, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(
-                Path.GetFileName(path),
+                Path.GetFileName(receipt.OfferedName ?? path),
                 Path.GetFileName(_pendingRemoteMediaName),
                 StringComparison.OrdinalIgnoreCase))
         {
@@ -4868,7 +4884,7 @@ public sealed partial class MainWindow : Window
             {
                 Id = $"receive-{failure.TransferId}",
                 DeviceId = failure.DeviceId,
-                DeviceName = GetPhoneTargets().FirstOrDefault(d => d.DeviceId == failure.DeviceId)?.Name ?? "Android 手机",
+                DeviceName = TransferDeviceName(failure.DeviceId),
                 FileName = failure.FileName,
                 TransferId = failure.TransferId,
                 Direction = TransferDirection.Receive,
@@ -4897,7 +4913,7 @@ public sealed partial class MainWindow : Window
             Id = $"receive-{transferId}",
             TransferId = transferId,
             DeviceId = deviceId,
-            DeviceName = GetPhoneTargets().FirstOrDefault(d => d.DeviceId == deviceId)?.Name ?? "Android 手机",
+            DeviceName = TransferDeviceName(deviceId),
             FileName = fileInfo.Name,
             FilePath = path,
             Direction = TransferDirection.Receive,
@@ -4915,6 +4931,25 @@ public sealed partial class MainWindow : Window
         _ = CancelTransferHistoryAsync(record);
     }
 
+    private void Home_TransferLocationRequested(object? sender, TransferHistoryRecord record)
+    {
+        try
+        {
+            if (record.Direction != TransferDirection.Receive || !File.Exists(record.FilePath))
+            {
+                StatusText.Text = "文件已移动或删除，请查看接收目录。";
+                return;
+            }
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                Arguments = $"/select,\"{Path.GetFullPath(record.FilePath)}\"",
+                UseShellExecute = false
+            });
+        }
+        catch (Exception ex) { StatusText.Text = $"无法打开文件位置，{ex.Message}"; }
+    }
+
     private void Home_TransferHistoryDeleteRequested(object? sender, TransferHistoryRecord record)
     {
         if (!record.CanDelete) return;
@@ -4926,24 +4961,26 @@ public sealed partial class MainWindow : Window
 
     private async void Home_TransferHistoryClearRequested(object? sender, EventArgs e)
     {
-        var deletableCount = _transferHistoryStore.GetAll().Count(record => record.CanDelete);
+        var deletable = _transferHistoryStore.GetAll().Where(record => record.CanClear)
+            .Select(record => record.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var deletableCount = deletable.Count;
         if (deletableCount == 0)
         {
-            StatusText.Text = "没有可删除的传输记录；进行中的任务已保留。";
+            StatusText.Text = "没有可清理的记录，排队、传输中和待确认的任务已保留。";
             return;
         }
 
         if (!await ConfirmFileActionAsync(
                 ((FrameworkElement)Content).XamlRoot,
                 "清空传输记录",
-                $"将删除 {deletableCount} 条已完成、失败或已取消的记录。进行中的发送任务不会被删除。",
+                $"将清理 {deletableCount} 条已结束的记录。保留文件，以及排队、传输中和待确认的任务。",
                 "清空记录", destructive: true)) return;
 
-        var deleted = _transferHistoryStore.DeleteWhere(record => record.CanDelete);
+        var deleted = _transferHistoryStore.DeleteWhere(record => record.CanClear && deletable.Contains(record.Id));
         RefreshTransferHistory();
         StatusText.Text = deleted > 0
             ? $"已清空 {deleted} 条传输记录"
-            : "没有可删除的传输记录；进行中的任务已保留。";
+            : "没有可清理的记录，排队、传输中和待确认的任务已保留。";
     }
 
     private void OnNotificationReceived(object? sender, NotificationEventMessage notification)
@@ -8130,17 +8167,20 @@ public sealed partial class MainWindow : Window
         var picker = new FileOpenPicker();
         picker.FileTypeFilter.Add("*");
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        var file = await picker.PickSingleFileAsync();
-        if (file == null) return;
+        var files = await picker.PickMultipleFilesAsync();
+        if (files == null || files.Count == 0) return;
+        var paths = files.Select(file => file.Path).ToArray();
         var choices = GetPhoneTargets()
             .Where(phone => _trustStore.IsTrusted(phone.DeviceId))
             .Select(phone => phone with { IsConnected = FileConnection(phone.DeviceId) != null })
             .ToArray();
-        var targets = await SelectRecipientsAsync("发送文件", choices);
+        bool relay = false;
+        var targets = await SelectRecipientsAsync($"发送 {paths.Length} 项", choices, sendingFiles: true,
+            allowRelay: _cloudRelaySettings.IsConfigured ? selected => relay = selected : null);
         if (targets.Count == 0) return;
         // Persist every selected recipient before waiting for any offline phone.
         await Task.WhenAll(targets.Select(target => QueueFilesAsync(
-            target.DeviceId, new[] { file.Path }, string.Empty, allowCloud: false)));
+            target.DeviceId, paths, string.Empty, allowCloud: relay && !target.IsConnected)));
     }
 
     private async void ComputerFilesDropped(
@@ -8178,20 +8218,41 @@ public sealed partial class MainWindow : Window
         ComputerFilesDroppedEventArgs args,
         CancellationToken cancellationToken)
     {
-        var connection = args.DeviceId != null ? _sessionManager.ConnectionForDevice(args.DeviceId) : GetConnectedConnection();
-        var cloudDeviceId = args.DeviceId ??
-            (ContentFrame.Content is FileManagementPage { IsPhoneSelected: true } selected
-                ? selected.SelectedPhoneDeviceId
-                : connection?.RemoteDeviceId ?? _deviceWorkspace.SelectedDeviceId ?? GetPreferredTrustedDeviceId());
+        var cloudDeviceId = args.DeviceId;
         if (string.IsNullOrWhiteSpace(cloudDeviceId))
         {
-            await ShowDialogAsync("无法发送文件", "请先选择已信任的 Android 手机。", false);
+            // A window drop has no recipient. Never infer one from the last
+            // trusted device, an unrelated selection or the first live socket.
+            var choices = GetPhoneTargets().Where(phone => _trustStore.IsTrusted(phone.DeviceId))
+                .Select(phone => phone with { IsConnected = FileConnection(phone.DeviceId) != null }).ToArray();
+            bool relay = false;
+            var targets = await SelectRecipientsAsync($"发送 {args.FilePaths.Count} 项", choices, sendingFiles: true,
+                allowRelay: _cloudRelaySettings.IsConfigured && string.IsNullOrWhiteSpace(args.DestinationPath)
+                    ? selected => relay = selected : null);
+            await Task.WhenAll(targets.Select(target => QueueFilesAsync(target.DeviceId, args.FilePaths,
+                args.DestinationPath, relay && !target.IsConnected, cancellationToken)));
             return;
         }
 
+        bool allowCloud = FileConnection(cloudDeviceId) == null && _cloudRelaySettings.IsConfigured;
+        if (allowCloud && !string.IsNullOrWhiteSpace(args.DestinationPath))
+        {
+            var prompt = new ContentDialog
+            {
+                Title = $"{TransferDeviceName(cloudDeviceId)} 已离线",
+                Content = $"等手机上线可发送到 /{args.DestinationPath}。云中转会改用手机的默认接收目录，无法保留指定位置。",
+                PrimaryButtonText = "等待上线",
+                SecondaryButtonText = "尝试云中转",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = ((FrameworkElement)Content).XamlRoot
+            };
+            var choice = await ShowContentDialogAsync(prompt);
+            if (choice == ContentDialogResult.None) return;
+            allowCloud = choice == ContentDialogResult.Secondary;
+        }
         var result = await QueueFilesAsync(cloudDeviceId, args.FilePaths, args.DestinationPath,
-            allowCloud: connection == null && _cloudRelaySettings.IsConfigured,
-            cancellationToken: cancellationToken);
+            allowCloud: allowCloud, cancellationToken: cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
         if (result != null && result.Completed > 0)
@@ -8209,7 +8270,7 @@ public sealed partial class MainWindow : Window
     }
 
     private Task SendShellFilesAsync(ShellSendRequest request) =>
-        QueueFilesAsync(request.DeviceId, request.FilePaths, "Download/Hinge",
+        QueueFilesAsync(request.DeviceId, request.FilePaths, string.Empty,
             allowCloud: _cloudRelaySettings.IsConfigured);
 
     private bool FileRouteAllowed(string deviceId) =>
@@ -8221,7 +8282,7 @@ public sealed partial class MainWindow : Window
         var current = _sessionManager.ConnectionForDevice(deviceId);
         return FileRouteAllowed(deviceId) &&
             current is { State: SessionState.Connected, IsPairingAuthenticated: true, EstablishedPeer: { } peer } &&
-            string.Equals(peer.DeviceId, deviceId, StringComparison.Ordinal) &&
+            string.Equals(peer.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(peer.Platform, "android", StringComparison.OrdinalIgnoreCase)
             ? current : null;
     }
@@ -8254,7 +8315,8 @@ public sealed partial class MainWindow : Window
             !ReferenceEquals(FileConnection(peer.DeviceId), connection)) return;
         // Only drain this phone's queue. A different device reconnecting must never
         // authorize uploading pending LAN files to the relay.
-        foreach (var pending in _pendingFileSendStore.GetAll().Where(p => p.DeviceId == peer.DeviceId))
+        foreach (var pending in _pendingFileSendStore.GetAll().Where(p =>
+                     string.Equals(p.DeviceId, peer.DeviceId, StringComparison.OrdinalIgnoreCase)))
             _ = DispatchPendingAsync(pending, wake: false, allowCloud: false);
     }
 
@@ -8309,8 +8371,7 @@ public sealed partial class MainWindow : Window
                 await TryWakeDeviceAsync(pending.DeviceId, token);
             token.ThrowIfCancellationRequested();
             var connection = FileConnection(pending.DeviceId);
-            // The home picker is LAN-only. Only a user action that already supported
-            // offline relay may use that fallback on its initial attempt.
+            // Only use relay for the initial authorized action. Reconnect never changes the route.
             var result = connection != null
                 ? await SendFilesToConnectionAsync(connection, paths, pending.DestinationPath,
                     token, showFailureDialog: false, pendingId: pending.Id)
@@ -8321,25 +8382,40 @@ public sealed partial class MainWindow : Window
             if (result == null)
             {
                 MarkPendingTransferHistoryWaiting(pending.Id, paths);
-                if (wake) _trayManager.ShowNotification("Hinge", "文件已排队，目标手机恢复连接后将自动发送。");
+                if (wake) _trayManager.ShowNotification("Hinge",
+                    $"{paths.Length} 项已排队，等待{TransferDeviceName(pending.DeviceId)}上线。" +
+                    (allowCloud ? "云中转暂不可用。" : ""));
                 return null;
             }
-            var remaining = paths.Except(result.CompletedPaths, StringComparer.OrdinalIgnoreCase).ToArray();
-            if (!_pendingFileSendStore.ReplacePaths(pending.Id, remaining))
+            if (!_pendingFileSendStore.GetAll().Any(item => item.Id == pending.Id) &&
+                result.SettledPaths.Count < paths.Length) return result;
+            var remaining = paths.Except(result.SettledPaths, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (!_pendingFileSendStore.SettlePaths(pending.Id, result.SettledPaths))
                 _trayManager.ShowNotification("Hinge", "无法更新本地待发送队列，请检查存储状态。");
             if (remaining.Length > 0)
                 MarkPendingTransferHistoryWaiting(pending.Id, remaining, result.Failures.FirstOrDefault());
-            var message = connection == null
-                ? $"已上传 {result.Completed} 个文件到中继，等待手机接收。"
-                : $"已发送 {result.Completed} 个文件到 {result.DestinationLabel}。";
-            if (remaining.Length > 0) message += $"另有 {remaining.Length} 个文件等待重试。";
+            var name = TransferDeviceName(pending.DeviceId);
+            var facts = new List<string>();
+            if (result.Confirmed > 0) facts.Add($"已保存 {result.Confirmed} 项");
+            if (result.Completed > result.Confirmed)
+                facts.Add(connection == null ? $"已上传 {result.Completed - result.Confirmed} 项，等待接收"
+                    : $"已发出 {result.Completed - result.Confirmed} 项，对方未提供保存回执");
+            if (result.Unconfirmed > 0) facts.Add($"{result.Unconfirmed} 项待核对，不会自动重发");
+            if (remaining.Length > 0) facts.Add($"{remaining.Length} 项等待重试");
+            var message = name + " · " + string.Join("，", facts);
+            StatusText.Text = message;
             _trayManager.ShowNotification("Hinge", message);
             return result;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            _pendingFileSendStore.Remove(pending.Id);
-            MarkPendingTransferHistoryCancelled(pending.Id);
+            if (_pendingFileSendStore.Remove(pending.Id) || !_pendingFileSendStore.GetAll().Any(item => item.Id == pending.Id))
+                MarkPendingTransferHistoryCancelled(pending.Id);
+            else
+            {
+                MarkPendingTransferHistoryWaiting(pending.Id, pending.FilePaths, "取消失败，请检查本地存储");
+                _trayManager.ShowNotification("Hinge", "未能取消排队，请检查本地存储。");
+            }
             return null;
         }
         catch (Exception exception)
@@ -8435,7 +8511,23 @@ public sealed partial class MainWindow : Window
         int Completed,
         IReadOnlyList<string> Failures,
         string DestinationLabel,
-        IReadOnlyList<string> CompletedPaths);
+        IReadOnlyList<string> SettledPaths,
+        int Confirmed)
+    {
+        public int Unconfirmed => SettledPaths.Count - Completed;
+    }
+
+    private void RecordSettled(TransferHistoryRecord record)
+    {
+        // Persist the decision before the next file starts. A user may clear
+        // finished siblings or quit while the rest of this batch is in flight.
+        if (!string.IsNullOrEmpty(record.PendingId) &&
+            !_pendingFileSendStore.SettlePaths(record.PendingId, new[] { record.FilePath }))
+            _trayManager.ShowNotification("Hinge", "未能更新发送队列，已保留传输记录。");
+        _transferHistoryStore.Upsert(record);
+        RefreshTransferHistory();
+    }
+
 
     private void StartCloudRelayPolling()
     {
@@ -8482,7 +8574,7 @@ public sealed partial class MainWindow : Window
                     Id = $"cloud-receive-{item.TransferId}",
                     TransferId = item.TransferId,
                     DeviceId = trusted.DeviceId,
-                    DeviceName = trusted.Name,
+                    DeviceName = TransferDeviceName(trusted.DeviceId),
                     FileName = item.FileName,
                     FilePath = item.FilePath,
                     Direction = TransferDirection.Receive,
@@ -8499,7 +8591,7 @@ public sealed partial class MainWindow : Window
                 return;
             token.ThrowIfCancellationRequested();
             var waiting = _transferHistoryStore.GetAll().Where(record =>
-                record.Direction == TransferDirection.Send && record.State == TransferState.AwaitingPickup &&
+                record.WaitingForReceipt &&
                 record.TransferId.Length > 0).ToList();
             if (waiting.Count == 0) return;
             string sender = CloudRelayCrypto.ComputeRelayDeviceId(settings.RelayEncryptionKey, _localIdentity.DeviceId);
@@ -8513,10 +8605,11 @@ public sealed partial class MainWindow : Window
                 if (record == null || receipt.ReceiverRelayDeviceId !=
                     CloudRelayCrypto.ComputeRelayDeviceId(settings.RelayEncryptionKey, record.DeviceId)) continue;
                 var current = _transferHistoryStore.GetAll().FirstOrDefault(item => item.Id == record.Id);
-                if (current?.State != TransferState.AwaitingPickup || current.TransferId != receipt.TransferId) continue;
+                if (current?.WaitingForReceipt != true || current.TransferId != receipt.TransferId) continue;
                 _transferHistoryStore.Upsert(current with
                 {
                     State = TransferState.Completed,
+                    SaveConfirmed = true,
                     BytesTransferred = current.TotalBytes,
                     UpdatedAtUtc = DateTimeOffset.UtcNow,
                     Error = string.Empty
@@ -8529,6 +8622,20 @@ public sealed partial class MainWindow : Window
                     await _cloudRelayClient.DeleteReceiptAsync(settings, _localIdentity.DeviceId, receipt.TransferId, token);
                 }
                 catch (CloudRelayException ex) when (!ex.ShouldPausePolling) { failure = ex; }
+            }
+            // Expiration alone does not prove non-delivery. Only settle it after
+            // a successful receipt check, and never replay the bytes over LAN.
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            foreach (var entry in _transferHistoryStore.GetAll().Where(item =>
+                         item.WaitingForReceipt && item.RelayExpiresAt > 0 && item.RelayExpiresAt <= now &&
+                         waiting.Any(old => old.Id == item.Id && old.TransferId == item.TransferId)))
+            {
+                _transferHistoryStore.Upsert(entry with
+                {
+                    State = TransferState.Unconfirmed, RelayExpiresAt = 0, Error = "已过期，未收到回执",
+                    UpdatedAtUtc = DateTimeOffset.UtcNow
+                });
+                active = true;
             }
         }
         catch (Exception exception) { failure = exception; }
@@ -8577,11 +8684,13 @@ public sealed partial class MainWindow : Window
         if (paths.Length == 0) return null;
 
         var failures = new List<string>();
-        var completedPaths = new List<string>();
+        var settledPaths = new List<string>();
+        int confirmed = 0;
         int completed = 0;
         foreach (var path in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (pendingId != null && !_pendingFileSendStore.GetAll().Any(item => item.Id == pendingId)) break;
             if (!FileRouteAllowed(deviceId) || transfer.IsCancellationRequested) break;
             var fileInfo = new FileInfo(path);
             var trusted = _trustStore.GetDevice(deviceId);
@@ -8600,6 +8709,8 @@ public sealed partial class MainWindow : Window
             history = history with
             {
                 State = TransferState.Transferring,
+                RelayExpiresAt = 0,
+                TransferId = string.Empty,
                 BytesTransferred = 0,
                 TotalBytes = fileInfo.Length,
                 Error = string.Empty,
@@ -8615,20 +8726,35 @@ public sealed partial class MainWindow : Window
                 $"sizeBytes={fileInfo.Length}");
 #endif
             bool finished = false;
+            var progressGate = new object();
             var progressReporter = new Progress<TransferProgress>(progress =>
             {
-                if (finished || progress.State != TransferState.Transferring) return;
-                history = history with
+                lock (progressGate)
                 {
-                    TransferId = progress.TransferId,
-                    State = progress.State,
-                    BytesTransferred = progress.BytesTransferred,
-                    TotalBytes = progress.TotalBytes,
-                    UpdatedAtUtc = DateTimeOffset.UtcNow
-                };
-                _transferHistoryStore.Upsert(history);
+                    if (finished || progress.State != TransferState.Transferring) return;
+                    history = history with
+                    {
+                        TransferId = progress.TransferId, BytesTransferred = progress.BytesTransferred,
+                        TotalBytes = progress.TotalBytes, UpdatedAtUtc = DateTimeOffset.UtcNow
+                    };
+                    _transferHistoryStore.Upsert(history);
+                }
                 RefreshTransferHistory();
             });
+            void Publishing(string id, long expiresAt)
+            {
+                lock (progressGate)
+                {
+                    finished = true;
+                    history = history with
+                    {
+                        TransferId = id, RelayExpiresAt = expiresAt, State = TransferState.Verifying,
+                        BytesTransferred = fileInfo.Length, UpdatedAtUtc = DateTimeOffset.UtcNow
+                    };
+                    _transferHistoryStore.Upsert(history);
+                }
+                DispatcherQueue.TryEnqueue(RefreshTransferHistory);
+            }
             try
             {
                 var result = await _cloudRelayTransferService.SendWithStatusAsync(
@@ -8638,8 +8764,8 @@ public sealed partial class MainWindow : Window
                     path,
                     progress: progressReporter,
                     cancellationToken: transfer.Token,
-                    pendingId: pendingId);
-                finished = true;
+                    pendingId: pendingId, publishing: Publishing);
+                lock (progressGate) finished = true;
                 string transferId = result.TransferId;
 #if HINGE_TRANSFER_DIAGNOSTICS
                 App.LogLifecycle(
@@ -8647,9 +8773,10 @@ public sealed partial class MainWindow : Window
                     $"sizeBytes={fileInfo.Length} elapsedMs={sendTimer.ElapsedMilliseconds} " +
                     "result=uploaded");
 #endif
-                _transferHistoryStore.Upsert(history with
+                RecordSettled(history with
                 {
                     TransferId = transferId,
+                    SaveConfirmed = result.Delivered,
                     State = result.Delivered ? TransferState.Completed : TransferState.AwaitingPickup,
                     BytesTransferred = fileInfo.Length,
                     TotalBytes = fileInfo.Length,
@@ -8669,10 +8796,22 @@ public sealed partial class MainWindow : Window
                     }
                     else _trayManager.ShowNotification("Hinge", "续传已完成，但未能更新原待发送队列，请检查本地存储。");
                 }
-                RefreshTransferHistory();
                 ScheduleCloudRelayPoll(active: true);
                 completed++;
-                completedPaths.Add(path);
+                if (result.Delivered) confirmed++;
+                settledPaths.Add(path);
+            }
+            catch (Exception error) when (history.State == TransferState.Verifying &&
+                error is not CloudRelayException { StatusCode: System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone })
+            {
+                RecordSettled(history with
+                {
+                    State = TransferState.Unconfirmed, UpdatedAtUtc = DateTimeOffset.UtcNow,
+                    Error = "上传结果待确认"
+                });
+                settledPaths.Add(path);
+                ScheduleCloudRelayPoll(active: true);
+                cancellationToken.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -8708,10 +8847,10 @@ public sealed partial class MainWindow : Window
                 RefreshTransferHistory();
                 failures.Add($"{fileInfo.Name}：{exception.Message}");
             }
-            finally { finished = true; }
+            finally { lock (progressGate) finished = true; }
         }
 
-        return new TransferBatchResult(completed, failures, "Cloud Relay", completedPaths);
+        return new TransferBatchResult(completed, failures, "云中转", settledPaths, confirmed);
     }
 
     private async Task<TransferBatchResult?> SendFilesToConnectionAsync(
@@ -8737,10 +8876,12 @@ public sealed partial class MainWindow : Window
 
         var completed = 0;
         var failures = new List<string>();
-        var completedPaths = new List<string>();
+        var settledPaths = new List<string>();
+        int confirmed = 0;
         foreach (var path in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (pendingId != null && !_pendingFileSendStore.GetAll().Any(item => item.Id == pendingId)) break;
             if (connection.EstablishedPeer is not { } remote || !FileRouteAllowed(remote.DeviceId))
                 break;
             var fileInfo = new FileInfo(path);
@@ -8762,6 +8903,8 @@ public sealed partial class MainWindow : Window
             history = history with
             {
                 State = TransferState.Transferring,
+                RelayExpiresAt = 0,
+                TransferId = string.Empty,
                 BytesTransferred = 0,
                 TotalBytes = fileInfo.Length,
                 Error = string.Empty,
@@ -8780,7 +8923,6 @@ public sealed partial class MainWindow : Window
             {
                 if (progress.State != TransferState.Transferring) return;
 
-                TransferHistoryRecord? snapshot = null;
                 var now = DateTimeOffset.UtcNow;
                 lock (progressGate)
                 {
@@ -8801,11 +8943,8 @@ public sealed partial class MainWindow : Window
                         UpdatedAtUtc = now
                     };
                     lastProgressUpdate = now;
-                    snapshot = latestHistory;
+                    _transferHistoryStore.Upsert(latestHistory);
                 }
-
-                if (snapshot is null) return;
-                _transferHistoryStore.Upsert(snapshot);
                 RefreshTransferHistory();
             });
 
@@ -8825,12 +8964,26 @@ public sealed partial class MainWindow : Window
 #endif
             try
             {
+                void Committing(string id)
+                {
+                    lock (progressGate)
+                    {
+                        progressStopped = true;
+                        latestHistory = latestHistory with
+                        {
+                            State = TransferState.Verifying, TransferId = id,
+                            BytesTransferred = fileInfo.Length, UpdatedAtUtc = DateTimeOffset.UtcNow
+                        };
+                        _transferHistoryStore.Upsert(latestHistory);
+                    }
+                    DispatcherQueue.TryEnqueue(RefreshTransferHistory);
+                }
                 Task<string> SendAsync(SessionConnection target) => _transferManager.SendFileAsync(
                     target,
                     path,
                     progress: progressReporter,
                     cancellationToken: cancellationToken,
-                    destinationPath: destination);
+                    destinationPath: destination, committing: Committing);
 
                 string transferId;
                 try
@@ -8862,16 +9015,27 @@ public sealed partial class MainWindow : Window
                     {
                         TransferId = transferId,
                         State = TransferState.Completed,
+                        SaveConfirmed = connection.PeerInfo?.Capabilities?.Contains("file-save-result-v1", StringComparer.Ordinal) == true,
                         BytesTransferred = fileInfo.Length,
                         TotalBytes = fileInfo.Length,
                         UpdatedAtUtc = DateTimeOffset.UtcNow
                     };
                     latestHistory = completedHistory;
                 }
-                _transferHistoryStore.Upsert(completedHistory);
-                RefreshTransferHistory();
+                RecordSettled(completedHistory);
                 completed++;
-                completedPaths.Add(path);
+                if (completedHistory.SaveConfirmed) confirmed++;
+                settledPaths.Add(path);
+            }
+            catch (TransferUnconfirmedException exception)
+            {
+                StopProgress();
+                RecordSettled(latestHistory with
+                {
+                    State = TransferState.Unconfirmed, Error = exception.Message, UpdatedAtUtc = DateTimeOffset.UtcNow
+                });
+                settledPaths.Add(path);
+                cancellationToken.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -8917,10 +9081,11 @@ public sealed partial class MainWindow : Window
             ? "手机默认目录"
             : $"手机 /{destination}";
 
-        var result = new TransferBatchResult(completed, failures, destinationLabel, completedPaths);
+        var result = new TransferBatchResult(completed, failures, destinationLabel, settledPaths, confirmed);
         if (failures.Count == 0)
         {
-            StatusText.Text = $"已发送 {completed} 个文件到 {destinationLabel}";
+            StatusText.Text = $"已发出 {completed} 项到{destinationLabel}" +
+                (result.Unconfirmed > 0 ? $"，另有 {result.Unconfirmed} 项待核对" : "");
             if (_filePage != null) _filePage.StatusText.Text = StatusText.Text;
             return result;
         }
@@ -8936,116 +9101,80 @@ public sealed partial class MainWindow : Window
         return result;
     }
 
-    private TransferHistoryRecord? FindTransferHistory(string? pendingId, string filePath)
-    {
-        return _transferHistoryStore.GetAll().FirstOrDefault(record =>
-            string.Equals(record.PendingId, pendingId ?? string.Empty, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(record.FilePath, filePath, StringComparison.OrdinalIgnoreCase) &&
-            record.State is not TransferState.Completed and not TransferState.Cancelled);
-    }
+    private TransferHistoryRecord? FindTransferHistory(string? pendingId, string filePath) =>
+        string.IsNullOrEmpty(pendingId) ? null : _transferHistoryStore.GetAll().FirstOrDefault(record =>
+            record.PendingId == pendingId && !record.SettledForQueue &&
+            string.Equals(record.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
 
     private void EnsurePendingTransferHistory(PendingFileSend pending)
     {
-        var device = _registry.GetAllDevices().FirstOrDefault(candidate =>
-            string.Equals(candidate.DeviceId, pending.DeviceId, StringComparison.OrdinalIgnoreCase));
-        var trusted = _trustStore.GetDevice(pending.DeviceId);
-        var deviceName = device?.Name ?? trusted?.Name ?? "已配对设备";
-
-        foreach (var path in pending.FilePaths)
-        {
-            if (string.IsNullOrWhiteSpace(path)) continue;
-            var fileName = Path.GetFileName(path);
-            if (string.IsNullOrWhiteSpace(fileName)) continue;
-            var existing = _transferHistoryStore.GetAll().FirstOrDefault(record =>
-                string.Equals(record.PendingId, pending.Id, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(record.FilePath, path, StringComparison.OrdinalIgnoreCase));
-            if (existing != null) continue;
-
-            _transferHistoryStore.Upsert(new TransferHistoryRecord
+        var deviceName = TransferDeviceName(pending.DeviceId);
+        var existing = _transferHistoryStore.GetAll().Where(item => item.PendingId == pending.Id)
+            .Select(item => item.FilePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var changes = pending.FilePaths.Where(path => !existing.Contains(path))
+            .Select(path => new TransferHistoryRecord
             {
-                Id = Guid.NewGuid().ToString("N"),
-                DeviceId = pending.DeviceId,
-                DeviceName = deviceName,
-                FileName = fileName,
-                FilePath = path,
-                PendingId = pending.Id,
-                Direction = TransferDirection.Send,
+                DeviceId = pending.DeviceId, DeviceName = deviceName, FileName = Path.GetFileName(path),
+                FilePath = path, PendingId = pending.Id, Direction = TransferDirection.Send,
                 State = TransferState.WaitingAccept,
                 TotalBytes = File.Exists(path) ? new FileInfo(path).Length : 0,
-                CreatedAtUtc = pending.CreatedAtUtc,
-                UpdatedAtUtc = DateTimeOffset.UtcNow
-            });
-        }
+                CreatedAtUtc = pending.CreatedAtUtc, UpdatedAtUtc = DateTimeOffset.UtcNow
+            }).ToArray();
+        if (changes.Length == 0) return;
+        _transferHistoryStore.UpsertRange(changes);
         RefreshTransferHistory();
     }
 
-    private void MarkPendingTransferHistoryWaiting(
-        string pendingId,
-        IEnumerable<string> paths,
-        string? error = null)
+    private void MarkPendingTransferHistoryWaiting(string pendingId, IEnumerable<string> paths, string? error = null)
     {
+        if (!_pendingFileSendStore.GetAll().Any(item => item.Id == pendingId)) return;
         var pathSet = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var record in _transferHistoryStore.GetAll().Where(record =>
-            string.Equals(record.PendingId, pendingId, StringComparison.OrdinalIgnoreCase) &&
-            pathSet.Contains(record.FilePath) &&
-            record.State is not TransferState.Completed and not TransferState.AwaitingPickup and not TransferState.Cancelled))
-        {
-            _transferHistoryStore.Upsert(record with
+        _transferHistoryStore.UpsertRange(_transferHistoryStore.GetAll().Where(record =>
+            record.PendingId == pendingId && pathSet.Contains(record.FilePath) && !record.SettledForQueue)
+            .Select(record => record with
             {
-                State = TransferState.WaitingAccept,
-                Error = error ?? string.Empty,
-                UpdatedAtUtc = DateTimeOffset.UtcNow
-            });
-        }
+                State = TransferState.WaitingAccept, Error = error ?? string.Empty, UpdatedAtUtc = DateTimeOffset.UtcNow
+            }));
         RefreshTransferHistory();
     }
 
     private void MarkPendingTransferHistoryCancelled(string pendingId)
     {
-        foreach (var record in _transferHistoryStore.GetAll().Where(record =>
-            string.Equals(record.PendingId, pendingId, StringComparison.OrdinalIgnoreCase) &&
-            record.State is not TransferState.Completed and not TransferState.Cancelled))
-        {
-            _transferHistoryStore.Upsert(record with
+        _transferHistoryStore.UpsertRange(_transferHistoryStore.GetAll().Where(record =>
+            record.PendingId == pendingId && record.CanCancel)
+            .Select(record => record with
             {
-                State = TransferState.Cancelled,
-                Error = "用户取消",
-                UpdatedAtUtc = DateTimeOffset.UtcNow
-            });
-        }
+                State = TransferState.Cancelled, Error = "用户取消", UpdatedAtUtc = DateTimeOffset.UtcNow
+            }));
         RefreshTransferHistory();
     }
 
     private async Task CancelTransferHistoryAsync(TransferHistoryRecord record)
     {
-        if (!record.CanCancel) return;
+        if (!record.CanCancel || string.IsNullOrWhiteSpace(record.PendingId)) return;
+        TransferHistoryRecord[] Batch() => _transferHistoryStore.GetAll()
+            .Where(item => item.PendingId == record.PendingId && item.DeviceId == record.DeviceId).ToArray();
+        var batch = Batch();
+        var remaining = batch.Count(item => item.CanCancel);
+        if (remaining == 0) return;
+        if (batch.Length > 1 && !await ConfirmFileActionAsync(((FrameworkElement)Content).XamlRoot,
+                $"取消发给{record.DeviceName}的剩余 {remaining} 项？",
+                $"本批共 {batch.Length} 项。只停止还可取消的文件，已发出、已上传和正在确认的文件无法撤回。",
+                "取消剩余项", destructive: true)) return;
 
-        if (!string.IsNullOrWhiteSpace(record.PendingId))
+        batch = Batch();
+        if (!batch.Any(item => item.CanCancel)) return;
+        if (!_pendingFileSendStore.Remove(record.PendingId))
         {
-            if (_pendingSendCancellations.TryGetValue(record.PendingId, out var cancellation))
-            {
-                cancellation.Cancel();
-            }
-            _pendingFileSendStore.Remove(record.PendingId);
-            MarkPendingTransferHistoryCancelled(record.PendingId);
-            StatusText.Text = $"已取消发送：{record.FileName}";
+            StatusText.Text = "队列已变化或无法更新，请查看最新记录。";
+            RefreshTransferHistory();
             return;
         }
-
-        if (!string.IsNullOrWhiteSpace(record.TransferId))
-        {
-            _transferManager.CancelTransfer(record.TransferId);
-            _transferHistoryStore.Upsert(record with
-            {
-                State = TransferState.Cancelled,
-                Error = "用户取消",
-                UpdatedAtUtc = DateTimeOffset.UtcNow
-            });
-            RefreshTransferHistory();
-            StatusText.Text = $"已取消发送：{record.FileName}";
-        }
-
-        await Task.CompletedTask;
+        if (!batch.Any(item => item.State == TransferState.Verifying) &&
+            _pendingSendCancellations.TryGetValue(record.PendingId, out var cancellation))
+            cancellation.Cancel();
+        MarkPendingTransferHistoryCancelled(record.PendingId);
+        StatusText.Text = $"已停止发给{record.DeviceName}的剩余任务";
     }
 
     private void RefreshExplorerSendMenu()
@@ -9055,21 +9184,18 @@ public sealed partial class MainWindow : Window
             .OrderByDescending(device => device.LastSeen)
             .ThenByDescending(device => device.PairedAt)
             .Select(device => device.DeviceId).FirstOrDefault();
-        ExplorerSendMenu.Refresh(Environment.ProcessPath, PhoneDeviceTarget.ForSendMenu(GetPhoneTargets(), lastDeviceId)
-            .Select(device => new ExplorerSendDevice(device.DeviceId, device.DisplayName)), App.LogLifecycle);
+        var phones = GetPhoneTargets();
+        ExplorerSendMenu.Refresh(Environment.ProcessPath, PhoneDeviceTarget.ForSendMenu(phones, lastDeviceId)
+            .Select(device => new ExplorerSendDevice(device.DeviceId, device.RecipientName(phones) +
+                (device.IsConnected ? "" : _cloudRelaySettings.IsConfigured ? "（离线，尝试云中转）" : "（离线，等待上线）"))),
+            App.LogLifecycle);
     }
 
-    private string? GetPreferredTrustedDeviceId()
+    private string TransferDeviceName(string id)
     {
-        if (ContentFrame.Content is FileManagementPage { IsPhoneSelected: true } files)
-            return files.SelectedPhoneDeviceId;
-        return _trustStore.GetAllTrustedDevices()
-            .Where(device => device.TrustState == TrustState.Trusted &&
-                !string.IsNullOrWhiteSpace(device.DeviceId))
-            .OrderByDescending(device => device.LastSeen)
-            .ThenByDescending(device => device.PairedAt)
-            .Select(device => device.DeviceId)
-            .FirstOrDefault();
+        var phones = GetPhoneTargets();
+        var phone = phones.FirstOrDefault(item => string.Equals(item.DeviceId, id, StringComparison.OrdinalIgnoreCase));
+        return phone?.RecipientName(phones) ?? _trustStore.GetDevice(id)?.Name ?? "Android 手机";
     }
 
     private SessionConnection? GetConnectedConnection()

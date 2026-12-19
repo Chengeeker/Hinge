@@ -6,6 +6,64 @@ namespace Hinge.Tests;
 public sealed class TransferHistoryTests
 {
     [Fact]
+    public void PublishedAndUncertainFilesCannotBeCancelledOrRequeuedAfterRestart()
+    {
+        var directory = Directory.CreateTempSubdirectory("hinge-history-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "history.json");
+            var store = new TransferHistoryStore(path);
+            var batch = new PendingFileSend("b", "PHONE", new[] { "a", "b", "c", "d", "e" }, DateTimeOffset.UnixEpoch);
+            var states = new[] { TransferState.Completed, TransferState.AwaitingPickup, TransferState.Verifying,
+                TransferState.Unconfirmed, TransferState.Transferring };
+            store.UpsertRange(batch.FilePaths.Select((file, index) => new TransferHistoryRecord
+            {
+                Id = file, DeviceId = "phone", PendingId = "b", FileName = file, FilePath = file, State = states[index],
+                TransferId = "transfer-" + file, CreatedAtUtc = batch.CreatedAtUtc
+            }));
+            store.UpsertRange(Enumerable.Range(0, 150).Select(i => new TransferHistoryRecord
+            {
+                Id = $"new{i}", FileName = $"file{i}", State = TransferState.Completed
+            }));
+            store = new TransferHistoryStore(path);
+            store.Recover(new[] { batch });
+            var history = store.GetAll();
+            Assert.Equal(105, history.Count);
+            Assert.Equal(new[] { "e" }, batch.OutstandingPaths(history));
+            Assert.False(store.Delete("b"));
+            Assert.Equal(101, store.DeleteWhere(row => row.CanClear));
+            var records = store.GetAll();
+            Assert.Equal("e", Assert.Single(records.Where(row => row.CanCancel)).Id);
+            Assert.Equal("transfer-b", Assert.Single(records.Where(row => row.WaitingForReceipt)).TransferId);
+            Assert.Equal(2, records.Count(row => row.State == TransferState.Unconfirmed));
+            var closed = Assert.Single(TransferHistoryDisplay.Build(records, new HashSet<string>()));
+            Assert.True(closed.IsBatch);
+            Assert.Equal(1, closed.Cancellable);
+            Assert.Contains("待核对 2 项", closed.Summary);
+            var open = TransferHistoryDisplay.Build(records, new HashSet<string> { "b" });
+            Assert.Equal(5, open.Count);
+            Assert.All(open.Skip(1), row => Assert.True(row.Child && row.Cancellable == 0));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void FileResultsAndRecipientLabelsDescribeOnlyConfirmedFacts()
+    {
+        var sent = new TransferHistoryRecord { State = TransferState.Completed };
+        Assert.Contains("已发出", sent.StatusText);
+        Assert.Equal("对方已保存", (sent with { SaveConfirmed = true }).StatusText);
+        Assert.False((sent with { State = TransferState.AwaitingPickup }).CanDelete);
+        Assert.False((sent with { State = TransferState.Verifying }).CanCancel);
+        var a = new PhoneDeviceTarget("phone-a", "相同机型", true);
+        var b = new PhoneDeviceTarget("phone-b", a.Name, true);
+        Assert.Equal(a.Name, a.RecipientName(new[] { a }));
+        Assert.NotEqual(a.RecipientName(new[] { a, b }), b.RecipientName(new[] { b, a }));
+        Assert.DoesNotContain(a.DeviceId, a.RecipientName(new[] { a, b }));
+        Assert.Equal(PhoneDeviceTarget.Label("PHONE-A"), PhoneDeviceTarget.Label("phone-a"));
+    }
+
+    [Fact]
     public void ProgressUpdates_KeepRecordsInTheSameOrderWithinABatch()
     {
         var directory = Directory.CreateTempSubdirectory("hinge-transfer-history-");

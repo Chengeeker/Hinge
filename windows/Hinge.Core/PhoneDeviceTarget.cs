@@ -4,6 +4,16 @@ public sealed record PhoneDeviceTarget(string DeviceId, string Name, bool IsConn
 {
     public string DisplayName => IsConnected ? Name : Name + "（离线）";
 
+    // Only disambiguate equal names in transfer UI. The same local label is
+    // shown on the phone. Do not expose part of a network ID in an Explorer menu.
+    public string RecipientName(IEnumerable<PhoneDeviceTarget> targets) =>
+        targets.Any(other => !string.Equals(DeviceId, other.DeviceId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Name, other.Name, StringComparison.OrdinalIgnoreCase))
+            ? $"{Name} · {Label(DeviceId)}" : Name;
+
+    public static string Label(string id) => Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id.ToLowerInvariant())))[..6];
+
     public static IReadOnlyList<PhoneDeviceTarget> ForSendMenu(IEnumerable<PhoneDeviceTarget> targets, string? lastDeviceId) =>
         Merge(targets.Where(device => device.IsConnected ||
             string.Equals(device.DeviceId, lastDeviceId, StringComparison.OrdinalIgnoreCase)));

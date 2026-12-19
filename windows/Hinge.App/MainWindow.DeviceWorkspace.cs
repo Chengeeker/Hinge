@@ -63,7 +63,7 @@ public sealed partial class MainWindow
                 StringComparison.OrdinalIgnoreCase);
             var item = new MenuFlyoutItem
             {
-                Text = phone.Name + (phone.IsConnected ? " · 已连接" : " · 离线"),
+                Text = phone.RecipientName(targets) + (phone.IsConnected ? " · 已连接" : " · 离线"),
                 Icon = current ? new SymbolIcon { Symbol = Symbol.Accept } : null
             };
             item.Click += (_, _) => SelectWorkspaceDevice(deviceId);
@@ -131,7 +131,7 @@ public sealed partial class MainWindow
             string.Equals(phone.DeviceId, selected, StringComparison.OrdinalIgnoreCase));
         var compactLabel = currentChoice == null
             ? "暂无当前工作设备"
-            : "当前工作设备：" + currentChoice.Name +
+            : "当前工作设备：" + currentChoice.RecipientName(targets) +
               (currentChoice.IsConnected ? "（已连接）" : "（离线）");
         CompactWorkspaceDeviceButton.IsEnabled = choices.Count > 0;
         ToolTipService.SetToolTip(CompactWorkspaceDeviceButton, compactLabel);
@@ -152,7 +152,7 @@ public sealed partial class MainWindow
                     var option = new ComboBoxItem
                     {
                         Tag = phone.DeviceId,
-                        Content = phone.Name + (phone.IsConnected ? " · 已连接" : " · 离线"),
+                        Content = phone.RecipientName(targets) + (phone.IsConnected ? " · 已连接" : " · 离线"),
                         MinWidth = 0
                     };
                     WorkspaceDeviceSelector.Items.Add(option);
@@ -231,7 +231,7 @@ public sealed partial class MainWindow
             var labels = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
             labels.Children.Add(new TextBlock
             {
-                Text = phone.Name,
+                Text = phone.RecipientName(targets),
                 FontSize = 16,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -279,7 +279,7 @@ public sealed partial class MainWindow
                 Padding = new Thickness(16, 7, 16, 7),
                 Style = (Style)Application.Current.Resources["HingeM3FilledButtonStyle"]
             };
-            AutomationProperties.SetName(send, $"发送文件到 {phone.Name}");
+            AutomationProperties.SetName(send, $"发送文件到 {phone.RecipientName(targets)}");
             send.Click += async (_, _) => await SendFileToPhoneAsync(phone.DeviceId);
             actions.Children.Add(send);
 
@@ -353,11 +353,11 @@ public sealed partial class MainWindow
             var picker = new FileOpenPicker();
             picker.FileTypeFilter.Add("*");
             InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-            var file = await picker.PickSingleFileAsync();
-            if (file == null) return;
+            var files = await picker.PickMultipleFilesAsync();
+            if (files == null || files.Count == 0) return;
 
             // The selected phone may go to sleep while the picker is open.
-            await QueueFilesAsync(deviceId, new[] { file.Path }, string.Empty, allowCloud: false);
+            await QueueFilesAsync(deviceId, files.Select(file => file.Path).ToArray(), string.Empty, allowCloud: false);
         }
         catch (Exception error)
         {

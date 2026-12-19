@@ -23,6 +23,7 @@ public sealed partial class PhotosPage : Page
     private Func<SessionConnection?>? _connectionProvider;
     private Func<RemotePhotoItem, Task>? _openPhoto;
     private SessionConnection? _connection;
+    internal string? AlbumDeviceId => _connection?.EstablishedPeer?.DeviceId ?? _connection?.RemoteDeviceId;
     private RemotePhotoAlbum? _currentAlbum;
     private bool _timelineMode;
     private readonly SemaphoreSlim _thumbnailGate = new(4, 4);
@@ -700,11 +701,12 @@ public sealed partial class PhotosPage : Page
                 return;
             }
 
+            var deviceId = AlbumDeviceId;
             var paths = await GetDroppedFilePathsAsync(args.DataView);
             if (paths.Count == 0) return;
             FilesDropped?.Invoke(
                 this,
-                new ComputerFilesDroppedEventArgs(paths, AlbumDestinationPath(album)));
+                new ComputerFilesDroppedEventArgs(paths, AlbumDestinationPath(album), deviceId));
             args.AcceptedOperation = DataPackageOperation.Copy;
             args.Handled = true;
         };
@@ -895,11 +897,12 @@ public sealed partial class PhotosPage : Page
             return;
         }
 
+        var deviceId = AlbumDeviceId;
         var paths = await GetDroppedFilePathsAsync(e.DataView);
         if (paths.Count == 0) return;
         FilesDropped?.Invoke(
             this,
-            new ComputerFilesDroppedEventArgs(paths, AlbumDestinationPath(album)));
+            new ComputerFilesDroppedEventArgs(paths, AlbumDestinationPath(album), deviceId));
         e.AcceptedOperation = DataPackageOperation.Copy;
         e.Handled = true;
     }

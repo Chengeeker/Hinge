@@ -11,9 +11,8 @@ public enum TransferDirection
 }
 
 /// <summary>
-/// A compact, local-only record used by the Windows home page. File paths are
-/// retained only for correlating durable Explorer queue items; the UI shows
-/// the safe file name and never exposes the full path.
+/// A local history entry. Keep the final path for opening the containing folder
+/// and the original queue path for correlating sends after a restart.
 /// </summary>
 public sealed record TransferHistoryRecord
 {
@@ -59,24 +58,34 @@ public sealed record TransferHistoryRecord
     [JsonPropertyName("error")]
     public string Error { get; init; } = string.Empty;
 
-    [JsonIgnore]
-    public bool CanCancel =>
-        Direction == TransferDirection.Send &&
-        State is TransferState.Offering or
-            TransferState.WaitingAccept or
-            TransferState.Transferring or
-            TransferState.Verifying or
-            TransferState.AwaitingPickup;
+    [JsonPropertyName("saveConfirmed")]
+    public bool SaveConfirmed { get; init; }
+
+    [JsonPropertyName("relayExpiresAt")]
+    public long RelayExpiresAt { get; init; }
 
     [JsonIgnore]
-    public bool IsInProgress => State is
-            TransferState.Offering or
-            TransferState.WaitingAccept or
-            TransferState.Transferring or
-            TransferState.Verifying;
+    public bool WaitingForReceipt => Direction == TransferDirection.Send &&
+        (State == TransferState.AwaitingPickup ||
+         State == TransferState.Unconfirmed && RelayExpiresAt > 0);
+
+    [JsonIgnore]
+    public bool CanCancel => Direction == TransferDirection.Send &&
+        State is TransferState.Offering or TransferState.WaitingAccept or TransferState.Transferring;
+
+    [JsonIgnore]
+    public bool IsInProgress => WaitingForReceipt || State is TransferState.Offering
+        or TransferState.WaitingAccept or TransferState.Transferring or TransferState.Verifying;
 
     [JsonIgnore]
     public bool CanDelete => !IsInProgress;
+
+    [JsonIgnore]
+    public bool CanClear => CanDelete && State != TransferState.Unconfirmed;
+
+    [JsonIgnore]
+    public bool SettledForQueue => State is TransferState.Completed or TransferState.AwaitingPickup
+        or TransferState.Cancelled or TransferState.Verifying or TransferState.Unconfirmed;
 
     [JsonIgnore]
     public string DirectionText => Direction == TransferDirection.Send ? "发送" : "接收";
@@ -85,15 +94,21 @@ public sealed record TransferHistoryRecord
     public string StatusText => State switch
     {
         TransferState.WaitingAccept when !string.IsNullOrWhiteSpace(PendingId) =>
-            "待发送 · 等待设备连接",
-        TransferState.Offering => "正在建立发送",
+            string.IsNullOrWhiteSpace(Error) ? "已排队，等待手机上线" : $"已排队 · {Error}",
+        TransferState.Offering => "正在连接",
         TransferState.WaitingAccept => "等待对方接受",
         TransferState.Transferring when TotalBytes > 0 =>
-            $"正在发送 · {Math.Clamp((double)BytesTransferred / TotalBytes * 100, 0, 100):F0}%",
-        TransferState.Transferring => "正在发送",
-        TransferState.Verifying => "正在校验",
-        TransferState.AwaitingPickup => "已上传云中转 · 等待设备接收",
-        TransferState.Completed => Direction == TransferDirection.Send ? "发送完成" : "接收完成",
+            $"正在{DirectionText} · {Math.Clamp((double)BytesTransferred / TotalBytes * 100, 0, 100):F0}%",
+        TransferState.Transferring => $"正在{DirectionText}",
+        TransferState.Verifying => RelayExpiresAt > 0 ? "正在确认上传" : "正在确认保存",
+        TransferState.AwaitingPickup => "已上传，等待手机接收 · 无法撤回" +
+            (RelayExpiresAt is > 0 and < 253402214400
+                ? $" · 有效至 {DateTimeOffset.FromUnixTimeSeconds(RelayExpiresAt).ToLocalTime():MM-dd HH:mm}" : ""),
+        TransferState.Unconfirmed when WaitingForReceipt => "上传结果待确认 · 请核对手机记录",
+        TransferState.Unconfirmed when Error == "已过期，未收到回执" => "已过期，未收到回执 · 请核对手机记录",
+        TransferState.Unconfirmed => "保存结果待核对 · 不会自动重发",
+        TransferState.Completed when Direction == TransferDirection.Receive => "已保存到本机",
+        TransferState.Completed => SaveConfirmed ? "对方已保存" : "已发出 · 对方未提供保存回执",
         TransferState.Failed when !string.IsNullOrWhiteSpace(Error) => $"失败 · {Error}",
         TransferState.Failed => "失败",
         TransferState.Cancelled => "已取消",
@@ -137,41 +152,67 @@ public sealed class TransferHistoryStore
         }
     }
 
-    public void Upsert(TransferHistoryRecord record)
-    {
-        if (string.IsNullOrWhiteSpace(record.Id)) return;
+    public void Upsert(TransferHistoryRecord record) => UpsertRange(new[] { record });
 
+    public void UpsertRange(IEnumerable<TransferHistoryRecord> changes)
+    {
         lock (_sync)
         {
             var items = LoadLocked();
-            var index = items.FindIndex(item =>
-                string.Equals(item.Id, record.Id, StringComparison.OrdinalIgnoreCase));
-            var normalized = record with
+            var indices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < items.Count; ++i) indices[items[i].Id] = i;
+            foreach (var record in changes)
             {
-                FileName = string.IsNullOrWhiteSpace(record.FileName)
-                    ? Path.GetFileName(record.FilePath)
-                    : record.FileName,
-                UpdatedAtUtc = record.UpdatedAtUtc == default
-                    ? DateTimeOffset.UtcNow
-                    : record.UpdatedAtUtc
-            };
-
-            if (index >= 0)
-            {
-                items[index] = normalized;
+                if (string.IsNullOrWhiteSpace(record.Id)) continue;
+                var normalized = record with
+                {
+                    FileName = string.IsNullOrWhiteSpace(record.FileName) ? Path.GetFileName(record.FilePath) : record.FileName,
+                    UpdatedAtUtc = record.UpdatedAtUtc == default ? DateTimeOffset.UtcNow : record.UpdatedAtUtc
+                };
+                if (indices.TryGetValue(record.Id, out var index)) items[index] = normalized;
+                else
+                {
+                    indices[record.Id] = items.Count;
+                    items.Add(normalized);
+                }
             }
-            else
-            {
-                items.Add(normalized);
-            }
-
-            // Files in one batch share a creation time. Keep their stored order as progress changes.
-            items = items
-                .OrderByDescending(item => item.CreatedAtUtc)
-                .Take(MaxItems)
-                .ToList();
-            SaveLocked(items);
+            SaveLocked(Trim(items));
         }
+    }
+
+    // Protect all unfinished batches, including their already delivered siblings.
+    // Keep the latest completed batch intact even when it contains over 100 files.
+    private static List<TransferHistoryRecord> Trim(IEnumerable<TransferHistoryRecord> items)
+    {
+        var ordered = items.OrderByDescending(item => item.CreatedAtUtc).ToList();
+        if (ordered.Count <= MaxItems) return ordered;
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int count = 0;
+        foreach (var group in ordered.GroupBy(item => item.PendingId.Length > 0 ? item.PendingId : item.Id))
+        {
+            var protectedBatch = group.Any(item => !item.CanClear);
+            if (!protectedBatch && count >= MaxItems) continue;
+            if (!protectedBatch) count += group.Count();
+            foreach (var item in group) keep.Add(item.Id);
+        }
+        return ordered.Where(item => keep.Contains(item.Id)).ToList();
+    }
+
+    // A crash after sending the final frame can lose the receipt. Such a file
+    // must never be picked up by LAN replay, even when the queue still holds it.
+    public void Recover(IReadOnlyList<PendingFileSend> pending)
+    {
+        var records = GetAll();
+        var changes = records.Where(item => item.State == TransferState.Verifying || item.CanCancel)
+            .Select(item => item with
+            {
+                State = item.State == TransferState.Verifying ? TransferState.Unconfirmed :
+                    pending.Any(batch => batch.Id == item.PendingId &&
+                        batch.FilePaths.Contains(item.FilePath, StringComparer.OrdinalIgnoreCase))
+                    ? TransferState.WaitingAccept : TransferState.Failed,
+                Error = item.State == TransferState.Verifying ? "" : "上次传输中断"
+            }).ToArray();
+        if (changes.Length > 0) UpsertRange(changes);
     }
 
     public bool Delete(string id)
@@ -182,7 +223,7 @@ public sealed class TransferHistoryStore
         {
             var items = LoadLocked();
             var remaining = items
-                .Where(item => !string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase))
+                .Where(item => !item.CanDelete || !string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase))
                 .ToList();
             if (remaining.Count == items.Count) return false;
 
@@ -214,13 +255,10 @@ public sealed class TransferHistoryStore
             if (!File.Exists(_storagePath)) return new List<TransferHistoryRecord>();
             var json = File.ReadAllText(_storagePath);
             var items = JsonSerializer.Deserialize<List<TransferHistoryRecord>>(json);
-            return items?
+            return items == null ? new List<TransferHistoryRecord>() : Trim(items
                 .Where(item =>
                     !string.IsNullOrWhiteSpace(item.Id) &&
-                    !string.IsNullOrWhiteSpace(item.FileName))
-                .OrderByDescending(item => item.CreatedAtUtc)
-                .Take(MaxItems)
-                .ToList() ?? new List<TransferHistoryRecord>();
+                    !string.IsNullOrWhiteSpace(item.FileName)));
         }
         catch
         {

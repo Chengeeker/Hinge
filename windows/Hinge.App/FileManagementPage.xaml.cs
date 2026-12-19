@@ -501,13 +501,14 @@ public sealed partial class FileManagementPage : Page
                 return;
             }
 
+            var deviceId = string.IsNullOrWhiteSpace(entry.SourceDeviceId) ? SelectedPhoneDeviceId : entry.SourceDeviceId;
             var paths = await GetDroppedFilePathsAsync(args.DataView);
             if (paths.Count == 0) return;
 
             var destination = NormalizeFolderPath(entry.RelativePath);
             FilesDropped?.Invoke(
                 this,
-                new ComputerFilesDroppedEventArgs(paths, destination, entry.SourceDeviceId));
+                new ComputerFilesDroppedEventArgs(paths, destination, deviceId));
             args.AcceptedOperation = DataPackageOperation.Copy;
             args.Handled = true;
         };

@@ -22,15 +22,14 @@ public sealed partial class MainWindow
                 "跨设备粘贴需要来源和目标手机同时保持连接。", false);
             return;
         }
-        var targets = GetPhoneTargets();
-        var originName = targets.FirstOrDefault(p => p.DeviceId == sourceId)?.Name ?? "来源手机";
-        var targetName = targets.FirstOrDefault(p => p.DeviceId == destinationId)?.Name ?? "目标手机";
+        var originName = TransferDeviceName(sourceId);
+        var targetName = TransferDeviceName(destinationId);
         var dialog = new ContentDialog
         {
-            Title = "跨手机复制文件",
+            Title = $"经本机复制到{targetName}",
             Content = $"将“{source.Name}”从 {originName} 复制到 {targetName} 的\n" +
                       $"/storage/emulated/0/{destinationPath.Trim('/')}\n" +
-                      "文件将通过 Windows 临时中转，成功后自动清除临时副本。" ,
+                      "两台手机需保持连接。本机临时保存文件，传输结束后清理副本。" ,
             PrimaryButtonText = "复制到目标手机",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
@@ -46,7 +45,7 @@ public sealed partial class MainWindow
         try
         {
             if (_filePage != null) _filePage.StatusText.Text =
-                $"正在从 {originName} 接收 {source.Name}…";
+                $"1/2 · 正在从 {originName} 接收 {source.Name}…";
             var actual = source.SourceDeviceId == sourceId
                 ? source
                 : new RemoteFileEntry
@@ -66,9 +65,10 @@ public sealed partial class MainWindow
             if (_sessionManager.ConnectionForDevice(destinationId) is not { IsSessionReady: true } target)
                 throw new IOException("目标手机传输前已断开连接");
             if (_filePage != null)
-                _filePage.StatusText.Text = $"正在向 {targetName} 发送 {source.Name}…";
+                _filePage.StatusText.Text = $"2/2 · 正在向 {targetName} 发送 {source.Name}…";
             var fileSize = new FileInfo(stagedFile).Length;
-            await _transferManager.SendFileAsync(target, stagedFile,
+            var confirmed = target.PeerInfo?.Capabilities?.Contains("file-save-result-v1", StringComparer.Ordinal) == true;
+            var id = await _transferManager.SendFileAsync(target, stagedFile,
                 cancellationToken: CancellationToken.None,
                 destinationPath: destinationPath);
             // Temporary receive records should not show files that no
@@ -81,20 +81,27 @@ public sealed partial class MainWindow
                 FileName = source.Name,
                 FilePath = string.Empty,
                 Direction = TransferDirection.Send,
-                State = TransferState.Completed,
+                State = TransferState.Completed, TransferId = id, SaveConfirmed = confirmed,
                 BytesTransferred = fileSize,
                 TotalBytes = fileSize,
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             });
             RefreshTransferHistory();
             if (_filePage != null)
-                _filePage.StatusText.Text = $"已从 {originName} 复制到 {targetName}";
+                _filePage.StatusText.Text = confirmed ? $"{targetName} 已保存 {source.Name}" : $"已发给{targetName}，对方未提供保存回执";
             if (_filePage?.SelectedPhoneDeviceId == destinationId)
                 await RefreshRemoteFilesAsync(_fileCategory, _filePath, forceRefresh: true);
         }
         catch (Exception exception)
         {
-            await ShowDialogAsync("跨手机复制失败", exception.Message, false);
+            bool uncertain = exception is TransferUnconfirmedException;
+            _transferHistoryStore.Upsert(new TransferHistoryRecord
+            {
+                DeviceId = destinationId, DeviceName = $"{originName} → {targetName}", FileName = source.Name,
+                State = uncertain ? TransferState.Unconfirmed : TransferState.Failed, Error = exception.Message
+            });
+            RefreshTransferHistory();
+            await ShowDialogAsync(uncertain ? "请核对目标手机的传输记录" : "跨手机复制失败", exception.Message, false);
         }
         finally
         {

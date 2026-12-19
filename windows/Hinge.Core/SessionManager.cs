@@ -279,7 +279,7 @@ public class SessionConnection : IDisposable
         capabilities = new[]
         {
             ProtocolCompression.Capability,
-            ProtocolCompression.StreamingFileHashCapability
+            ProtocolCompression.StreamingFileHashCapability, "file-save-result-v1"
         },
         maxPayloadSize = ProtocolFrame.MaxPayloadSize,
         manualConnect = _manualConnect,
@@ -304,7 +304,7 @@ public class SessionConnection : IDisposable
             capabilities = new[]
             {
                 ProtocolCompression.Capability,
-                ProtocolCompression.StreamingFileHashCapability
+                ProtocolCompression.StreamingFileHashCapability, "file-save-result-v1"
             },
             maxPayloadSize = ProtocolFrame.MaxPayloadSize,
             manualConnect = _manualConnect,

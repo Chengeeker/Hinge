@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 @Composable private fun ShareFiles(items: List<PhoneItem>, edit: PhoneShare? = null) {
     val first = items.firstOrNull() ?: return
     var expanded by remember { mutableStateOf(false) }
+    var pickerFailed by remember { mutableStateOf(false) }
     val picker = if (edit != null) rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         edit.add(it)
     } else null
@@ -104,9 +105,10 @@ import androidx.compose.ui.unit.dp
                     Text(if (expanded) "收起" else "展开清单")
                 }
                 if (picker != null && items.size < 256) TextButton(onClick = {
-                    runCatching { picker.launch(arrayOf("*/*")) }
+                    pickerFailed = runCatching { picker.launch(arrayOf("*/*")) }.isFailure
                 }, contentPadding = PaddingValues(0.dp)) { Text("继续添加") }
             }
+            if (pickerFailed) Text("找不到系统文件选择器", color = colors.error)
         }
     }
 }
@@ -123,21 +125,31 @@ import androidx.compose.ui.unit.dp
     val current = desktops.associateBy { it.text("deviceId").lowercase() }
     val ids = ordered.filter { it in current } + current.keys.filterNot { it in ordered }
     SideEffect { ordered.clear(); ordered.addAll(ids) }
+    var all by remember { mutableStateOf(false) }
     @Composable fun Computers() {
-        OriginalSectionHeading("我的电脑")
+        val canPair = connect != null && ids.isNotEmpty()
+        if (canPair) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            OriginalSectionHeading("我的电脑", Modifier.weight(1f))
+            TextButton(onClick = checkNotNull(connect), contentPadding = PaddingValues(0.dp)) { Text("连接电脑") }
+        } else OriginalSectionHeading("我的电脑")
         OriginalCard {
-            ids.forEach { device ->
+            val shown = if (all) ids else ids.take(3)
+            shown.forEach { device ->
                 val row = current.getValue(device)
                 val id = row.text("deviceId")
                 val online = ready.any { sameDeviceId(id, it.text("deviceId")) }
+                val name = row.text("name").ifBlank { "电脑" }
+                val detail = if (connectedDeviceLabel(row, desktops) != row.text("name")) "ID ${id.take(8)} · " else ""
                 val status = if (online) "已连接 · 直接发送" else if (relay) "离线 · 选择中转或等上线" else "离线 · 等上线后发送"
                 key(id) {
-                    OriginalRow(connectedDeviceLabel(row, desktops).ifBlank { "电脑" }, status,
+                    OriginalRow(name, detail + status,
                         leading = { OriginalDeviceIcon("windows") }, singleLineTitle = true, action = { onDesktop(id) })
                 }
             }
-            if (connect != null && ready.isEmpty()) OriginalRow("连接电脑",
-                if (ids.isEmpty()) "在同一网络找到电脑，保留已选文件" else null,
+            if (ids.size > 3) TextButton(onClick = { all = !all }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text(if (all) "收起电脑列表" else "另有 ${ids.size - 3} 台电脑")
+            }
+            if (connect != null && ids.isEmpty()) OriginalRow("连接电脑", "在同一网络找到电脑，保留已选文件",
                 "Symbols.add_link_rounded", action = connect)
         }
     }
@@ -233,6 +245,7 @@ import androidx.compose.ui.unit.dp
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(heading, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            if (stage == PhoneStage.Confirm) TimeRemaining(share.confirmDeadline, "剩余确认时间")
             val scroll = rememberScrollState()
             LaunchedEffect(stage) { scroll.scrollTo(0) }
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll),
@@ -291,15 +304,25 @@ import androidx.compose.ui.unit.dp
                         }
                         if (share.allianceCount > 0) Text("保存到手机设置的分类接收目录")
                         else share.receivePaths.forEach { path -> Text("保存到 $path", style = MaterialTheme.typography.bodySmall) }
-                        TimeRemaining(share.confirmDeadline, "剩余确认时间")
                     }
                     PhoneStage.Desktop -> {
                         val current = share.files.firstOrNull()
                         Text("第 ${share.desktopResults.size + 1} 项，共 ${share.files.size + share.desktopResults.size} 项")
                         if (current != null) Text(current.text("name"), maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
-                        HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+                        val progress = share.desktopProgress
+                        if (progress.step == "uploading" && progress.total > 0) {
+                            HingeLinearProgressIndicator(progress = { (progress.bytes.toFloat() / progress.total).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth())
+                        } else HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(when {
+                            share.stopAfterCurrent -> if (progress.committed) "当前文件处理后将停止。" else "正在停止发送…"
+                            progress.step == "uploading" -> "正在上传 · ${formatBytes(progress.bytes)} / ${formatBytes(progress.total)}"
+                            progress.step == "publishing" -> "正在确认中转结果，当前文件已无法撤回。"
+                            progress.step == "checking" -> "正在检查中转服务和文件…"
+                            progress.step == "queue" -> "正在加入队列，稍后可在传输记录中管理。"
+                            else -> "正在准备文件…"
+                        })
                         if (dispatches.isNotEmpty()) Text(batchStatus(dispatches))
-                        Text(if (share.stopAfterCurrent) "当前文件处理后将停止。" else "已加入队列的文件可在传输记录中管理。")
                     }
                     PhoneStage.Waiting -> {
                         PhoneTitle(share.peer)
@@ -370,8 +393,9 @@ import androidx.compose.ui.unit.dp
                     TextButton(onClick = share::close) { Text("停止发现") }
                     HingeFilledButton(onClick = { model.tilePanel = null }) { Text("后台等待") }
                 } else if (stage == PhoneStage.Desktop) {
-                    if (share.files.size > 1) TextButton(onClick = share::stopRemaining, enabled = !share.stopAfterCurrent) {
-                        Text("停止添加剩余 ${share.files.size - 1} 项")
+                    val locked = share.desktopProgress.committed
+                    if (!locked || share.files.size > 1) TextButton(onClick = share::stopDesktop, enabled = !share.stopAfterCurrent) {
+                        Text(if (locked) "停止添加剩余 ${share.files.size - 1} 项" else "停止发送")
                     }
                 } else if (inProgress) {
                     TextButton(onClick = share::stopTransfer) { Text("停止传输") }

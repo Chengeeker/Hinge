@@ -94,7 +94,13 @@ internal class PhoneShare(
     private var desktopSend = false
     var stopAfterCurrent by mutableStateOf(false)
         private set
-    fun stopRemaining() { if (stage == PhoneStage.Desktop) stopAfterCurrent = true }
+    var desktopProgress by mutableStateOf(DesktopProgress())
+        private set
+    fun stopDesktop() {
+        if (stage != PhoneStage.Desktop || stopAfterCurrent) return
+        stopAfterCurrent = true
+        if (!desktopProgress.committed) operation?.cancel()
+    }
     var desktopResults by mutableStateOf<List<DesktopDispatch>>(emptyList())
         private set
     var partial by mutableStateOf(false)
@@ -228,15 +234,35 @@ internal class PhoneShare(
         batch = UUID.randomUUID().toString()
         desktopSend = true
         stopAfterCurrent = false
+        desktopProgress = DesktopProgress()
         stage = PhoneStage.Desktop
         val token = epoch + 1
         start {
             while (files.isNotEmpty()) {
                 val original = files.first()
-                val file = withContext(Dispatchers.IO) { sources.materialize(original) }
-                // A failed upload can be retried even for a one-shot content URI.
-                files = listOf(file) + files.drop(1)
-                val result = model.sendFile(file, targetId, batch, peer, allowRelay)
+                desktopProgress = DesktopProgress()
+                var materialized: ShareRow? = null
+                val result = try {
+                    val file = withContext(Dispatchers.IO) {
+                        sources.materialize(original).also { materialized = it }
+                    }
+                    // Retain the copy if the upload stops before publication, including for one-shot URIs.
+                    files = listOf(file) + files.drop(1)
+                    model.sendFile(file, targetId, batch, peer, allowRelay) { progress ->
+                        if (epoch == token) desktopProgress = progress
+                    }
+                } catch (e: CancellationException) {
+                    val copy = materialized
+                    if (epoch == token && stopAfterCurrent) {
+                        if (copy != null) files = listOf(copy) + files.drop(1)
+                        notice = "已停止发送，当前文件未交给电脑"
+                        describeInterruption()
+                        stage = PhoneStage.Failed
+                    } else if (copy != null && copy !== original && files.firstOrNull() !== copy) {
+                        withContext(NonCancellable + Dispatchers.IO) { sources.release(listOf(copy)) }
+                    }
+                    throw e
+                }
                 if (epoch != token) return@start
                 files = files.drop(1)
                 desktopResults = desktopResults + result

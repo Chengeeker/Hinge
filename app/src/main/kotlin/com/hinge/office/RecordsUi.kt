@@ -150,6 +150,7 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
 @Composable fun OriginalHistory(model: HingeModel, back: () -> Unit) {
     var clear by remember { mutableStateOf(emptySet<String>()) }
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
+    var cancel by remember { mutableStateOf(emptySet<String>()) }
     val history = model.history
     Scaffold(topBar = {
         TopAppBar(expandedHeight = 56.dp, title = { Text("传输记录", style = MaterialTheme.typography.titleLarge) },
@@ -181,7 +182,7 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
             groups.forEach { (id, rows) ->
                 if (rows.size > 1) item(key = "group-$id") {
                     val open = expanded[id] == true
-                    TransferBatchCard(rows, open) { expanded[id] = !open }
+                    TransferBatchCard(rows, open, cancelQueued = { cancel = it }) { expanded[id] = !open }
                 }
                 if (rows.size == 1 || expanded[id] == true) {
                     items(rows, key = { it.text("id") }) { row -> TransferFileCard(model, row, rows.size > 1) }
@@ -189,6 +190,11 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
             }
         }
     }
+    if (cancel.isNotEmpty()) HingeAlertDialog(
+        onDismissRequest = { cancel = emptySet() }, title = { Text("取消本批 ${cancel.size} 项排队？") },
+        text = { Text("只取消尚未开始的文件。正在传输、已上传和已保存的文件不受影响。") },
+        dismissButton = { TextButton(onClick = { cancel = emptySet() }) { Text("继续排队") } },
+        confirmButton = { HingeFilledButton(onClick = { model.cancelQueued(cancel); cancel = emptySet() }) { Text("确认取消") } })
     if (clear.isNotEmpty()) HingeAlertDialog(
         onDismissRequest = { clear = emptySet() }, title = { Text("清理已结束的记录？") },
         text = { Text("清理 ${clear.size} 条本机记录。保留文件，以及排队、传输中和待确认的任务。") },
@@ -196,7 +202,9 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
         confirmButton = { HingeFilledButton(onClick = { model.clearHistory(clear); clear = emptySet() }) { Text("清理记录") } })
 }
 
-@Composable internal fun TransferBatchCard(rows: List<ShareRow>, open: Boolean, toggle: () -> Unit) {
+@Composable internal fun TransferBatchCard(
+    rows: List<ShareRow>, open: Boolean, cancelQueued: (Set<String>) -> Unit, toggle: () -> Unit,
+) {
     val first = rows.first()
     val send = first.text("direction") == "send"
     val peer = first.text("deviceName").ifBlank { "设备" }
@@ -214,6 +222,10 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
             if (rows.any { it.text("status") == "transferring" } && total > 0L) {
                 HingeLinearProgressIndicator(progress = { (done.toFloat() / total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 Text("${formatBytes(done)} / ${formatBytes(total)}", style = MaterialTheme.typography.labelSmall)
+            }
+            val waiting = rows.filter { it.canCancelQueued() }.map { it.text("id") }.toSet()
+            if (waiting.size > 1) TextButton(onClick = { cancelQueued(waiting) }, contentPadding = PaddingValues(0.dp)) {
+                Text("取消本批 ${waiting.size} 项排队")
             }
         }
     }
@@ -260,7 +272,8 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
             val device = row.text("deviceName")
             val direction = if (send) "发给" else "来自"
             val name = if (device.isBlank()) (if (send) "发送" else "接收") else "$direction $device"
-            Text(listOf(name, time).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+            val detail = if (child) formatBytes(row.number("totalBytes")) else name
+            Text(listOf(detail, time).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
             Text(historyStatus(row), style = MaterialTheme.typography.bodyMedium,
                 color = if (status == "failed") MaterialTheme.colorScheme.error else if (active) MaterialTheme.colorScheme.primary
@@ -272,7 +285,7 @@ fun formatBytes(value:Long)=when{value<1024->"$value B";value<1024*1024->"%.1f K
                 Text("${formatBytes(row.number("bytesTransferred"))} / ${formatBytes(row.number("totalBytes"))}",
                     Modifier.align(Alignment.End), style = MaterialTheme.typography.labelSmall)
             }
-            if (status == "queued" && id.startsWith("native-")) TextButton(onClick = { model.cancelQueued(id) }) { Text("取消排队") }
+            if (row.canCancelQueued()) TextButton(onClick = { model.cancelQueued(setOf(id)) }) { Text("取消排队") }
             if (received) {
                 Text(java.io.File(path).parent.orEmpty(), style = MaterialTheme.typography.bodySmall)
                 Row {

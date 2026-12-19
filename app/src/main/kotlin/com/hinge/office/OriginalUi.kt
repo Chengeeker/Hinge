@@ -156,7 +156,13 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
 }
 
 @Composable fun OriginalHome(model: HingeModel, open: (String)->Unit) = OriginalPage(model.settings["floatingCapsuleNavigation"] == true) {
-    val selected=model.ready.firstOrNull() ?: model.devices.firstOrNull{peer->model.recentDevices.any{it.text("deviceId")==peer.text("deviceId")}} ?: model.devices.firstOrNull() ?: model.recentDevices.firstOrNull()
+    val ready = model.ready
+    val known = desktopShareTargets(ready, model.recentDevices)
+    val peers = ready.ifEmpty {
+        val nearby = model.devices.filter { row -> known.any { sameDeviceId(it.text("deviceId"), row.text("deviceId")) } }
+        val suggested = nearby.singleOrNull() ?: if (nearby.isEmpty()) known.singleOrNull() ?: model.devices.singleOrNull() else null
+        listOfNotNull(suggested)
+    }
     Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.primaryContainer) {
         Row(Modifier.padding(16.dp)) { Column(Modifier.weight(1f)) {
             Text("Hinge Work",style=MaterialTheme.typography.titleLarge,color=MaterialTheme.colorScheme.onPrimaryContainer)
@@ -180,7 +186,10 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         "正在确认连接…"
     } else "${model.ready.size} 台设备已连接"
     OriginalCard { OriginalRow("已连接的电脑",connectionSummary,"Symbols.devices_rounded",action={open("已连接的机型")},titleStyle=MaterialTheme.typography.bodyLarge); OriginalRow("连接电脑","发现同一局域网中的电脑","Symbols.add_link_rounded",action={open("连接设备")},titleStyle=MaterialTheme.typography.bodyLarge) }
-    if(selected!=null) { Spacer(Modifier.height(16.dp)); DeviceSummary(model,selected,open) }
+    if (peers.isNotEmpty() || known.isNotEmpty()) {
+        Spacer(Modifier.height(16.dp))
+        DeviceSummary(model, peers, known, open)
+    }
 }
 @Composable private fun BrandIcon(model:HingeModel){
     val name="${model.identity.text("manufacturer")} ${model.identity.text("model")}".lowercase()
@@ -188,32 +197,36 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     val bitmap by produceState<android.graphics.Bitmap?>(null,asset){value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){model.activity.assets.open("brands/$asset").use{android.graphics.BitmapFactory.decodeStream(it)}}}
     Surface(Modifier.width(56.dp).height(48.dp),shape=RoundedCornerShape(8.dp),color=Color.White){bitmap?.let{androidx.compose.foundation.Image(it.asImageBitmap(),null,Modifier.padding(horizontal=6.dp),contentScale=androidx.compose.ui.layout.ContentScale.Fit)}}
 }
-@Composable private fun DeviceSummary(model:HingeModel,peer:Map<String,Any?>,open:(String)->Unit){
+@Composable private fun DeviceSummary(model:HingeModel, peers:List<ShareRow>, known:List<ShareRow>, open:(String)->Unit){
     var storage by remember{mutableStateOf<Map<String,Any?>>(emptyMap())}
     var failure by remember{mutableStateOf("")};var loading by remember{mutableStateOf(true)}
-    val connected=model.ready.any{it.text("deviceId")==peer.text("deviceId")}
-    val checkingConnection = !connected && model.isCheckingConnection(peer.text("deviceId"))
-    val discovered=model.devices.any{it.text("deviceId")==peer.text("deviceId")}
-    LaunchedEffect(peer.text("deviceId")){loading=true;failure="";try{storage=model.api.call("storageInfo").asMap()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){failure=e.message.orEmpty()}finally{loading=false}}
+    LaunchedEffect(model.foreground){loading=true;failure="";try{storage=model.api.call("storageInfo").asMap()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){failure=e.message.orEmpty()}finally{loading=false}}
     OriginalCard{Column(Modifier.padding(16.dp)){
-        Row(verticalAlignment=Alignment.CenterVertically){
-            OriginalDeviceIcon(peer.text("platform"),32.dp);Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)){
-                Text(peer.text("name"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                Spacer(Modifier.height(4.dp))
-                Text(when {
-                    connected -> "已连接 · ${peer.text("remoteAddress",peer.text("address"))}"
-                    checkingConnection -> "正在确认连接…"
-                    discovered -> "已发现 · 可建立会话"
-                    else -> "最近使用 · 离线"
-                },color=MaterialTheme.colorScheme.onSurfaceVariant)
+        peers.forEach { peer ->
+            val id = peer.text("deviceId")
+            val connected = model.ready.any { sameDeviceId(it.text("deviceId"), id) }
+            val checkingConnection = !connected && model.isCheckingConnection(id)
+            val discovered = model.devices.any { sameDeviceId(it.text("deviceId"), id) }
+            Row(verticalAlignment=Alignment.CenterVertically){
+                OriginalDeviceIcon(peer.text("platform"),32.dp);Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)){
+                    Text(connectedDeviceLabel(peer, known), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+                    Spacer(Modifier.height(4.dp))
+                    Text(when {
+                        connected -> "已连接 · ${peer.text("remoteAddress",peer.text("address"))}"
+                        checkingConnection -> "正在确认连接…"
+                        discovered -> "已发现 · 可建立会话"
+                        else -> "最近使用 · 离线"
+                    },color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if(connected)HingeOutlinedButton(onClick={model.disconnect(peer)}){HIcon("Symbols.link_off_rounded");Spacer(Modifier.width(8.dp));Text("断开连接")}
+                else HingeFilledButton(enabled = !checkingConnection,onClick={if(discovered&&model.connectingDevice.isEmpty()){if(peer["pairingRequired"]==true)model.pairingRequest=peer else model.connectPeer(peer)}else open("连接设备")}){
+                    HIcon(if(discovered)"Symbols.link_rounded" else "Symbols.search_rounded");Spacer(Modifier.width(8.dp));Text(if(model.connectingDevice==peer.text("deviceId"))"连接中…" else if(discovered)"连接" else "查找设备")
+                }
             }
-            if(connected)HingeOutlinedButton(onClick={model.disconnect(peer)}){HIcon("Symbols.link_off_rounded");Spacer(Modifier.width(8.dp));Text("断开连接")}
-            else HingeFilledButton(enabled = !checkingConnection,onClick={if(discovered&&model.connectingDevice.isEmpty()){if(peer["pairingRequired"]==true)model.pairingRequest=peer else model.connectPeer(peer)}else open("连接设备")}){
-                HIcon(if(discovered)"Symbols.link_rounded" else "Symbols.search_rounded");Spacer(Modifier.width(8.dp));Text(if(model.connectingDevice==peer.text("deviceId"))"连接中…" else if(discovered)"连接" else "查找设备")
-            }
+            Spacer(Modifier.height(20.dp))
         }
-        Spacer(Modifier.height(20.dp));if(loading)HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+        if(loading)HingeLinearProgressIndicator(Modifier.fillMaxWidth())
         if(failure.isNotBlank()){Text(failure,Modifier.padding(vertical=8.dp),color=MaterialTheme.colorScheme.error);Spacer(Modifier.height(10.dp))}
         Text("手机存储",style=MaterialTheme.typography.labelLarge);Spacer(Modifier.height(8.dp))
         if(storage.isNotEmpty()){

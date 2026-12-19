@@ -9,6 +9,77 @@ namespace Hinge.Tests;
 
 public class TransferTests
 {
+    [Fact]
+    public async Task OnlyTheOfferingConnectionMayWriteOrFinishAnIncomingFile()
+    {
+        var directory = Directory.CreateTempSubdirectory("hinge-incoming-owner-");
+        try
+        {
+            var store = new TrustStore(Path.Combine(directory.FullName, "trust.json"));
+            using var server = new SessionManager(new DeviceIdentity { DeviceId = "computer", Name = "Computer" }, store, 0);
+            using var receiver = new TransferManager(directory.FullName);
+            using var phoneA = new SessionManager(new DeviceIdentity { DeviceId = "a", Name = "Phone" }, store, 0);
+            using var phoneB = new SessionManager(new DeviceIdentity { DeviceId = "b", Name = "Phone" }, store, 0);
+            server.StartListener();
+            using var clientA = await phoneA.ConnectToPeerAsync(IPAddress.Loopback, server.ListeningPort);
+            using var clientB = await phoneB.ConnectToPeerAsync(IPAddress.Loopback, server.ListeningPort);
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while ((server.ConnectionForDevice("a") == null || server.ConnectionForDevice("b") == null) &&
+                   DateTime.UtcNow < deadline) await Task.Delay(20);
+            var a = server.ConnectionForDevice("a")!;
+            var b = server.ConnectionForDevice("b")!;
+            Assert.NotNull(a);
+            Assert.NotNull(b);
+            var id = Guid.NewGuid();
+            var bytes = Encoding.UTF8.GetBytes("from A");
+            var offer = new FileOfferMessage { TransferId = id.ToString(), FileName = "note.txt",
+                BatchId = Guid.NewGuid().ToString(), FileSize = bytes.Length, RequireSaveResult = true };
+            var done = new FileCompleteMessage { TransferId = id.ToString(), Sha256 = Convert.ToHexString(SHA256.HashData(bytes)) };
+            Task Json(SessionConnection owner, MessageType type, object value) =>
+                receiver.HandleIncomingFrameAsync(owner, new ProtocolFrame { Type = type, Payload = JsonSerializer.SerializeToUtf8Bytes(value) });
+            Task Chunk(SessionConnection owner, Guid key, byte[] data)
+            {
+                Assert.True(ProtocolFrame.TryParse(ProtocolFrame.SerializeFileChunk(Guid.Empty, key, 0, 0, data), out var frame));
+                return receiver.HandleIncomingFrameAsync(owner, frame!);
+            }
+            var saved = new TaskCompletionSource<FileSaveResultMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            phoneA.MessageReceived += (_, ev) =>
+            {
+                if (ev.Frame.Type == MessageType.FileSaveResult)
+                    saved.TrySetResult(JsonSerializer.Deserialize<FileSaveResultMessage>(ev.Frame.Payload)!);
+            };
+            await Json(a, MessageType.FileOffer, offer);
+            await Json(b, MessageType.FileOffer, offer);
+            await Chunk(b, id, Encoding.UTF8.GetBytes("from B"));
+            await Json(b, MessageType.FileComplete, done);
+            Assert.Equal(1, receiver.ActiveTransfersCount);
+            await Chunk(a, id, bytes);
+            await Json(a, MessageType.FileComplete, done);
+            Assert.True((await saved.Task.WaitAsync(TimeSpan.FromSeconds(3))).Success);
+            Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(directory.FullName, "note.txt")));
+            var failed = new TaskCompletionSource<TransferFailure>(TaskCreationOptions.RunContinuationsAsynchronously);
+            receiver.TransferFailed += (_, failure) => failed.TrySetResult(failure);
+            saved = new TaskCompletionSource<FileSaveResultMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            id = Guid.NewGuid();
+            offer.TransferId = id.ToString();
+            await Json(a, MessageType.FileOffer, offer);
+            await Chunk(a, id, new byte[bytes.Length + 1]);
+            Assert.False((await saved.Task.WaitAsync(TimeSpan.FromSeconds(3))).Success);
+            Assert.Equal(offer.BatchId, (await failed.Task.WaitAsync(TimeSpan.FromSeconds(3))).BatchId);
+            Assert.Equal(0, receiver.ActiveTransfersCount);
+            id = Guid.NewGuid();
+            offer.TransferId = id.ToString();
+            await Json(a, MessageType.FileOffer, offer);
+            await Chunk(a, id, new byte[] { 1, 2 });
+            a.Dispose();
+            Assert.Equal(0, receiver.ActiveTransfersCount);
+            var partial = Assert.Single(directory.GetFiles("*.part"));
+            using var handle = partial.Open(FileMode.Open, FileAccess.Read, FileShare.None);
+            Assert.Equal(2, handle.Length);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -33,6 +104,8 @@ public class TransferTests
                 {
                     var offer = JsonSerializer.Deserialize<FileOfferMessage>(e.Frame.Payload)!;
                     offerReceived.TrySetResult(offer);
+                    await e.Connection.SendJsonAsync(MessageType.FileSaveResult,
+                        new FileSaveResultMessage { TransferId = offer.TransferId, Success = true });
                     await e.Connection.SendJsonAsync(MessageType.FileAccept, new FileAcceptMessage { TransferId = offer.TransferId });
                 }
                 else if (e.Frame.Type == MessageType.FileComplete)

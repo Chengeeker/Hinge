@@ -176,6 +176,12 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             recentDevices=withContext(storage){readList("trust_store.json").filter{it.text("trustState")=="trusted"}.sortedByDescending{it.number("lastSeen")}}
             api.call("startNativeSession", identity + mapOf("localPairingCode" to settings.text("localPairingCode"), "listenPort" to 52831))
             api.call("pendingNativeTransferReceipts").asRows().forEach { recordTransfer(it, live = false) }
+            val waiting = api.call("waitingNativeTransferRows").asRows()
+            val previous = history.associateBy { it.text("id") }
+            waiting.forEach { row ->
+                val saved = previous["native-${row.text("taskId")}"]
+                if (saved == null || saved.text("status") != "queued") recordTransfer(row, live = false)
+            }
             val active = (api.call("activeTransferHistoryIds") as? List<*>)?.map { it.toString() }?.toSet() ?: emptySet()
             val reconciled = reconcileTransferHistory(history, active)
             if (reconciled != history) {
@@ -260,7 +266,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
 
     internal suspend fun sendFile(
         file: ShareRow, deviceId: String, batchId: String = "", label: String = computerName(deviceId),
-        allowRelay: Boolean = false,
+        allowRelay: Boolean = false, onProgress: (DesktopProgress) -> Unit = {},
     ): DesktopDispatch {
         require(deviceId.isNotBlank()) { "请先选择接收电脑" }
         val source = File(file.text("path"))
@@ -273,6 +279,9 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 readList("trust_store.json").any { sameDeviceId(it.text("deviceId"), deviceId) && it.text("trustState") == "trusted" }
             }
             check(trusted) { "电脑已取消信任，请重新连接" }
+            onProgress(DesktopProgress("checking"))
+            var uploading = ""
+            var uploaded = 0L
             var publishing = ""
             var expiresAt = 0L
             val name = file.text("name")
@@ -283,9 +292,22 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             try {
                 val result = Relay(settings["cloudRelay"].asMap(), identity).send(
                     source, name, file.text("mimeType"), deviceId, File(activity.noBackupFilesDir, "relay-uploads"),
-                    onPublishing = { id, expiry -> publishing = id; expiresAt = expiry }
+                    onPublishing = { id, expiry ->
+                        // Serialize this boundary with the Stop button on the UI thread.
+                        withContext(Dispatchers.Main.immediate) {
+                            ensureActive()
+                            publishing = id
+                            expiresAt = expiry
+                            onProgress(DesktopProgress("publishing", size, size))
+                        }
+                    }
                 ) { id, bytes, total, stage ->
-                    if (publishing != id || stage != "failed") withContext(Dispatchers.Main) { record(id, bytes, total, stage) }
+                    if (publishing != id || stage != "failed") withContext(Dispatchers.Main.immediate) {
+                        uploading = id
+                        uploaded = bytes
+                        onProgress(DesktopProgress(stage, bytes, total))
+                        record(id, bytes, total, stage)
+                    }
                 }
                 val status = if (result.delivered) "completed" else "awaitingPickup"
                 record(result.id, size, size, status)
@@ -295,7 +317,12 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             } catch (_: RelayPeerUnavailable) {
                 reason = "电脑未开通中转，等待上线"
             } catch (e: Exception) {
-                if (publishing.isBlank()) throw e
+                if (publishing.isBlank()) {
+                    if (e is CancellationException && uploading.isNotEmpty()) withContext(NonCancellable) {
+                        record(uploading, uploaded, size, "cancelled")
+                    }
+                    throw e
+                }
                 withContext(NonCancellable) {
                     record(publishing, size, size, "unconfirmed")
                     if (cached) source.delete()
@@ -306,6 +333,8 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         }
         val args = file + mapOf("targetDeviceId" to deviceId, "deleteAfter" to cached,
             "deviceName" to label, "batchId" to batchId)
+        currentCoroutineContext().ensureActive()
+        onProgress(DesktopProgress("queue"))
         val result = api.call("nativeEnqueueFile", args).asMap()
         check(result["accepted"] == true) { "文件不存在或无法加入发送队列" }
         return DesktopDispatch("native-${result.text("taskId")}", "queued", reason)
@@ -333,11 +362,12 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         persistHistory()
     }
 
-    fun cancelQueued(id: String) = run {
-        val row = history.firstOrNull { it.text("id") == id } ?: return@run
-        if (!id.startsWith("native-") || row.text("status") != "queued") return@run
-        if (api.call("cancelQueuedTransfer", mapOf("taskId" to id.removePrefix("native-"))) != true)
-            message = "任务已开始或队列已变化，请查看最新进度"
+    fun cancelQueued(ids: Set<String>) = run {
+        val queued = history.filter { it.text("id") in ids && it.canCancelQueued() }
+            .map { it.text("id").removePrefix("native-") }
+        val count = if (queued.isEmpty()) 0 else
+            (api.call("cancelQueuedTransfers", mapOf("taskIds" to queued)) as? Number)?.toInt() ?: 0
+        if (count != ids.size) message = "已取消 $count 项排队，其他任务已开始或队列有变化，请查看最新进度"
     }
     private fun onNative(event: Map<String, Any?>) {
         val id = event.text("connectionId")
@@ -459,7 +489,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         val index = history.indexOfFirst { it.text("id") == key }
         val previous = history.getOrNull(index).orEmpty()
         val now = Instant.now().toString()
-        val terminal = stage in setOf("completed", "awaitingPickup", "failed", "unconfirmed")
+        val terminal = stage in setOf("completed", "awaitingPickup", "failed", "unconfirmed", "cancelled")
         val row = previous + mapOf("id" to key, "transferId" to id, "fileName" to name, "localFilePath" to path,
             "deviceId" to deviceId, "deviceName" to deviceName, "batchId" to batchId, "expiresAt" to expiresAt,
             "direction" to direction, "status" to if (terminal || stage == "publishing") stage else "transferring",
@@ -470,7 +500,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         val args = mapOf("transferId" to id, "direction" to nativeDirection, "fileName" to name, "stage" to stage)
         // Notifications cannot change whether an upload was committed or a file saved.
         runCatching {
-            if (terminal) api.call("finishCloudRelayTransferNotification", args + ("succeeded" to (stage != "failed")))
+            if (terminal) api.call("finishCloudRelayTransferNotification", args + ("succeeded" to (stage != "failed" && stage != "cancelled")))
             else api.call("showCloudRelayTransferProgress", args + mapOf("bytesTransferred" to bytes, "totalBytes" to total,
                 "percentage" to if (total > 0) (bytes.toDouble() / total * 100).toInt().coerceIn(0, 100) else 0))
         }

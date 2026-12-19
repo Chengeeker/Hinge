@@ -2,6 +2,10 @@ package com.hinge.office
 
 internal data class DesktopDispatch(val id: String, val status: String, val reason: String = "")
 
+internal data class DesktopProgress(val step: String = "preparing", val bytes: Long = 0, val total: Long = 0) {
+    val committed get() = step == "publishing" || step == "queue"
+}
+
 internal fun transferStatus(kind: String) = when {
     kind == "file_received" || kind.endsWith("_completed") -> "completed"
     kind == "transfer_sent" -> "sent"
@@ -20,8 +24,10 @@ internal fun ShareRow.transferActive(): Boolean =
 
 internal fun ShareRow.canClearTransfer(): Boolean = !transferActive() && text("status") != "unconfirmed"
 
+internal fun ShareRow.canCancelQueued() = text("status") == "queued" && text("id").startsWith("native-")
+
 internal fun ShareRow.transferGroup(): String = text("batchId").takeIf { it.isNotBlank() }
-    ?.let { "batch-${text("direction")}-$it" } ?: text("id")
+    ?.let { "batch-${text("direction")}-${text("deviceId").lowercase()}-$it" } ?: text("id")
 
 // Keep active groups intact. The history limit must never stop receipt polling
 // or truncate the files in the most recent batch of up to 256 items.

@@ -46,10 +46,13 @@ class PhoneShareUiTest {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1.2f)) {
                 MaterialTheme(colorScheme = colors, typography = hingeTypography(0, colors, 0)) {
                     Surface(Modifier.fillMaxSize()) {
+                        val scope = rememberCoroutineScope()
+                        val edit = remember { PhoneShare(compose.activity.applicationContext, scope) }
                         Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(if (incoming) "收到分享请求" else "发送到", style = MaterialTheme.typography.headlineSmall)
                             if (!incoming) PhoneTargetsContent(files, phones, listOf(computer), listOf(computer),
-                                "", false, { selected.add(it.pin) }, { selected.add(it) }, {}, {})
+                                "", false, { selected.add(it.pin) }, { selected.add(it) }, {}, {},
+                                edit = edit, connect = { error("unexpected pairing") })
                             else PhoneConfirmation(PhoneOffer("旅行手机", files), "023 456")
                         }
                     }
@@ -57,6 +60,8 @@ class PhoneShareUiTest {
             }
         }
         compose.onNodeWithText("工作电脑").assertExists()
+        compose.onNodeWithText("继续添加").assertIsDisplayed()
+        compose.onNodeWithText("连接电脑").assertIsDisplayed()
         compose.onNodeWithText("设备码 AAAAAAAA").assertIsDisplayed()
         assertTrue(selected.isEmpty())
         capture("choose")
@@ -80,9 +85,11 @@ class PhoneShareUiTest {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("发送到", style = MaterialTheme.typography.headlineSmall)
+                        val scope = rememberCoroutineScope()
+                        val edit = remember { PhoneShare(compose.activity.applicationContext, scope) }
                         PhoneTargetsContent(listOf(item), emptyList(), emptyList(), emptyList(),
                             "", false, { error("unexpected phone") }, { error("unexpected computer") },
-                            {}, {}, connect = { connect++ })
+                            {}, {}, edit = edit, connect = { connect++ })
                     }
                 }
             }
@@ -117,6 +124,133 @@ class PhoneShareUiTest {
                 assertEquals(listOf("unconfirmed", "queued"), model.history.map { it.text("status") })
             }
         } finally { model.close() }
+    }
+
+    @Test fun sendsOnlyToTheExplicitDesktopEvenIfItsConnectionDropsAndPreservesStoppedSelection() {
+        val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get()
+        val api = NativeApi()
+        val model = HingeModel(activity, api)
+        val calls = mutableListOf<NativeCall>()
+        api.register("hinge/platform") { call, result ->
+            calls += call
+            result.success(mapOf("accepted" to true, "taskId" to "1"))
+        }
+        val first = mapOf("name" to "同名电脑", "deviceId" to "11111111-pc", "state" to "connected")
+        val second = first + ("deviceId" to "22222222-pc")
+        val phone = model.phone
+        try {
+            compose.runOnIdle {
+                model.initialized = true
+                model.recentDevices = listOf(first, second)
+                model.connections = mapOf("a" to first, "b" to second)
+                phone.prepare(emptyList(), "测试内容", external = false)
+            }
+            compose.waitUntil(5_000L) { phone.stage == PhoneStage.Choose }
+            compose.runOnIdle {
+                assertTrue(calls.isEmpty())
+                phone.desktop("unknown")
+                assertEquals(PhoneStage.Choose, phone.stage)
+                phone.desktop("22222222-pc")
+                phone.stopDesktop()
+            }
+            compose.waitUntil(5_000L) { phone.stage == PhoneStage.Failed }
+            compose.runOnIdle {
+                assertTrue(calls.isEmpty())
+                assertTrue(phone.canReselect)
+                assertEquals(1, phone.files.size)
+                phone.reselect()
+                phone.desktop("22222222-pc")
+                model.connections = mapOf("a" to first)
+            }
+            compose.waitUntil(5_000L) { phone.stage == PhoneStage.Done }
+            compose.runOnIdle {
+                val request = calls.single()
+                assertEquals("nativeEnqueueFile", request.method)
+                assertEquals("22222222-pc", request.argument<String>("targetDeviceId"))
+                assertEquals("同名电脑 · 22222222", request.argument<String>("deviceName"))
+                val queued = java.io.File(requireNotNull(request.argument<String>("path")))
+                phone.close()
+                assertEquals("测试内容", queued.readText())
+                queued.delete()
+            }
+        } finally { model.close() }
+    }
+
+    @Test fun batchCancellationUsesTheVisibleWaitingItemsAndRechecksTheirState() {
+        val model = HingeModel(org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
+        val cancelled = mutableListOf<String>()
+        model.api.register("hinge/platform") { call, result ->
+            assertEquals("cancelQueuedTransfers", call.method)
+            cancelled.addAll(call.argument<List<String>>("taskIds").orEmpty())
+            result.success(cancelled.size)
+        }
+        try {
+            compose.runOnIdle {
+                model.history = listOf("queued", "queued", "awaitingPickup", "transferring", "completed").mapIndexed { i, state ->
+                    mapOf("id" to "native-$i", "status" to state, "direction" to "send",
+                        "batchId" to "my-group", "deviceId" to "desktop", "deviceName" to "电脑")
+                }
+            }
+            compose.setContent { MaterialTheme { OriginalHistory(model) {} } }
+            compose.onNodeWithText("取消本批 2 项排队").performClick()
+            compose.onNodeWithText("继续排队").performClick()
+            compose.runOnIdle { assertTrue(cancelled.isEmpty()) }
+            compose.onNodeWithText("取消本批 2 项排队").performClick()
+            compose.runOnIdle { model.history = model.history.map {
+                if (it.text("id") == "native-0") it + ("status" to "transferring") else it
+            } }
+            compose.onNodeWithText("确认取消").performClick()
+            compose.runOnIdle { assertEquals(listOf("1"), cancelled) }
+        } finally { model.close() }
+    }
+
+    @Test fun homeShowsBothComputersWithoutAssigningADefaultRecipient() {
+        val model = HingeModel(org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
+        model.api.register("hinge/platform") { _, result ->
+            result.success(mapOf("totalBytes" to 137438953472L, "usedBytes" to 51539607552L, "freeBytes" to 85899345920L))
+        }
+        try {
+            compose.runOnIdle {
+                model.identity = mapOf("deviceId" to "test-phone", "name" to "旅行手机")
+                model.connections = listOf("11111111", "22222222").associateWith {
+                    mapOf("name" to "同名电脑", "deviceId" to it, "platform" to "windows",
+                        "state" to "connected", "address" to if (it.startsWith("1")) "192.168.1.10" else "192.168.1.11")
+                }
+            }
+            compose.setContent {
+                val colors = originalPalette(0xff6750a4L, dark = false)
+                CompositionLocalProvider(LocalDensity provides Density(1f, 1.2f)) {
+                    MaterialTheme(colorScheme = colors, typography = hingeTypography(0, colors, 0)) {
+                        Surface(Modifier.fillMaxSize()) { OriginalHome(model) {} }
+                    }
+                }
+            }
+            compose.onNodeWithText("发送文件").assertIsDisplayed()
+            compose.onNodeWithText("接收附近文件").assertIsDisplayed()
+            compose.onNodeWithText("同名电脑 · 11111111").assertExists()
+            compose.onNodeWithText("同名电脑 · 22222222").assertExists()
+            compose.onNodeWithText("当前设备").assertDoesNotExist()
+            capture("home")
+        } finally { model.close() }
+    }
+
+    @Test fun longComputerListsCollapseWithoutHidingPhonesOrChangingTargetIds() {
+        val recent = (1..8).map { mapOf("name" to "电脑$it", "deviceId" to "pc$it") }
+        val chosen = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    PhoneTargetsContent(listOf(PhoneItem("项目资料.pdf", 2048L, "application/pdf")),
+                        listOf(PhoneTarget("手机", "A".repeat(64), InetAddress.getLoopbackAddress(), 12345)),
+                        emptyList(), recent, "", true, {}, { chosen.add(it) }, {}, {})
+                }
+            }
+        }
+        compose.onNodeWithText("设备码 AAAAAAAA").assertIsDisplayed()
+        compose.onNodeWithText("电脑8").assertDoesNotExist()
+        compose.onNodeWithText("另有 5 台电脑").performClick()
+        compose.onNodeWithText("电脑8").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf("pc8"), chosen) }
     }
 
     @Test fun noEmptyTargetsOrStalePhoneTrustAndNoUnsafeFileNames() {

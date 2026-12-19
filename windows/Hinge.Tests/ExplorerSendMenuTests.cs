@@ -11,6 +11,20 @@ public sealed class ExplorerSendMenuTests : IDisposable
     private const string Shell = @"ExtendedSubCommandsKey\Shell";
 
     [Fact]
+    public void SameNameFallbackMatchesTheLabelOnThePhone()
+    {
+        using var menu = Registry.CurrentUser.CreateSubKey(_path);
+        ExplorerSendDevice[] devices = [new("first-phone", "手机"), new("second-phone", "手机")];
+        ExplorerSendMenu.WriteLegacyMenu(menu, Exe, devices);
+        using var shell = menu.OpenSubKey(Shell)!;
+        for (var index = 0; index < devices.Length; index++)
+        {
+            using var child = shell.OpenSubKey(shell.GetSubKeyNames().Single(key => key.StartsWith($"device_{index}_")))!;
+            Assert.Equal("手机 · " + Hinge.Core.PhoneDeviceTarget.Label(devices[index].DeviceId), child.GetValue("MUIVerb"));
+        }
+    }
+
+    [Fact]
     public void UpgradesLeafToCascadeAndRepairsObsoleteCommands()
     {
         using var menu = Registry.CurrentUser.CreateSubKey(_path);

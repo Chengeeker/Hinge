@@ -749,18 +749,29 @@ class HingeNativeConnectionBroker(
         else session.probeOnForeground(renew = false)
     }
 
-    fun cancelQueuedTransfer(id: String): Boolean {
-        val task = synchronized(sendLock) {
-            val current = queuedTasks[id] ?: return false
-            if (activeTasks.contains(id) || !current.taskFile.delete()) return false
-            queuedTasks.remove(id)
-            taskRetryFutures.remove(id)?.cancel(false)
-            current
+    fun cancelQueuedTransfer(id: String): Boolean = cancelQueuedTransfers(setOf(id)) == 1
+
+    fun cancelQueuedTransfers(ids: Set<String>): Int {
+        // Once dispatch has claimed a file it is not cancellable as a waiting item.
+        val removed = synchronized(sendLock) {
+            ids.mapNotNull { id ->
+                val task = queuedTasks[id] ?: return@mapNotNull null
+                if (activeTasks.contains(id) || !task.taskFile.delete()) return@mapNotNull null
+                queuedTasks.remove(id)
+                taskRetryFutures.remove(id)?.cancel(false)
+                task
+            }
         }
-        emitTransferReceipt(task.event("transfer_cancelled"))
-        if (task.deleteAfter) runCatching { File(task.path).delete() }
-        return true
+        if (removed.isNotEmpty()) saveReceipts(appContext, removed.map { it.event("transfer_cancelled") })
+        removed.filter { it.deleteAfter }.forEach { runCatching { File(it.path).delete() } }
+        return removed.size
     }
+
+    // Rebuild queue controls when the service survives an Activity, or when an interrupted upload
+    // has returned to the waiting queue on process restart and its old receipt was already consumed.
+    fun waitingTransferRows(): List<Map<String, Any?>> = synchronized(sendLock) {
+        queuedTasks.values.filter { it.id !in activeTasks }.sortedBy { it.createdAt }
+    }.map { it.event("transfer_queued") }
 
     fun pendingTransferReceipts(): List<Map<String, Any?>> = synchronized(transferReceiptLock) {
         val raw = preferences.getString(TRANSFER_RECEIPTS_KEY, "[]") ?: "[]"
@@ -1167,8 +1178,9 @@ class HingeNativeConnectionBroker(
             val id = result.optString("transferId")
             // Never let an accept, a different socket or a malformed result satisfy a save waiter.
             val saved = result.opt("success") as? Boolean ?: return
-            transferWaiters["${connection.connectionId}:save:$id"]?.complete(
-                TransferResponse(saved, 0L, result.optString("error")))
+            val waiter = transferWaiters["${connection.connectionId}:save:$id"]
+                ?: if (!saved) transferWaiters["${connection.connectionId}:write:$id"] else null
+            waiter?.complete(TransferResponse(saved, 0L, result.optString("error")))
             return
         }
         if (frame.type == HingeProtocol.fileAccept || frame.type == HingeProtocol.fileReject) {
@@ -1222,7 +1234,12 @@ class HingeNativeConnectionBroker(
             .replace('\\', '_')
             .ifEmpty { "接收文件" }
         if (runCatching { UUID.fromString(transferId).toString().equals(transferId, true) }.getOrDefault(false).not()) return false
-        val size = json.optLong("fileSize", 0L).coerceAtLeast(0L)
+        val size = json.optLong("fileSize", -1L)
+        if (size < 0L || incomingTransfers.containsKey(transferId) || finalizingReceipts.contains(transferId)) {
+            connection.sendJson(HingeProtocol.fileReject, JSONObject().put("transferId", transferId)
+                .put("reason", if (size < 0L) "文件大小无效" else "此文件正在接收"))
+            return true
+        }
         val mimeType = json.optString("mimeType")
         val directory = resolveIncomingDirectory(
             destinationPath = json.optString("destinationPath"),
@@ -1284,8 +1301,12 @@ class HingeNativeConnectionBroker(
                 startOffset = existing,
                 bytesReceived = existing,
             )
-            incomingTransfers[transferId]?.let { runCatching { it.output.close() } }
-            incomingTransfers[transferId] = transfer
+            if (incomingTransfers.putIfAbsent(transferId, transfer) != null) {
+                runCatching { transfer.output.close() }
+                connection.sendJson(HingeProtocol.fileReject,
+                    JSONObject().put("transferId", transferId).put("reason", "此文件正在接收"))
+                return true
+            }
             connection.noteIncomingTransferProgress()
             connection.sendJson(
                 HingeProtocol.fileAccept,
@@ -1347,9 +1368,8 @@ class HingeNativeConnectionBroker(
             val chunkOffset = ByteBuffer.wrap(payload, 20, 8)
                 .order(ByteOrder.BIG_ENDIAN)
                 .long
-            if (chunkOffset != transfer.bytesReceived) {
-                transfer.hashIsContiguous = false
-            }
+            // OutputStream is opened for append. Never append duplicate or out-of-order bytes.
+            check(chunkOffset == transfer.bytesReceived && chunkOffset <= transfer.fileSize - (payload.size - 28L))
             val writeStarted = SystemClock.elapsedRealtimeNanos()
             transfer.output.write(payload, 28, payload.size - 28)
             transfer.writeElapsedNs += SystemClock.elapsedRealtimeNanos() - writeStarted
@@ -1368,8 +1388,10 @@ class HingeNativeConnectionBroker(
         } catch (error: Exception) {
             diagnostics.log("incoming_transfer_write_failed", mapOf("reason" to error.javaClass.simpleName))
             runCatching { transfer.output.close() }
-            incomingTransfers.remove(transferId)
-            emitIncomingTransferFailed(connection, transfer, "文件写入失败")
+            if (incomingTransfers.remove(transferId, transfer)) {
+                runCatching { transfer.tempFile.delete() }
+                emitIncomingTransferFailed(connection, transfer, "文件写入失败")
+            }
             true
         }
     }
@@ -1597,7 +1619,13 @@ class HingeNativeConnectionBroker(
         var producer: Future<*>? = null
         val receiptKey = "${connection.connectionId}:save:${task.id}"
         val requireResult = connection.peer?.capabilities?.contains(HingeProtocol.fileSaveResultCapability) == true
+        val writeKey = "${connection.connectionId}:write:${task.id}"
+        val saved = if (requireResult) CompletableFuture<TransferResponse>() else null
         var committing = false
+        fun rejected(response: TransferResponse) {
+            finishPendingTask(task, task.event("transfer_rejected") +
+                ("error" to response.reason.ifBlank { "电脑已拒绝接收" }))
+        }
         try {
             if (!file.isFile) throw IllegalStateException("source_unavailable")
             val fileLength = file.length()
@@ -1609,6 +1637,7 @@ class HingeNativeConnectionBroker(
             var hash = if (canStreamHash) "" else sha256(file)
             val waiter = CompletableFuture<TransferResponse>()
             transferWaiters["${connection.connectionId}:${task.id}"] = waiter
+            if (saved != null) transferWaiters[writeKey] = saved
             connection.sendJson(
                 HingeProtocol.fileOffer,
                 JSONObject().apply {
@@ -1623,9 +1652,7 @@ class HingeNativeConnectionBroker(
                 },
             )
             val response = waiter.get(30, TimeUnit.SECONDS)
-            if (!response.accepted) throw IllegalStateException(
-                response.reason.ifEmpty { "peer_rejected" },
-            )
+            if (!response.accepted) return rejected(response)
             val offset = response.offset.coerceIn(0L, fileLength)
             if (hash.isEmpty() && offset > 0L) {
                 // A resumed transfer still needs a digest for the complete
@@ -1705,11 +1732,12 @@ class HingeNativeConnectionBroker(
                 hash = digest.digest().joinToString("") { "%02x".format(it) }
             }
             check(connection.isReady && bytesSent == fileLength) { "connection_lost" }
-            val saved = if (requireResult) CompletableFuture<TransferResponse>().also { transferWaiters[receiptKey] = it } else null
+            saved?.getNow(null)?.let { return rejected(it) }
             // After this boundary it is unsafe to resend automatically, even
             // after process death. Preserve the task metadata until its result is durable.
             check(task.taskFile.renameTo(task.committingFile)) { "queue_unavailable" }
             committing = true
+            if (saved != null) transferWaiters[receiptKey] = saved
             connection.sendJson(
                 HingeProtocol.fileComplete,
                 JSONObject().apply {
@@ -1760,6 +1788,7 @@ class HingeNativeConnectionBroker(
             producer?.cancel(true)
             transferWaiters.remove("${connection.connectionId}:${task.id}")
             transferWaiters.remove(receiptKey)
+            transferWaiters.remove(writeKey)
             synchronized(sendLock) {
                 activeTasks.remove(task.id)
                 activeDestinations.remove(task.targetDeviceId.lowercase())
@@ -1923,25 +1952,25 @@ class HingeNativeConnectionBroker(
         private const val MAX_TRANSFER_RECEIPTS = 512
         private val transferReceiptLock = Any()
 
-        internal fun saveReceipt(context: Context, event: Map<String, Any?>) {
+        internal fun saveReceipt(context: Context, event: Map<String, Any?>) = saveReceipts(context, listOf(event))
+
+        private fun saveReceipts(context: Context, events: List<Map<String, Any?>>) {
             val preferences = context.getSharedPreferences("native_connection_service", Context.MODE_PRIVATE)
-            val durableEvent = event + mapOf(
+            val durableEvents = events.map { it + mapOf(
                 "occurredAtMs" to System.currentTimeMillis(),
                 "receiptId" to UUID.randomUUID().toString(),
-            )
-            val receipt = JSONObject()
-            durableEvent.forEach { (key, value) -> receipt.put(key, value) }
+            ) }
             synchronized(transferReceiptLock) {
                 val raw = preferences.getString(TRANSFER_RECEIPTS_KEY, "[]") ?: "[]"
                 val receipts = runCatching { JSONArray(raw) }.getOrNull() ?: JSONArray()
-                receipts.put(receipt)
+                durableEvents.forEach { receipts.put(JSONObject(it)) }
                 while (receipts.length() > MAX_TRANSFER_RECEIPTS) receipts.remove(0)
                 // Lifecycle events are rare (enqueue/completion/failure), so a
                 // synchronous commit makes them survive process death without
                 // adding disk work to the per-chunk progress path.
                 preferences.edit().putString(TRANSFER_RECEIPTS_KEY, receipts.toString()).commit()
             }
-            HingeNativeConnectionEvents.emit(durableEvent)
+            durableEvents.forEach { HingeNativeConnectionEvents.emit(it) }
         }
 
         internal fun receiveDirectory(appContext: Context, mimeType: String, fileName: String): File {

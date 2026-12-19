@@ -565,6 +565,17 @@ public sealed partial class MainWindow : Window
             // The tray is optional; the main WinUI window remains usable without it.
         }
 
+        // Reconcile only work persisted by the previous instance, before accepting new work.
+        var pendingFiles = _pendingFileSendStore.GetAll();
+        _transferHistoryStore.Recover(pendingFiles);
+        foreach (var pending in pendingFiles)
+        {
+            var paths = pending.OutstandingPaths(_transferHistoryStore.GetAll());
+            if (paths.Length < pending.FilePaths.Count)
+                _pendingFileSendStore.SettlePaths(pending.Id, pending.FilePaths.Except(paths, StringComparer.OrdinalIgnoreCase));
+            if (paths.Length > 0) EnsurePendingTransferHistory(pending with { FilePaths = paths });
+        }
+
         _sessionManager.StartListener();
         App.LogLifecycle($"session-listener-started listening={_sessionManager.IsListening}");
         _discoveryService.Start();
@@ -592,15 +603,6 @@ public sealed partial class MainWindow : Window
         {
             HandleActivationArguments(arguments);
         });
-        var pendingFiles = _pendingFileSendStore.GetAll();
-        _transferHistoryStore.Recover(pendingFiles);
-        foreach (var pending in pendingFiles)
-        {
-            var paths = pending.OutstandingPaths(_transferHistoryStore.GetAll());
-            if (paths.Length < pending.FilePaths.Count)
-                _pendingFileSendStore.SettlePaths(pending.Id, pending.FilePaths.Except(paths, StringComparer.OrdinalIgnoreCase));
-            if (paths.Length > 0) EnsurePendingTransferHistory(pending with { FilePaths = paths });
-        }
         RefreshTransferHistory();
         StartCloudRelayPolling();
         App.LogLifecycle("main-window-constructor-complete");
@@ -4883,6 +4885,7 @@ public sealed partial class MainWindow : Window
             _transferHistoryStore.Upsert(new TransferHistoryRecord
             {
                 Id = $"receive-{failure.TransferId}",
+                PendingId = Guid.TryParse(failure.BatchId, out var group) ? $"receive-{failure.DeviceId}-{group:N}" : string.Empty,
                 DeviceId = failure.DeviceId,
                 DeviceName = TransferDeviceName(failure.DeviceId),
                 FileName = failure.FileName,

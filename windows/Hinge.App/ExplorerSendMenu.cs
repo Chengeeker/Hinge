@@ -473,8 +473,7 @@ internal static class ExplorerSendMenu
             return name;
         }
 
-        var shortId = device.DeviceId.Length <= 8 ? device.DeviceId : device.DeviceId[..8];
-        return $"{name} ({shortId})";
+        return $"{name} · {Hinge.Core.PhoneDeviceTarget.Label(device.DeviceId)}";
     }
 
     private static string ShortHash(string value)

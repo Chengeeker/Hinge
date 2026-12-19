@@ -245,13 +245,23 @@ class BackgroundConnectionTest {
         val second = File.createTempFile("share-", ".jpg", ctx.cacheDir)
         val a = enqueue(first)
         val b = enqueue(second)
+        assertEquals(setOf(a, b), broker.waitingTransferRows().map { it.text("taskId") }.toSet())
         assertTrue(broker.cancelQueuedTransfer(a))
         assertFalse(first.exists())
         assertFalse(broker.cancelQueuedTransfer(a))
         assertTrue(second.exists())
         val active = get<MutableSet<String>>(broker, "activeTasks")
         active.add(b)
+        assertTrue(broker.waitingTransferRows().isEmpty())
         assertFalse(broker.cancelQueuedTransfer(b))
+        val third = File.createTempFile("share-", ".jpg", ctx.cacheDir)
+        val fourth = File.createTempFile("share-", ".jpg", ctx.cacheDir)
+        val c = enqueue(third)
+        val d = enqueue(fourth)
+        assertEquals(2, broker.cancelQueuedTransfers(setOf(a, b, c, d)))
+        assertTrue(second.exists())
+        assertFalse(third.exists() || fourth.exists())
+        assertEquals(setOf(b), pending.keys)
         active.remove(b)
         val file = get<File>(pending.getValue(b), "taskFile")
         assertTrue(file.renameTo(File(file.parentFile, "$b.confirming")))
@@ -281,7 +291,7 @@ class BackgroundConnectionTest {
                 ReflectionHelpers.ClassParameter.from(connection.javaClass, connection),
                 ReflectionHelpers.ClassParameter.from(frame.javaClass, frame))
         }
-        for (mode in listOf("completed", "sent", "rejected", "unconfirmed")) {
+        for (mode in listOf("completed", "sent", "rejected", "unconfirmed", "declined", "writeFailed")) {
             val capabilities = if (mode == "sent") emptyList() else listOf("file-save-result-v1")
             set(session, "peer", peer.newInstance("pc", "电脑", "", "", "windows", capabilities, false, 1024 * 1024))
             val source = File.createTempFile("share-", ".txt", ctx.cacheDir).apply { writeText("hello") }
@@ -294,7 +304,14 @@ class BackgroundConnectionTest {
                     if (type == 0x30) {
                         val request = JSONObject(String(data, offset + 52, length - 52))
                         assertEquals(mode != "sent", request.optBoolean("requireSaveResult"))
-                        reply(session, 0x31, JSONObject().put("transferId", id).put("accepted", true))
+                        if (mode == "declined") {
+                            reply(session, 0x31, JSONObject().put("transferId", id).put("accepted", false).put("reason", "空间不足"))
+                        } else {
+                            reply(session, 0x38, JSONObject().put("transferId", id).put("success", true))
+                            reply(session, 0x31, JSONObject().put("transferId", id).put("accepted", true))
+                        }
+                    } else if (type == 0x33 && mode == "writeFailed") {
+                        reply(session, 0x38, JSONObject().put("transferId", id).put("success", false).put("error", "写入失败"))
                     } else if (type == 0x34 && mode != "sent") {
                         val waiter = pending.getValue("test-0:save:$id")
                         val result = JSONObject().put("transferId", id).put("success", mode == "completed")
@@ -311,7 +328,11 @@ class BackgroundConnectionTest {
                 ReflectionHelpers.ClassParameter.from(task.javaClass, task),
                 ReflectionHelpers.ClassParameter.from(session.javaClass, session))
             val receipt = broker.pendingTransferReceipts().last { it.text("taskId") == id }
-            assertEquals("transfer_$mode", receipt.text("event"))
+            if (mode in setOf("declined", "writeFailed")) {
+                assertEquals("transfer_rejected", receipt.text("event"))
+                assertEquals(if (mode == "declined") "空间不足" else "写入失败", receipt.text("error"))
+                assertTrue(get<Map<String, Any>>(broker, "taskRetryFutures").isEmpty())
+            } else assertEquals("transfer_$mode", receipt.text("event"))
             assertTrue(receipt.text("localFilePath").isEmpty())
             assertFalse(source.exists())
             assertTrue(pending.isEmpty())

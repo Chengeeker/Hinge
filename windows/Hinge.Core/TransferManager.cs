@@ -11,6 +11,8 @@ namespace Hinge.Core;
 
 public class IncomingFileContext
 {
+    internal SessionConnection? Owner { get; init; }
+    internal CancellationTokenRegistration OnDisconnect { get; set; }
     public string DeviceId { get; set; } = string.Empty;
     public FileOfferMessage Offer { get; set; } = new();
     public string TempFilePath { get; set; } = string.Empty;
@@ -41,7 +43,7 @@ public class TransferManager : IDisposable
     private readonly TimeSpan _sendIdleTimeout;
     private readonly Action<string>? _log;
     private string _downloadDirectory;
-    private readonly ConcurrentDictionary<string, IncomingFileContext> _incomingTransfers = new();
+    private readonly ConcurrentDictionary<string, IncomingFileContext> _incomingTransfers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _cancellations = new();
     private readonly ConcurrentDictionary<string, string> _incomingDirectories = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _incomingFrameGate = new(1, 1);
@@ -203,6 +205,7 @@ public class TransferManager : IDisposable
             ? new TaskCompletionSource<FileSaveResultMessage>(TaskCreationOptions.RunContinuationsAsynchronously)
             : null;
 
+        var awaitingSave = 0;
         void OnFrame(object? s, ProtocolFrame frame)
         {
             if (frame.Type == MessageType.FileAccept)
@@ -225,8 +228,17 @@ public class TransferManager : IDisposable
             }
             else if (frame.Type == MessageType.FileSaveResult && saveResult != null)
             {
-                var result = JsonSerializer.Deserialize<FileSaveResultMessage>(frame.Payload);
-                if (result?.TransferId == transferId) saveResult.TrySetResult(result);
+                try
+                {
+                    using var doc = JsonDocument.Parse(frame.Payload);
+                    var json = doc.RootElement;
+                    if (json.ValueKind != JsonValueKind.Object || !json.TryGetProperty("success", out var success) ||
+                        success.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return;
+                    var result = json.Deserialize<FileSaveResultMessage>();
+                    if (result?.TransferId == transferId && (!result.Success || Volatile.Read(ref awaitingSave) != 0))
+                        saveResult.TrySetResult(result);
+                }
+                catch (JsonException) { /* A malformed receipt cannot confirm delivery. */ }
             }
         }
 
@@ -474,7 +486,10 @@ public class TransferManager : IDisposable
                     Success = true
                 };
                 transferToken.ThrowIfCancellationRequested();
+                if (saveResult?.Task.IsCompletedSuccessfully == true && !saveResult.Task.Result.Success)
+                    throw new InvalidOperationException(saveResult.Task.Result.Error ?? "手机未能写入文件。");
                 committing?.Invoke(transferId);
+                Volatile.Write(ref awaitingSave, 1);
                 phase = "complete";
                 await conn.SendJsonAsync(MessageType.FileComplete, completeMsg, transferToken).ConfigureAwait(false);
 #if HINGE_TRANSFER_DIAGNOSTICS
@@ -564,7 +579,7 @@ public class TransferManager : IDisposable
             }
             else if (frame.Type == MessageType.FileChunk)
             {
-                await HandleFileChunkAsync(frame.Payload);
+                await HandleFileChunkAsync(conn, frame.Payload);
             }
             else if (frame.Type == MessageType.FileComplete)
             {
@@ -588,6 +603,10 @@ public class TransferManager : IDisposable
 
     private async Task HandleFileOfferAsync(SessionConnection conn, FileOfferMessage offer)
     {
+        if (offer.FileSize < 0 || !Guid.TryParseExact(offer.TransferId, "D", out _))
+            throw new InvalidOperationException("文件信息无效。");
+        if (_incomingTransfers.ContainsKey(offer.TransferId))
+            throw new InvalidOperationException("此文件正在接收，请等待当前传输完成。");
         // Sanitize filename to prevent directory traversal and invalid Windows paths.
         string safeName = SanitizeFileName(offer.FileName);
         if (string.IsNullOrWhiteSpace(safeName))
@@ -627,6 +646,7 @@ public class TransferManager : IDisposable
 
         var context = new IncomingFileContext
         {
+            Owner = conn,
             DeviceId = deviceId,
             Offer = offer,
             TempFilePath = tempPath,
@@ -641,6 +661,7 @@ public class TransferManager : IDisposable
                 : null
         };
         _incomingTransfers[offer.TransferId] = context;
+        context.OnDisconnect = conn.DisconnectedToken.Register(() => _ = PauseIncomingAsync(context));
 
         var accept = new FileAcceptMessage
         {
@@ -651,13 +672,34 @@ public class TransferManager : IDisposable
         await conn.SendJsonAsync(MessageType.FileAccept, accept);
     }
 
-    private async Task HandleFileChunkAsync(byte[] payload)
+    // Release the write handle on disconnect. Keep the partial file so the same queued task can resume.
+    private async Task PauseIncomingAsync(IncomingFileContext context)
+    {
+        try
+        {
+            await _incomingFrameGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var id = context.Offer.TransferId;
+                if (!_incomingTransfers.TryGetValue(id, out var current) || current != context) return;
+                _incomingTransfers.TryRemove(id, out _);
+                context.FileStream?.Dispose();
+                context.Hash?.Dispose();
+                ReportTransferFailure(context, "连接中断，文件未保存。", id);
+            }
+            finally { _incomingFrameGate.Release(); }
+        }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex) { _log?.Invoke($"file_pause_failed error={ex.GetType().Name}"); }
+    }
+
+    private async Task HandleFileChunkAsync(SessionConnection conn, byte[] payload)
     {
         if (payload.Length < ProtocolFrame.FileChunkMetadataSize) return;
 
         Guid transferId = ProtocolUuid.ReadNetworkBytes(payload.AsSpan(0, 16));
         string transferIdStr = transferId.ToString();
-        if (!_incomingTransfers.TryGetValue(transferIdStr, out var context) || context.FileStream == null)
+        if (!_incomingTransfers.TryGetValue(transferIdStr, out var context) || context.Owner != conn || context.FileStream == null)
         {
             return;
         }
@@ -665,6 +707,8 @@ public class TransferManager : IDisposable
         long chunkOffset = BinaryPrimitives.ReadInt64BigEndian(payload.AsSpan(20, 8));
         int dataLength = payload.Length - ProtocolFrame.FileChunkMetadataSize;
 
+        if (chunkOffset < 0 || chunkOffset > context.Offer.FileSize - dataLength)
+            throw new InvalidDataException("文件分块超出声明的文件大小。");
         if (context.FileStream.Position != chunkOffset)
         {
             context.FileStream.Seek(chunkOffset, SeekOrigin.Begin);
@@ -692,11 +736,13 @@ public class TransferManager : IDisposable
 
     private async Task HandleFileCompleteAsync(SessionConnection conn, FileCompleteMessage complete)
     {
-        if (!_incomingTransfers.TryRemove(complete.TransferId, out var context) || context.FileStream == null)
+        if (!_incomingTransfers.TryGetValue(complete.TransferId, out var context) || context.Owner != conn ||
+            context.FileStream == null || !_incomingTransfers.TryRemove(complete.TransferId, out _))
         {
             return;
         }
 
+        context.OnDisconnect.Unregister();
         bool published = false;
         try
         {
@@ -721,7 +767,8 @@ public class TransferManager : IDisposable
             string expectedHash = string.IsNullOrWhiteSpace(complete.Sha256)
                 ? context.Offer.Sha256
                 : complete.Sha256;
-            if (complete.Success && context.BytesReceived == context.Offer.FileSize && !string.IsNullOrWhiteSpace(expectedHash) &&
+            if (complete.Success && context.BytesReceived == context.Offer.FileSize &&
+                new FileInfo(context.TempFilePath).Length == context.Offer.FileSize && !string.IsNullOrWhiteSpace(expectedHash) &&
                 string.Equals(localHash, expectedHash, StringComparison.OrdinalIgnoreCase))
             {
                 context.FinalFilePath = IncomingFiles.Publish(context.TempFilePath, context.FinalFilePath);
@@ -765,19 +812,22 @@ public class TransferManager : IDisposable
         finally
         {
             // Failure to return a receipt must not invalidate an already published file.
-            if (context.Offer.RequireSaveResult)
-            {
-                try
-                {
-                    await conn.SendJsonAsync(MessageType.FileSaveResult, new FileSaveResultMessage
-                    {
-                        TransferId = complete.TransferId, Success = published,
-                        Error = published ? null : "电脑未能校验或保存文件"
-                    }, conn.DisconnectedToken);
-                }
-                catch (Exception ex) { _log?.Invoke($"file_receipt_failed error={ex.GetType().Name}"); }
-            }
+            await SendSaveResultAsync(conn, context, published);
         }
+    }
+
+    private async Task SendSaveResultAsync(SessionConnection conn, IncomingFileContext context, bool published)
+    {
+        if (!context.Offer.RequireSaveResult) return;
+        try
+        {
+            await conn.SendJsonAsync(MessageType.FileSaveResult, new FileSaveResultMessage
+            {
+                TransferId = context.Offer.TransferId, Success = published,
+                Error = published ? null : "电脑未能校验或保存文件"
+            }, conn.DisconnectedToken);
+        }
+        catch (Exception ex) { _log?.Invoke($"file_receipt_failed error={ex.GetType().Name}"); }
     }
 
     private async Task HandleIncomingFrameFailureAsync(
@@ -812,7 +862,7 @@ public class TransferManager : IDisposable
         else if (frame.Type == MessageType.FileChunk && frame.Payload.Length >= 16)
         {
             var transferId = ProtocolUuid.ReadNetworkBytes(frame.Payload.AsSpan(0, 16)).ToString();
-            DiscardIncomingTransfer(transferId, exception.Message);
+            await DiscardIncomingTransferAsync(conn, transferId, exception.Message);
         }
         else if (frame.Type == MessageType.FileComplete)
         {
@@ -822,7 +872,7 @@ public class TransferManager : IDisposable
                     Encoding.UTF8.GetString(frame.Payload));
                 if (complete != null)
                 {
-                    DiscardIncomingTransfer(complete.TransferId, exception.Message);
+                    await DiscardIncomingTransferAsync(conn, complete.TransferId, exception.Message);
                 }
             }
             catch
@@ -832,15 +882,18 @@ public class TransferManager : IDisposable
         }
     }
 
-    private void DiscardIncomingTransfer(string transferId, string error)
+    private async Task DiscardIncomingTransferAsync(SessionConnection conn, string transferId, string error)
     {
-        if (!_incomingTransfers.TryRemove(transferId, out var context)) return;
+        if (!_incomingTransfers.TryGetValue(transferId, out var context) || context.Owner != conn ||
+            !_incomingTransfers.TryRemove(transferId, out _)) return;
+        context.OnDisconnect.Unregister();
         context.FileStream?.Dispose();
         context.FileStream = null;
         context.Hash?.Dispose();
         context.Hash = null;
         DeleteFileIfExists(context.TempFilePath);
         ReportTransferFailure(context, error, transferId);
+        await SendSaveResultAsync(conn, context, false);
     }
 
     private void ReportTransferFailure(
@@ -864,6 +917,7 @@ public class TransferManager : IDisposable
                 TransferId = transferId,
                 FileName = context.Offer.FileName,
                 DeviceId = context.DeviceId,
+                BatchId = context.Offer.BatchId,
                 Error = error
             });
         }
@@ -941,6 +995,7 @@ public class TransferManager : IDisposable
     {
         foreach (var ctx in _incomingTransfers.Values)
         {
+            ctx.OnDisconnect.Unregister();
             try { ctx.FileStream?.Dispose(); } catch { }
             try { ctx.Hash?.Dispose(); } catch { }
         }

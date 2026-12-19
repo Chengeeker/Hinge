@@ -443,6 +443,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
             "nativeEnqueueFile" -> nativeEnqueueFile(call, result)
             "cancelQueuedTransfer" -> result.success(HingeForegroundService.current?.connectionBroker()
                 ?.cancelQueuedTransfer(call.argument<String>("taskId").orEmpty()) == true)
+            "cancelQueuedTransfers" -> {
+                val ids = call.argument<List<String>>("taskIds").orEmpty().toSet()
+                val broker = HingeForegroundService.current?.connectionBroker()
+                contentExecutor.execute {
+                    val count = runCatching { broker?.cancelQueuedTransfers(ids) ?: 0 }.getOrDefault(0)
+                    runOnUiThread { result.success(count) }
+                }
+            }
             "activeTransferHistoryIds" -> {
                 val broker = HingeForegroundService.current?.connectionBroker()
                 if (broker == null) {
@@ -455,6 +463,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     result.success(broker.activeTransferHistoryIds())
                 }
             }
+            "waitingNativeTransferRows" -> result.success(
+                HingeForegroundService.current?.connectionBroker()?.waitingTransferRows().orEmpty())
             "pendingNativeTransferReceipts" -> {
                 val receipts: List<Map<String, Any?>> =
                     HingeForegroundService.current?.connectionBroker()
@@ -1972,7 +1982,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             result.success(false)
             return
         }
-        if (succeeded && direction != "upload") {
+        if ((succeeded && direction != "upload") || call.argument<String>("stage") == "cancelled") {
             // The existing received-file notification replaces the download progress item.
             notificationManager.cancel(notificationId)
             result.success(true)

@@ -163,10 +163,12 @@ internal class PhonePreferences(context: Context) {
     }
     val nearby = rows.withoutDuplicates(share.targets)
     if (!allowed) {
-        Text("不在同一网络时，可授权蓝牙发现并尝试 Wi-Fi 直连。", style = MaterialTheme.typography.bodyMedium)
+        if (revision > 0) Text("未开启直连，仍可通过同一 Wi-Fi 互传。", style = MaterialTheme.typography.bodyMedium)
         Row {
-            TextButton(onClick = { request.launch(permissions) }) { Text("允许直连") }
-            TextButton(onClick = { runCatching {
+            TextButton(onClick = { request.launch(permissions) }) {
+                Text(if (revision == 0) "不在同一网络？尝试直连" else "允许直连")
+            }
+            if (revision > 0) TextButton(onClick = { runCatching {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     android.net.Uri.parse("package:" + context.packageName)))
             } }) { Text("应用设置") }

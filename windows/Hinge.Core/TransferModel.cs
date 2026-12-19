@@ -133,6 +133,7 @@ public class TransferProgress
 
 public sealed class TransferFailure
 {
+    public string? BatchId { get; init; }
     public string DeviceId { get; init; } = string.Empty;
     public string TransferId { get; init; } = string.Empty;
     public string FileName { get; init; } = string.Empty;

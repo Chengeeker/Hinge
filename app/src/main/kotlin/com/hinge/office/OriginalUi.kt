@@ -279,7 +279,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     @Composable fun section(title:String, content:@Composable ColumnScope.()->Unit) {
         Text(title,Modifier.padding(start=24.dp),style=MaterialTheme.typography.titleSmall.copy(fontSize=15.sp),color=MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.height(8.dp)); HingeSettingsCard(content); Spacer(Modifier.height(32.dp))
     }
-    @Composable fun row(title:String,subtitle:String?,icon:String,target:String=title)=OriginalRow(title,subtitle,"Symbols.${icon}_rounded",40.dp,action={open(target)},titleStyle=MaterialTheme.typography.bodyLarge,endPadding=16.dp)
+    @Composable fun row(title:String,subtitle:String?,icon:String,target:String=title,action:()->Unit={open(target)})=OriginalRow(title,subtitle,"Symbols.${icon}_rounded",40.dp,action=action,titleStyle=MaterialTheme.typography.bodyLarge,endPadding=16.dp)
     section("常规") {
         row("个性化",null,"palette")
         row("连接安全",if(model.settings.text("localPairingCode").isEmpty()) "未启用本机配对码" else "已启用 6 位本机配对码","password")
@@ -295,7 +295,13 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         row("默认应用",null,"open_in_new")
         row("短信同步",null,"sms")
     }
-    section("关于") { row("关于应用","Hinge ${BuildConfig.VERSION_NAME}","info","关于") }
+    val appInfo = dev.chengeeker.appinfo.rememberAppInfo()
+    section("关于与支持") {
+        row("检查更新", null, "system_update", action = appInfo.check)
+        row("关于应用", "Hinge ${BuildConfig.VERSION_NAME}", "info", "关于")
+        row("开放源代码许可", null, "description", action = appInfo.licenses)
+        row("隐私政策", null, "privacy_tip", action = appInfo.privacy)
+    }
 }
 
 fun ColorScheme.withNativeRoles(values:Map<String,Long>,dark:Boolean):ColorScheme {

@@ -6,10 +6,10 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>Hinge.App</RootNamespace>
     <AssemblyName>Hinge</AssemblyName>
-    <Version>3.5.0</Version>
-    <AssemblyVersion>3.5.0.0</AssemblyVersion>
-    <FileVersion>3.5.0.0</FileVersion>
-    <InformationalVersion>3.5.0</InformationalVersion>
+    <Version>3.5.1</Version>
+    <AssemblyVersion>3.5.1.0</AssemblyVersion>
+    <FileVersion>3.5.1.0</FileVersion>
+    <InformationalVersion>3.5.1</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app_icon.ico</ApplicationIcon>
@@ -42,7 +42,14 @@
     <Content Include="Assets\Licenses\*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="..\Hinge.Core\Hinge.Core.csproj" />
     <ProjectReference Include="..\Hinge.Platform\Hinge.Platform.csproj" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.4.0" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.4.0" GeneratePathProperty="true" />
+    <EmbeddedResource Include="..\..\LICENSE" LogicalName="Hinge.Project" />
+    <EmbeddedResource Include="AppInfo\Privacy.txt" LogicalName="Hinge.Privacy" />
+    <EmbeddedResource Include="AppInfo\DotNet.txt" LogicalName="Hinge.DotNet" />
+    <EmbeddedResource Include="AppInfo\Explorer.txt" LogicalName="Hinge.Explorer" />
+    <EmbeddedResource Include="$(PkgMicrosoft_WindowsAppSDK)\license.txt" LogicalName="Hinge.WindowsAppSDK" />
+    <EmbeddedResource Include="$(PkgMicrosoft_WindowsAppSDK)\NOTICE.txt" LogicalName="Hinge.WindowsNotices" />
+    <EmbeddedResource Include="$(NuGetPackageRoot)\webdav.client\2.9.0\LICENSE.txt" LogicalName="Hinge.WebDav" />
     <PackageReference Include="Net.Codecrete.QrCodeGenerator" Version="3.2.1" />
   </ItemGroup>
 

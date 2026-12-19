@@ -18,7 +18,8 @@
 | [OkHttp](https://github.com/square/okhttp/tree/parent-4.12.0) 和 [Okio](https://github.com/square/okio) | Android | 运行时 | OkHttp 4.12.0 及其传递依赖 Okio | Apache-2.0 | 自建桌面中继 WSS 连接及二进制读写 | 随包许可见 `licenses/desktop-network.txt` |
 | **.NET 8 BCL** | Windows | 运行时 | 8.0+ | MIT | 核心协议栈、Socket 网络、多线程、SHA-256、PDF 生成 | **已核验 (合规)** |
 | **Win32 Platform API** | Windows | 系统原生 | System | N/A (Windows OS) | user32/gdi32/shell32 模拟键鼠输入、托盘管理、系统通知 | **已核验 (合规)** |
-| **Microsoft.WindowsAppSDK** | Windows | 运行时 NuGet | 2.4.0 | MIT | WinUI 3、窗口、默认应用和 Windows App SDK 平台能力 | **已核验 (合规)** |
+| **Microsoft.WindowsAppSDK** | Windows | 运行时 NuGet | 2.4.0 | Microsoft Software License Terms | WinUI 3、窗口、默认应用和 Windows App SDK 平台能力 | 客户端内提供 NuGet 包的 license.txt 和 NOTICE.txt |
+| **WebDav.Client** | Windows | 运行时 NuGet | 2.9.0 | MIT | 访问指定的 WebDAV 服务器 | 客户端内提供 NuGet 包的 LICENSE.txt |
 | **Net.Codecrete.QrCodeGenerator** | Windows | 运行时 NuGet | 3.2.1 | MIT | 本地生成无线 ADB 配对二维码 | 许可随安装包分发 |
 | **Microsoft vscode-explorer-command** | Windows | 源码参考 / 部分改编 | 2026-09-13 获取的默认分支 | MIT | Windows 11 `IExplorerCommand` COM 激活框架；Hinge 自行实现动态设备子菜单和发送逻辑 | **已核验 (合规，保留版权头)** |
 | **Jetpack Compose / AndroidX** | Android | 运行时 | Compose BOM 2026.09.00 | Apache-2.0 | Compose 界面、Material 3、Activity 和 Core | 见 Gradle 配置 |
@@ -95,9 +96,8 @@ Windows 端 QQ/微信托盘唤醒兼容逻辑参考了 [Electron](https://github
 `tools/scrcpy/LICENSE.txt` 保留 scrcpy 原始许可；`licenses/` 包含 SDL/dav1d/zlib/LGPL、Google Platform-Tools NOTICE、上游构建脚本和来源说明；`sources/` 随包提供与上游版本和 SHA-256 对应的 FFmpeg、libusb、dav1d 源码压缩包。构建准备脚本 `scripts/prepare_screen_tools.ps1` 对各下载档案验证固定 SHA-256，准备完成后可离线复用缓存；应用运行不下载组件。旧版“用户另外安装 scrcpy、不捆绑任何相关库”说明已由本节替代。
 
 ## 审计结论 (License Audit Verdict)
-- **直接运行时三方库数量**：
-  - Windows：`Microsoft.WindowsAppSDK` 1 个外部 NuGet 依赖，另有上节登记的随包原生投屏组件。
-  - Android Flutter 端运行时：引入 `crypto`、`dynamic_color`、`cupertino_icons`、`material_symbols_icons` 和 `flutter_svg`。
+- Windows 客户端直接使用 Microsoft.WindowsAppSDK、WebDav.Client 和 Net.Codecrete.QrCodeGenerator。随包的投屏工具、字体和资源保留各自条款。
+- Android 端使用 Jetpack Compose、AndroidX、Kotlin、ZXing、OkHttp 及玻璃控件等组件。各端可在应用内查看许可。
 - **许可边界**：Hinge 自有代码保持 MIT；未引入 UU 的 GPL 源码。随包的 LGPL 共享库按独立许可保留源码、声明与替换能力，不应再描述成“无任何 LGPL 依赖”。
 
 ## Device marketing-name reference data

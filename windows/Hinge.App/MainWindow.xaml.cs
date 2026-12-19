@@ -5784,6 +5784,11 @@ public sealed partial class MainWindow : Window
             case "about":
                 ShowAboutPage();
                 break;
+            case "licenses":
+            case "privacy":
+                ContentFrame.Navigate(typeof(AppDocumentPage), tag);
+                PageTitle.Text = tag == "privacy" ? "隐私政策" : "开放源代码许可";
+                break;
             case "transfers":
                 NavigateTo("设备操作", 0);
                 break;

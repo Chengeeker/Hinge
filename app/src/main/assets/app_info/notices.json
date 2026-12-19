@@ -1,0 +1,57 @@
+[
+  {
+    "name": "Hinge",
+    "license": "MIT",
+    "path": "app_info/project.txt"
+  },
+  {
+    "name": "AndroidX · Jetpack Compose · Material 3",
+    "license": "Apache-2.0",
+    "path": "material-symbols-LICENSE.txt"
+  },
+  {
+    "name": "Kotlin · kotlinx.coroutines",
+    "license": "Apache-2.0",
+    "path": "material-symbols-LICENSE.txt"
+  },
+  {
+    "name": "ZXing",
+    "license": "Apache-2.0",
+    "path": "material-symbols-LICENSE.txt"
+  },
+  {
+    "name": "OkHttp · Okio",
+    "license": "Apache-2.0",
+    "path": "licenses/desktop-network.txt"
+  },
+  {
+    "name": "Backdrop · AndroidLiquidGlass",
+    "license": "Apache-2.0",
+    "path": "licenses/android-liquid-glass.txt"
+  },
+  {
+    "name": "Liquid Glass Android",
+    "license": "MIT",
+    "path": "licenses/liquid-glass-view.txt"
+  },
+  {
+    "name": "liquid_glass_widgets",
+    "license": "MIT",
+    "path": "glass/LICENSE.txt"
+  },
+  {
+    "name": "玻璃控件图标",
+    "license": "CC BY 4.0",
+    "path": "licenses/unified-glass-icons.txt"
+  },
+  {
+    "name": "Material Symbols",
+    "license": "Apache-2.0",
+    "path": "material-symbols-LICENSE.txt"
+  },
+  {
+    "name": "desugar_jdk_libs 2.1.5",
+    "license": "GPL-2.0 with Classpath Exception",
+    "path": "app_info/desugar.txt"
+  }
+]

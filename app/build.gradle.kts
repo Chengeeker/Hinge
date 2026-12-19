@@ -10,8 +10,8 @@ android {
         applicationId = "com.hinge.office"
         minSdk = 24
         targetSdk = 36
-        versionCode = 254
-        versionName = "3.13.1"
+        versionCode = 255
+        versionName = "3.13.2"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildFeatures { compose = true; buildConfig = true }

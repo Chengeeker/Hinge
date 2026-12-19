@@ -11,7 +11,9 @@ class PhoneTransferRecordsTest {
                 mapOf("batchId" to "old", "id" to "native-$index", "status" to state, "expiresAt" to 5678L)
             }
         val all = trimTransfers(terminal + queued)
-        assertEquals(106, all.size)
+        assertEquals(100, all.size)
+        assertTrue(all.containsAll(queued))
+        assertFalse(all.contains(terminal.last()))
         val kept = all.filterNot { it.canClearTransfer() }
         assertEquals(5, kept.size)
         assertEquals(2, kept.count { it.waitingForReceipt() })
@@ -21,6 +23,29 @@ class PhoneTransferRecordsTest {
         assertEquals(256, trimTransfers((1..256).map {
             mapOf("status" to "completed", "batchId" to "bulk", "id" to "$it")
         }).size)
+    }
+
+    @Test fun replacingNeedsTheExactFileAndUnchangedContentsAfterConfirmation() {
+        val directory = java.nio.file.Files.createTempDirectory("hinge-folder").toFile().canonicalFile
+        try {
+            val original = java.io.File(directory, "a.jpg").apply { writeText("keep") }
+            val other = java.io.File(directory, "b.jpg").apply { writeText("keep") }
+            val temp = java.io.File(directory, ".partial").apply { writeText("new") }
+            val conflict = FolderConflict(original)
+            assertFalse(conflict.matches(other, conflict.token))
+            assertFalse(conflict.matches(original, "wrong"))
+            assertFalse(conflict.matches(original, conflict.token, conflict.issuedAt + 121_000_000_000L))
+            assertTrue(conflict.matches(original, conflict.token))
+            original.appendText(" modified")
+            assertFalse(conflict.replaceIfUnchanged(temp, original))
+            assertEquals("keep modified", original.readText())
+            val renamed = PhoneWire.publish(temp, directory, original.name)
+            assertEquals("a (1).jpg", renamed.name)
+            assertEquals("new", renamed.readText())
+            assertTrue(FolderConflict(original).replaceIfUnchanged(renamed, original))
+            assertEquals("new", original.readText())
+            assertEquals("keep", other.readText())
+        } finally { directory.deleteRecursively() }
     }
 
     @Test fun legacyPeersAndMissingReceiptsCannotProduceConfirmedSaves() {

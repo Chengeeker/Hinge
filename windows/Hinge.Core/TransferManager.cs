@@ -149,7 +149,9 @@ public class TransferManager : IDisposable
         CancellationToken cancellationToken = default,
         bool precomputeHash = true,
         string? destinationPath = null,
-        Action<string>? committing = null)
+        Action<string>? committing = null,
+        bool askIfExists = false,
+        string? replaceToken = null, string? batchId = null)
     {
         if (!File.Exists(filePath))
         {
@@ -189,6 +191,9 @@ public class TransferManager : IDisposable
             FileSize = fileInfo.Length,
             Sha256 = sha256,
             DestinationPath = NormalizeDestinationPath(destinationPath),
+            BatchId = Guid.TryParse(batchId, out var groupId) ? groupId.ToString() : null,
+            AskIfExists = askIfExists && !string.IsNullOrWhiteSpace(destinationPath),
+            ReplaceToken = string.IsNullOrWhiteSpace(destinationPath) ? null : replaceToken,
             RequireSaveResult = conn.PeerInfo?.Capabilities?.Contains("file-save-result-v1", StringComparer.Ordinal) == true
         };
 
@@ -212,7 +217,11 @@ public class TransferManager : IDisposable
             {
                 var rejection = JsonSerializer.Deserialize<FileAcceptMessage>(frame.Payload);
                 if (rejection?.TransferId == transferId)
-                    acceptTcs.TrySetException(new InvalidOperationException($"File transfer rejected: {rejection.Reason}"));
+                {
+                    if (offer.AskIfExists && Guid.TryParseExact(rejection.ConflictToken, "D", out _))
+                        acceptTcs.TrySetException(new DestinationConflictException(rejection.ConflictToken!));
+                    else acceptTcs.TrySetException(new InvalidOperationException($"手机拒绝接收，{rejection.Reason}"));
+                }
             }
             else if (frame.Type == MessageType.FileSaveResult && saveResult != null)
             {
@@ -252,7 +261,7 @@ public class TransferManager : IDisposable
 #endif
                 if (!accept.Accepted)
                 {
-                    throw new InvalidOperationException($"File transfer rejected: {accept.Reason}");
+                    throw new InvalidOperationException($"手机拒绝接收，{accept.Reason}");
                 }
 
                 int fileChunkSize = ProtocolFrame.GetNegotiatedFileChunkSize(
@@ -596,7 +605,7 @@ public class TransferManager : IDisposable
         string transferSuffix = SanitizeTransferId(offer.TransferId);
         string tempPath = Path.Combine(
             directory,
-            $".{safeName}.{transferSuffix}.part");
+            $".hinge-{transferSuffix}.part");
 
         long existingBytes = 0;
         if (File.Exists(tempPath))
@@ -731,7 +740,8 @@ public class TransferManager : IDisposable
                 FileReceived?.Invoke(this, context.FinalFilePath);
                 FileReceivedFromDevice?.Invoke(this, new FileReceipt(context.DeviceId, context.FinalFilePath, complete.TransferId)
                 {
-                    OfferedName = context.Offer.FileName
+                    OfferedName = context.Offer.FileName,
+                    BatchId = context.Offer.BatchId
                 });
             }
             else

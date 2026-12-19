@@ -28,10 +28,10 @@ public sealed class TransferHistoryTests
             store = new TransferHistoryStore(path);
             store.Recover(new[] { batch });
             var history = store.GetAll();
-            Assert.Equal(105, history.Count);
+            Assert.Equal(100, history.Count);
             Assert.Equal(new[] { "e" }, batch.OutstandingPaths(history));
             Assert.False(store.Delete("b"));
-            Assert.Equal(101, store.DeleteWhere(row => row.CanClear));
+            Assert.Equal(96, store.DeleteWhere(row => row.CanClear));
             var records = store.GetAll();
             Assert.Equal("e", Assert.Single(records.Where(row => row.CanCancel)).Id);
             Assert.Equal("transfer-b", Assert.Single(records.Where(row => row.WaitingForReceipt)).TransferId);

@@ -251,15 +251,15 @@ public sealed partial class FileManagementPage : Page
 
     public void ShowExternalDropFeedback(string destination)
     {
-        var label = string.Equals(destination, "Download/Hinge", StringComparison.OrdinalIgnoreCase)
-            ? "自动分类保存到 /Download/Hinge/视频、图片或文件"
+        var label = string.IsNullOrWhiteSpace(destination)
+            ? "按手机的图片、视频和文件接收设置分类保存"
             : $"文件夹：/{NormalizeFolderPath(destination)}";
         ShowDropFeedback("已识别投放位置，正在发送", label);
         _ = HideDropFeedbackLaterAsync();
     }
 
     public void ShowExternalDropFeedback() =>
-        ShowExternalDropFeedback("Download/Hinge");
+        ShowExternalDropFeedback(string.Empty);
 
     public void ShowExternalDragPreview()
     {
@@ -275,7 +275,7 @@ public sealed partial class FileManagementPage : Page
         {
             ShowDropFeedback(
                 "释放以发送到手机",
-                "自动分类保存到 /Download/Hinge/视频、图片或文件");
+                "按手机的图片、视频和文件接收设置分类保存");
         }
     }
 
@@ -584,7 +584,7 @@ public sealed partial class FileManagementPage : Page
             e.DragUIOverride.Caption = "发送到手机 Hinge 文件夹";
             ShowDropFeedback(
                 "释放以发送到手机",
-                "将自动分类保存到 /Download/Hinge/视频、图片或文件");
+                "将按手机的图片、视频和文件接收设置分类保存");
         }
         e.Handled = true;
     }
@@ -619,7 +619,7 @@ public sealed partial class FileManagementPage : Page
         var destination = string.Equals(CurrentCategory, "storage", StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(CurrentRelativePath)
             ? NormalizeFolderPath(CurrentRelativePath)
-            : "Download/Hinge";
+            : string.Empty;
         var paths = await GetDroppedFilePathsAsync(e.DataView);
         if (paths.Count == 0) return;
 
@@ -710,14 +710,14 @@ public sealed partial class FileManagementPage : Page
 
             ShowDropFeedback(
                 "释放以发送到手机",
-                "将自动分类保存到 /Download/Hinge/视频、图片或文件");
+                "将按手机的图片、视频和文件接收设置分类保存");
             return true;
         }
 
         ClearFolderDropTarget();
         ShowDropFeedback(
             "释放以发送到手机",
-            "将自动分类保存到 /Download/Hinge/视频、图片或文件");
+            "将按手机的图片、视频和文件接收设置分类保存");
         return true;
     }
 
@@ -750,7 +750,7 @@ public sealed partial class FileManagementPage : Page
             }
         }
 
-        return "Download/Hinge";
+        return string.Empty;
     }
 
     public static string NormalizeFolderPath(string? path) =>

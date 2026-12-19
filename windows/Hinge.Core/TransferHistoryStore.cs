@@ -85,7 +85,7 @@ public sealed record TransferHistoryRecord
 
     [JsonIgnore]
     public bool SettledForQueue => State is TransferState.Completed or TransferState.AwaitingPickup
-        or TransferState.Cancelled or TransferState.Verifying or TransferState.Unconfirmed;
+        or TransferState.Cancelled or TransferState.Verifying or TransferState.Unconfirmed or TransferState.Skipped;
 
     [JsonIgnore]
     public string DirectionText => Direction == TransferDirection.Send ? "发送" : "接收";
@@ -112,6 +112,7 @@ public sealed record TransferHistoryRecord
         TransferState.Failed when !string.IsNullOrWhiteSpace(Error) => $"失败 · {Error}",
         TransferState.Failed => "失败",
         TransferState.Cancelled => "已取消",
+        TransferState.Skipped => "已跳过同名文件",
         _ => DirectionText
     };
 
@@ -187,12 +188,12 @@ public sealed class TransferHistoryStore
         var ordered = items.OrderByDescending(item => item.CreatedAtUtc).ToList();
         if (ordered.Count <= MaxItems) return ordered;
         var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        int count = 0;
-        foreach (var group in ordered.GroupBy(item => item.PendingId.Length > 0 ? item.PendingId : item.Id))
+        var groups = ordered.GroupBy(item => item.PendingId.Length > 0 ? item.PendingId : item.Id).ToArray();
+        foreach (var group in groups.Where(group => group.Any(item => !item.CanClear)))
+            foreach (var item in group) keep.Add(item.Id);
+        foreach (var group in groups)
         {
-            var protectedBatch = group.Any(item => !item.CanClear);
-            if (!protectedBatch && count >= MaxItems) continue;
-            if (!protectedBatch) count += group.Count();
+            if (keep.Count >= MaxItems) break;
             foreach (var item in group) keep.Add(item.Id);
         }
         return ordered.Where(item => keep.Contains(item.Id)).ToList();

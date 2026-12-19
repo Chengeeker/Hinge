@@ -167,6 +167,62 @@ public class TransferTests
     }
 
     [Fact]
+    public async Task FolderConflictExchangesOnlyAnOfferUntilAnExplicitChoice()
+    {
+        var directory = Directory.CreateTempSubdirectory("hinge-folder-");
+        try
+        {
+            string file = Path.Combine(directory.FullName, "test.txt");
+            File.WriteAllText(file, "new contents");
+            var store = new TrustStore(Path.Combine(directory.FullName, "trust.json"));
+            using var sender = new SessionManager(new DeviceIdentity { DeviceId = "sender", Name = "Sender" }, store, 0);
+            using var receiver = new SessionManager(new DeviceIdentity { DeviceId = "receiver", Name = "Receiver" }, store, 0);
+            using var transfer = new TransferManager(directory.FullName, null, TimeSpan.FromSeconds(3));
+            var token = Guid.NewGuid().ToString();
+            var batch = Guid.NewGuid();
+            var offers = new System.Collections.Concurrent.ConcurrentQueue<FileOfferMessage>();
+            int chunks = 0;
+            receiver.MessageReceived += async (_, e) =>
+            {
+                if (e.Frame.Type == MessageType.FileOffer)
+                {
+                    var offer = JsonSerializer.Deserialize<FileOfferMessage>(e.Frame.Payload)!;
+                    offers.Enqueue(offer);
+                    await e.Connection.SendJsonAsync(offer.AskIfExists ? MessageType.FileReject : MessageType.FileAccept,
+                        new FileAcceptMessage { TransferId = offer.TransferId, Accepted = !offer.AskIfExists, ConflictToken = token });
+                }
+                if (e.Frame.Type == MessageType.FileChunk) Interlocked.Increment(ref chunks);
+                if (e.Frame.Type == MessageType.FileComplete)
+                {
+                    var message = JsonSerializer.Deserialize<FileCompleteMessage>(e.Frame.Payload)!;
+                    await e.Connection.SendJsonAsync(MessageType.FileSaveResult,
+                        new FileSaveResultMessage { TransferId = message.TransferId, Success = true });
+                }
+            };
+            receiver.StartListener();
+            using var conn = await sender.ConnectToPeerAsync(IPAddress.Loopback, receiver.ListeningPort);
+            var until = DateTime.UtcNow.AddSeconds(5);
+            while ((!conn.IsSessionReady || receiver.ConnectionForDevice("sender") == null) && DateTime.UtcNow < until)
+                await Task.Delay(20);
+            Assert.True(conn.IsSessionReady);
+            var issue = await Assert.ThrowsAsync<DestinationConflictException>(() =>
+                transfer.SendFileAsync(conn, file, destinationPath: "Documents", askIfExists: true));
+            Assert.Equal(token, issue.Token);
+            Assert.Equal(0, chunks);
+            await transfer.SendFileAsync(conn, file, destinationPath: "Documents", replaceToken: issue.Token, batchId: batch.ToString("N"));
+            await transfer.SendFileAsync(conn, file, destinationPath: "", askIfExists: true, replaceToken: issue.Token);
+            var records = offers.ToArray();
+            Assert.Equal(3, records.Length);
+            Assert.Equal(token, records[1].ReplaceToken);
+            Assert.Equal(batch.ToString(), records[1].BatchId);
+            Assert.False(records[2].AskIfExists);
+            Assert.Null(records[2].ReplaceToken);
+            Assert.Equal(2, chunks);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
     public async Task TransferManager_SendText_Dispatches_TextReceived()
     {
         int port = 0;

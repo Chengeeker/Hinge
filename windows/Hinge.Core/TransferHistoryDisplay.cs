@@ -24,6 +24,7 @@ public sealed record TransferHistoryDisplay(TransferHistoryRecord Record, string
             var primary = running ?? items.FirstOrDefault(item => item.CanCancel) ?? items[0];
             var summary = items.GroupBy(item => item.State switch
             {
+                TransferState.Completed when item.Direction == TransferDirection.Receive => "已保存",
                 TransferState.Completed => item.SaveConfirmed ? "对方已保存" : "已发出",
                 TransferState.AwaitingPickup => "已上传待接收",
                 TransferState.Unconfirmed => "待核对",
@@ -31,6 +32,7 @@ public sealed record TransferHistoryDisplay(TransferHistoryRecord Record, string
                 TransferState.Transferring => "发送中",
                 TransferState.Verifying => "确认中",
                 TransferState.Cancelled => "已取消",
+                TransferState.Skipped => "已跳过",
                 TransferState.Failed => "失败",
                 _ => "准备中"
             }).Select(section => $"{section.Key} {section.Count()} 项");

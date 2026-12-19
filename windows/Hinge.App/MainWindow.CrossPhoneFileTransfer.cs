@@ -68,9 +68,13 @@ public sealed partial class MainWindow
                 _filePage.StatusText.Text = $"2/2 · 正在向 {targetName} 发送 {source.Name}…";
             var fileSize = new FileInfo(stagedFile).Length;
             var confirmed = target.PeerInfo?.Capabilities?.Contains("file-save-result-v1", StringComparer.Ordinal) == true;
-            var id = await _transferManager.SendFileAsync(target, stagedFile,
-                cancellationToken: CancellationToken.None,
-                destinationPath: destinationPath);
+            var id = await SendToPhoneFolderAsync(target, stagedFile, destinationPath,
+                CancellationToken.None, askConflicts: true);
+            if (id == null)
+            {
+                if (_filePage != null) _filePage.StatusText.Text = $"已跳过 {source.Name}";
+                return;
+            }
             // Temporary receive records should not show files that no
             // longer exist after the staging directory is destroyed.
             RemoveTemporaryCrossPhoneReceipts(stagingRoot);

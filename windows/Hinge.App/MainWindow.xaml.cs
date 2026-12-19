@@ -4006,7 +4006,7 @@ public sealed partial class MainWindow : Window
             }
             catch
             {
-                destination = "Download/Hinge";
+                destination = string.Empty;
             }
             files.ShowExternalDropFeedback(destination);
         }
@@ -4860,7 +4860,7 @@ public sealed partial class MainWindow : Window
         }
         DispatcherQueue.TryEnqueue(() =>
         {
-            RecordReceivedTransfer(path, receipt.DeviceId, receipt.TransferId);
+            RecordReceivedTransfer(path, receipt.DeviceId, receipt.TransferId, receipt.BatchId);
             StatusText.Text = $"已接收文件：{Path.GetFileName(path)}";
         });
     }
@@ -4904,13 +4904,14 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(() => _homePage?.SetTransferHistory(records));
     }
 
-    private void RecordReceivedTransfer(string path, string deviceId, string transferId)
+    private void RecordReceivedTransfer(string path, string deviceId, string transferId, string? batchId)
     {
         if (!File.Exists(path)) return;
         var fileInfo = new FileInfo(path);
         _transferHistoryStore.Upsert(new TransferHistoryRecord
         {
             Id = $"receive-{transferId}",
+            PendingId = Guid.TryParse(batchId, out var group) ? $"receive-{deviceId}-{group:N}" : string.Empty,
             TransferId = transferId,
             DeviceId = deviceId,
             DeviceName = TransferDeviceName(deviceId),
@@ -8374,7 +8375,7 @@ public sealed partial class MainWindow : Window
             // Only use relay for the initial authorized action. Reconnect never changes the route.
             var result = connection != null
                 ? await SendFilesToConnectionAsync(connection, paths, pending.DestinationPath,
-                    token, showFailureDialog: false, pendingId: pending.Id)
+                    token, showFailureDialog: false, pendingId: pending.Id, askConflicts: wake)
                 : allowCloud && FileRouteAllowed(pending.DeviceId)
                     ? await SendFilesViaCloudAsync(pending.DeviceId, paths, token, pending.Id)
                     : null;
@@ -8400,6 +8401,7 @@ public sealed partial class MainWindow : Window
             if (result.Completed > result.Confirmed)
                 facts.Add(connection == null ? $"已上传 {result.Completed - result.Confirmed} 项，等待接收"
                     : $"已发出 {result.Completed - result.Confirmed} 项，对方未提供保存回执");
+            if (result.Skipped > 0) facts.Add($"已跳过 {result.Skipped} 项");
             if (result.Unconfirmed > 0) facts.Add($"{result.Unconfirmed} 项待核对，不会自动重发");
             if (remaining.Length > 0) facts.Add($"{remaining.Length} 项等待重试");
             var message = name + " · " + string.Join("，", facts);
@@ -8512,9 +8514,10 @@ public sealed partial class MainWindow : Window
         IReadOnlyList<string> Failures,
         string DestinationLabel,
         IReadOnlyList<string> SettledPaths,
-        int Confirmed)
+        int Confirmed,
+        int Skipped = 0)
     {
-        public int Unconfirmed => SettledPaths.Count - Completed;
+        public int Unconfirmed => SettledPaths.Count - Completed - Skipped;
     }
 
     private void RecordSettled(TransferHistoryRecord record)
@@ -8802,7 +8805,7 @@ public sealed partial class MainWindow : Window
                 settledPaths.Add(path);
             }
             catch (Exception error) when (history.State == TransferState.Verifying &&
-                error is not CloudRelayException { StatusCode: System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone })
+                error is not CloudRelayException { StatusCode: System.Net.HttpStatusCode.Gone })
             {
                 RecordSettled(history with
                 {
@@ -8853,13 +8856,48 @@ public sealed partial class MainWindow : Window
         return new TransferBatchResult(completed, failures, "云中转", settledPaths, confirmed);
     }
 
+    private async Task<string?> SendToPhoneFolderAsync(
+        SessionConnection target, string path, string destination, CancellationToken token, bool askConflicts,
+        IProgress<TransferProgress>? progress = null, Action<string>? committing = null, string? batchId = null)
+    {
+        bool ask = askConflicts && !string.IsNullOrWhiteSpace(destination) &&
+            target.PeerInfo?.Capabilities?.Contains("file-conflict-choice-v1", StringComparer.Ordinal) == true &&
+            IsWindowVisible(WindowNative.GetWindowHandle(this));
+        try
+        {
+            return await _transferManager.SendFileAsync(target, path, progress, token,
+                destinationPath: destination, committing: committing, askIfExists: ask, batchId: batchId);
+        }
+        catch (DestinationConflictException conflict) when (ask)
+        {
+            token.ThrowIfCancellationRequested();
+            var dialog = new ContentDialog
+            {
+                Title = "目标文件夹已有同名文件",
+                Content = $"{TransferDeviceName(target.RemoteDeviceId ?? "")} · /{destination.Trim('/')}/{Path.GetFileName(path)}\n" +
+                    "保留两份会为新文件添加序号。选择替换后，校验成功才会覆盖原件。跳过只影响当前文件。",
+                PrimaryButtonText = "保留两份",
+                SecondaryButtonText = "替换",
+                CloseButtonText = "跳过",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = ((FrameworkElement)Content).XamlRoot
+            };
+            var choice = await ShowContentDialogAsync(dialog);
+            token.ThrowIfCancellationRequested();
+            if (choice == ContentDialogResult.None) return null;
+            if (!target.IsSessionReady) throw new IOException("目标手机已离线，本次选择已失效。");
+            return await _transferManager.SendFileAsync(target, path, progress, token, destinationPath: destination,
+                committing: committing, replaceToken: choice == ContentDialogResult.Secondary ? conflict.Token : null, batchId: batchId);
+        }
+    }
+
     private async Task<TransferBatchResult?> SendFilesToConnectionAsync(
         SessionConnection connection,
         IEnumerable<string> filePaths,
         string destination,
         CancellationToken cancellationToken,
         bool showFailureDialog,
-        string? pendingId = null)
+        string? pendingId = null, bool askConflicts = false)
     {
         var paths = filePaths
             .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
@@ -8874,6 +8912,7 @@ public sealed partial class MainWindow : Window
             return null;
         }
 
+        int skipped = 0;
         var completed = 0;
         var failures = new List<string>();
         var settledPaths = new List<string>();
@@ -8978,14 +9017,10 @@ public sealed partial class MainWindow : Window
                     }
                     DispatcherQueue.TryEnqueue(RefreshTransferHistory);
                 }
-                Task<string> SendAsync(SessionConnection target) => _transferManager.SendFileAsync(
-                    target,
-                    path,
-                    progress: progressReporter,
-                    cancellationToken: cancellationToken,
-                    destinationPath: destination, committing: Committing);
+                Task<string?> SendAsync(SessionConnection target) => SendToPhoneFolderAsync(
+                    target, path, destination, cancellationToken, askConflicts, progressReporter, Committing, pendingId);
 
-                string transferId;
+                string? transferId;
                 try
                 {
                     transferId = await SendAsync(connection);
@@ -8999,6 +9034,17 @@ public sealed partial class MainWindow : Window
                     connection = recovered;
                     App.LogLifecycle("file_send_retry route=lan reason=interrupted_before_first_chunk");
                     transferId = await SendAsync(connection);
+                }
+                if (transferId == null)
+                {
+                    StopProgress();
+                    RecordSettled(latestHistory with
+                    {
+                        State = TransferState.Skipped, UpdatedAtUtc = DateTimeOffset.UtcNow
+                    });
+                    settledPaths.Add(path);
+                    skipped++;
+                    continue;
                 }
 #if HINGE_TRANSFER_DIAGNOSTICS
                 App.LogLifecycle(
@@ -9081,7 +9127,7 @@ public sealed partial class MainWindow : Window
             ? "手机默认目录"
             : $"手机 /{destination}";
 
-        var result = new TransferBatchResult(completed, failures, destinationLabel, settledPaths, confirmed);
+        var result = new TransferBatchResult(completed, failures, destinationLabel, settledPaths, confirmed, skipped);
         if (failures.Count == 0)
         {
             StatusText.Text = $"已发出 {completed} 项到{destinationLabel}" +

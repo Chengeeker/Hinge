@@ -215,6 +215,8 @@ private data class NativeIncomingTransfer(
     val requireSaveResult: Boolean,
     val tempFile: File,
     val finalFile: File,
+    val replace: FolderConflict?,
+    val batchId: String,
     val output: java.io.FileOutputStream,
     var hash: MessageDigest?,
     var hashIsContiguous: Boolean,
@@ -1215,7 +1217,7 @@ class HingeNativeConnectionBroker(
     ): Boolean {
         val json = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return false
         val transferId = json.optString("transferId").trim()
-        val fileName = json.optString("fileName", "接收文件")
+        val fileName = PhoneSources.safeName(json.optString("fileName", "接收文件"), 0)
             .replace('/', '_')
             .replace('\\', '_')
             .ifEmpty { "接收文件" }
@@ -1239,6 +1241,21 @@ class HingeNativeConnectionBroker(
         return try {
             directory.mkdirs()
             val finalFile = File(directory, fileName)
+            val explicit = json.optString("destinationPath").isNotBlank() && json.optBoolean("requireSaveResult")
+            val previous = connection.folderConflict
+            connection.folderConflict = null
+            if (explicit && json.optBoolean("askIfExists") && finalFile.isFile && finalFile.canonicalFile == finalFile.absoluteFile) {
+                val conflict = FolderConflict(finalFile)
+                connection.folderConflict = conflict
+                connection.sendJson(HingeProtocol.fileReject, JSONObject().apply {
+                    put("transferId", transferId)
+                    put("reason", "目标文件夹已有同名文件")
+                    put("conflictToken", conflict.token)
+                })
+                return true
+            }
+            val replace = previous?.takeIf { explicit && it.matches(finalFile, json.optString("replaceToken")) }
+            val batchId = json.optString("batchId").takeIf { it.length == 36 && runCatching { UUID.fromString(it) }.isSuccess }.orEmpty()
             val tempFile = File(directory, ".hinge-$transferId.part")
             var existing = if (tempFile.isFile) tempFile.length() else 0L
             if (existing > size) {
@@ -1254,6 +1271,8 @@ class HingeNativeConnectionBroker(
                 requireSaveResult = json.optBoolean("requireSaveResult"),
                 tempFile = tempFile,
                 finalFile = finalFile,
+                replace = replace,
+                batchId = batchId,
                 output = java.io.FileOutputStream(tempFile, true),
                 hash = if (existing == 0L) {
                     MessageDigest.getInstance("SHA-256")
@@ -1283,6 +1302,9 @@ class HingeNativeConnectionBroker(
             HingeNativeConnectionEvents.emit(
                 mapOf(
                     "event" to "file_transfer_started",
+                    "deviceId" to connection.peer?.deviceId.orEmpty(),
+                    "deviceName" to connection.peer?.name.orEmpty(),
+                    "batchId" to batchId,
                     "connectionId" to connection.connectionId,
                     "transferId" to transferId,
                     "name" to fileName,
@@ -1403,7 +1425,10 @@ class HingeNativeConnectionBroker(
                 emitIncomingTransferFailed(connection, transfer, "文件校验失败")
                 return true
             }
-            val saved = PhoneWire.publish(transfer.tempFile, checkNotNull(transfer.finalFile.parentFile), transfer.fileName)
+            val saved = if (expected.isNotEmpty() &&
+                transfer.replace?.replaceIfUnchanged(transfer.tempFile, transfer.finalFile) == true
+            ) transfer.finalFile
+            else PhoneWire.publish(transfer.tempFile, checkNotNull(transfer.finalFile.parentFile), transfer.fileName)
             runCatching { HingeStandby.saved(appContext, connection.peer?.deviceId.orEmpty()) }
             runCatching { sendIncomingSaveResult(connection, transfer) }
             runCatching { HingeFileTransferNotifier.cancelProgress(appContext, transfer.finalFile.absolutePath.hashCode()) }
@@ -1422,6 +1447,7 @@ class HingeNativeConnectionBroker(
             )
             val receivedEvent = mapOf(
                     "event" to "file_received",
+                    "batchId" to transfer.batchId,
                     "connectionId" to connection.connectionId,
                     "deviceId" to connection.peer?.deviceId.orEmpty(),
                     "deviceName" to connection.peer?.name.orEmpty(),
@@ -1462,6 +1488,7 @@ class HingeNativeConnectionBroker(
         emitTransferReceipt(
             mapOf(
                 "event" to "file_transfer_failed",
+                "batchId" to transfer.batchId,
                 "connectionId" to connection.connectionId,
                 "deviceId" to connection.peer?.deviceId.orEmpty(),
                 "deviceName" to connection.peer?.name.orEmpty(),
@@ -1587,6 +1614,7 @@ class HingeNativeConnectionBroker(
                 JSONObject().apply {
                     put("transferId", task.id)
                     put("fileName", task.name)
+                    if (task.batchId.isNotBlank()) put("batchId", task.batchId)
                     put("fileSize", fileLength)
                     put("mimeType", task.mimeType)
                     put("modifiedTime", file.lastModified() / 1000L)
@@ -1957,6 +1985,7 @@ class HingeNativeConnectionBroker(
         val expectedDeviceId: String = "",
     ) {
         val createdAt = SystemClock.elapsedRealtimeNanos()
+        var folderConflict: FolderConflict? = null
         private var peerManualConnect = false
         var requiredPairingCode = ""
         var registeredPairingGeneration = 0L
@@ -2518,6 +2547,7 @@ class HingeNativeConnectionBroker(
                 .put(HingeProtocol.compressionCapability)
                 .put(HingeProtocol.streamingFileHashCapability)
                 .put(HingeProtocol.fileSaveResultCapability)
+                .put("file-conflict-choice-v1")
             val proof = if (ack) createProof(remotePairingCode, peerChallenge) else ""
             if (peerPairingRequired && proof.isNotEmpty()) pairingProofSent = true
             return JSONObject().apply {

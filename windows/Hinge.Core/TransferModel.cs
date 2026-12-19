@@ -14,7 +14,8 @@ public enum TransferState
     Completed,
     Failed,
     Cancelled,
-    Unconfirmed
+    Unconfirmed,
+    Skipped
 }
 
 public class TextTransferMessage
@@ -58,6 +59,18 @@ public class FileOfferMessage
     [JsonPropertyName("requireSaveResult")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RequireSaveResult { get; set; }
+
+    [JsonPropertyName("askIfExists")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AskIfExists { get; set; }
+
+    [JsonPropertyName("batchId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BatchId { get; set; }
+
+    [JsonPropertyName("replaceToken")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReplaceToken { get; set; }
 }
 
 public class FileAcceptMessage
@@ -73,6 +86,10 @@ public class FileAcceptMessage
 
     [JsonPropertyName("reason")]
     public string Reason { get; set; } = string.Empty;
+
+    [JsonPropertyName("conflictToken")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ConflictToken { get; set; }
 }
 
 public class FileCompleteMessage
@@ -125,6 +142,12 @@ public sealed class TransferFailure
 public sealed record FileReceipt(string DeviceId, string FilePath, string TransferId)
 {
     public string? OfferedName { get; init; }
+    public string? BatchId { get; init; }
+}
+
+public sealed class DestinationConflictException(string token) : IOException("目标文件夹已有同名文件。")
+{
+    public string Token { get; } = token;
 }
 
 public sealed class TransferUnconfirmedException(string message, Exception cause) : IOException(message, cause);

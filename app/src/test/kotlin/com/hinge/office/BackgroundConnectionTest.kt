@@ -201,6 +201,123 @@ class BackgroundConnectionTest {
         }
     }
 
+    @Test fun receiveCoreProtectsOriginalAndReturnsOnlyThePublishedName() {
+        val session = connection()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val directory = File(ctx.filesDir, UUID.randomUUID().toString()).apply { mkdirs() }
+        ctx.getSharedPreferences("app_settings", Context.MODE_PRIVATE).edit()
+            .putString("image_storage_path", directory.absolutePath).commit()
+        val original = File(directory, "same.jpg").apply { writeText("original") }
+        val group = UUID.randomUUID().toString()
+        fun invoke(method: String, data: ByteArray) = ReflectionHelpers.callInstanceMethod<Boolean>(
+            broker, method, ReflectionHelpers.ClassParameter.from(session.javaClass, session),
+            ReflectionHelpers.ClassParameter.from(ByteArray::class.java, data))
+        val data = "received".toByteArray()
+        for (valid in listOf(false, true)) {
+            val id = UUID.randomUUID()
+            val offer = JSONObject().put("transferId", id.toString()).put("fileName", "same.jpg")
+                .put("batchId", group).put("fileSize", data.size).put("requireSaveResult", true)
+            assertTrue(invoke("handleIncomingOffer", offer.toString().toByteArray()))
+            val chunk = ByteBuffer.allocate(28 + data.size).putLong(id.mostSignificantBits).putLong(id.leastSignificantBits)
+                .putInt(0).putLong(0).put(data).array()
+            assertTrue(invoke("handleIncomingChunk", chunk))
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+            val completion = JSONObject().put("transferId", id.toString()).put("sha256", if (valid) digest else "bad")
+            assertTrue(invoke("handleIncomingComplete", completion.toString().toByteArray()))
+            assertEquals("original", original.readText())
+            val receipt = broker.pendingTransferReceipts().last { it.text("transferId") == id.toString() }
+            assertEquals(group, receipt.text("batchId"))
+            assertEquals(if (valid) "file_received" else "file_transfer_failed", receipt.text("event"))
+            if (valid) {
+                assertEquals("same (1).jpg", receipt.text("name"))
+                assertArrayEquals(data, File(receipt.text("path")).readBytes())
+            } else assertEquals(1, directory.listFiles()!!.size)
+            val frames = get<ByteArrayOutputStream>(session, "output").toString("UTF-8")
+            assertTrue(frames.contains("\"success\":$valid"))
+        }
+    }
+
+    @Test fun receiveCoreQueueCancellationAndRestartNeverReplayAnAmbiguousSend() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val pending = get<MutableMap<String, Any>>(broker, "queuedTasks")
+        fun enqueue(source: File) = broker.enqueueFile(source.path, "photo.jpg", "image/jpeg", "pc", true, "书房电脑", "batch").text("taskId")
+        val first = File.createTempFile("share-", ".jpg", ctx.cacheDir)
+        val second = File.createTempFile("share-", ".jpg", ctx.cacheDir)
+        val a = enqueue(first)
+        val b = enqueue(second)
+        assertTrue(broker.cancelQueuedTransfer(a))
+        assertFalse(first.exists())
+        assertFalse(broker.cancelQueuedTransfer(a))
+        assertTrue(second.exists())
+        val active = get<MutableSet<String>>(broker, "activeTasks")
+        active.add(b)
+        assertFalse(broker.cancelQueuedTransfer(b))
+        active.remove(b)
+        val file = get<File>(pending.getValue(b), "taskFile")
+        assertTrue(file.renameTo(File(file.parentFile, "$b.confirming")))
+        pending.clear()
+        call(broker, "loadPendingTasks")
+        assertTrue(pending.isEmpty())
+        assertFalse(second.exists())
+        val records = broker.pendingTransferReceipts()
+        assertEquals("transfer_cancelled", records.last { it.text("taskId") == a }.text("event"))
+        val result = records.last { it.text("taskId") == b }
+        assertEquals("transfer_unconfirmed", result.text("event"))
+        assertEquals("书房电脑", result.text("deviceName"))
+        assertEquals("batch", result.text("batchId"))
+        assertTrue(result.text("localFilePath").isEmpty())
+    }
+
+    @Test fun receiveCoreWaitsForTheRightSaveResultAndSupportsOlderComputers() {
+        val session = connection()
+        val other = connection()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val protocol = Class.forName("com.hinge.office.NativeProtocolFrame").declaredConstructors.single()
+            .apply { isAccessible = true }
+        val peer = Class.forName("com.hinge.office.NativePeer").declaredConstructors.single().apply { isAccessible = true }
+        fun reply(connection: Any, type: Int, body: JSONObject) {
+            val frame = protocol.newInstance(1, type, ByteArray(16), 0L, ByteArray(16), body.toString().toByteArray())
+            ReflectionHelpers.callInstanceMethod<Any?>(broker, "onFrame",
+                ReflectionHelpers.ClassParameter.from(connection.javaClass, connection),
+                ReflectionHelpers.ClassParameter.from(frame.javaClass, frame))
+        }
+        for (mode in listOf("completed", "sent", "rejected", "unconfirmed")) {
+            val capabilities = if (mode == "sent") emptyList() else listOf("file-save-result-v1")
+            set(session, "peer", peer.newInstance("pc", "电脑", "", "", "windows", capabilities, false, 1024 * 1024))
+            val source = File.createTempFile("share-", ".txt", ctx.cacheDir).apply { writeText("hello") }
+            val id = broker.enqueueFile(source.path, "note.txt", "text/plain", "pc", true, "电脑").text("taskId")
+            val task = get<MutableMap<String, Any>>(broker, "queuedTasks").getValue(id)
+            val pending = get<MutableMap<String, java.util.concurrent.CompletableFuture<*>>>(broker, "transferWaiters")
+            val output = object : ByteArrayOutputStream() {
+                override fun write(data: ByteArray, offset: Int, length: Int) {
+                    val type = ByteBuffer.wrap(data, offset + 6, 2).short.toInt()
+                    if (type == 0x30) {
+                        val request = JSONObject(String(data, offset + 52, length - 52))
+                        assertEquals(mode != "sent", request.optBoolean("requireSaveResult"))
+                        reply(session, 0x31, JSONObject().put("transferId", id).put("accepted", true))
+                    } else if (type == 0x34 && mode != "sent") {
+                        val waiter = pending.getValue("test-0:save:$id")
+                        val result = JSONObject().put("transferId", id).put("success", mode == "completed")
+                        reply(other, 0x38, result)
+                        reply(session, 0x38, JSONObject().put("transferId", "different").put("success", true))
+                        assertFalse(waiter.isDone)
+                        if (mode == "unconfirmed") waiter.completeExceptionally(java.io.IOException("lost"))
+                        else reply(session, 0x38, result)
+                    }
+                }
+            }
+            set(session, "output", output)
+            ReflectionHelpers.callInstanceMethod<Any?>(broker, "transferTask",
+                ReflectionHelpers.ClassParameter.from(task.javaClass, task),
+                ReflectionHelpers.ClassParameter.from(session.javaClass, session))
+            val receipt = broker.pendingTransferReceipts().last { it.text("taskId") == id }
+            assertEquals("transfer_$mode", receipt.text("event"))
+            assertTrue(receipt.text("localFilePath").isEmpty())
+            assertFalse(source.exists())
+            assertTrue(pending.isEmpty())
+        }
+    }
+
     @Test fun receiveCoreGuardsCommitUntilReceiptIsRecorded() {
         val finishing = get<MutableSet<String>>(broker, "finalizingReceipts")
         finishing.add("commit")

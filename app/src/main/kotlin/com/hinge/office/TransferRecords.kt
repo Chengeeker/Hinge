@@ -27,14 +27,14 @@ internal fun ShareRow.transferGroup(): String = text("batchId").takeIf { it.isNo
 // or truncate the files in the most recent batch of up to 256 items.
 internal fun trimTransfers(rows: List<ShareRow>): List<ShareRow> {
     if (rows.size <= 100) return rows
-    val retained = mutableSetOf<String>()
-    var count = 0
-    rows.groupBy { it.transferGroup() }.forEach { (key, group) ->
-        if (group.any { !it.canClearTransfer() }) retained.add(key)
-        else if (count < 100) {
-            retained.add(key)
-            count += group.size
-        }
+    val groups = rows.groupBy { it.transferGroup() }
+    val retained = groups.filterValues { group -> group.any { !it.canClearTransfer() } }.keys.toMutableSet()
+    var count = retained.sumOf { groups.getValue(it).size }
+    for ((key, group) in groups) {
+        if (key in retained) continue
+        if (count >= 100) break
+        retained.add(key)
+        count += group.size
     }
     return rows.filter { it.transferGroup() in retained }
 }
@@ -64,4 +64,24 @@ internal fun phoneRemainder(count: Int, saved: Int, committingIndex: Int?): Phon
     val confirmed = saved.coerceIn(0, count)
     val uncertain = if (committingIndex == confirmed && confirmed < count) 1 else 0
     return PhoneRemainder(confirmed, uncertain, count - confirmed - uncertain)
+}
+
+// An optional, one-use choice for an explicit folder copy. The broker owns
+// one pending choice per connection. Background delivery never requests one.
+internal data class FolderConflict(
+    val file: java.io.File,
+    val size: Long = file.length(),
+    val modified: Long = file.lastModified(),
+    val token: String = java.util.UUID.randomUUID().toString(),
+    val issuedAt: Long = System.nanoTime(),
+) {
+    fun matches(target: java.io.File, reply: String, now: Long = System.nanoTime()): Boolean =
+        token == reply && now - issuedAt in 0L..120_000_000_000L && unchanged(target)
+
+    private fun unchanged(target: java.io.File) = file == target && file.isFile &&
+        file.canonicalFile == file.absoluteFile && file.length() == size && file.lastModified() == modified
+
+    // The verified temp file is in the same directory. Never delete the old file first.
+    fun replaceIfUnchanged(temp: java.io.File, target: java.io.File): Boolean =
+        temp.parentFile == target.parentFile && unchanged(target) && temp.renameTo(target)
 }

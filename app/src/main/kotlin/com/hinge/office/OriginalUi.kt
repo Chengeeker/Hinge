@@ -298,9 +298,9 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     val appInfo = dev.chengeeker.appinfo.rememberAppInfo()
     section("关于与支持") {
         row("检查更新", null, "system_update", action = appInfo.check)
-        row("关于应用", "Hinge ${BuildConfig.VERSION_NAME}", "info", "关于")
         row("开放源代码许可", null, "description", action = appInfo.licenses)
         row("隐私政策", null, "privacy_tip", action = appInfo.privacy)
+        row("关于应用", "Hinge ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）", "info", "关于")
     }
 }
 

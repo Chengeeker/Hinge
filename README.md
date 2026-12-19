@@ -10,7 +10,7 @@ Hinge 是一个局域网优先的 Android + Windows 跨设备工作台，支持�
 - [中文更新日志与文件校验](docs/CHANGELOG_v3.11.2.md) · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.11.2)
 - 3.0.0 完整变更：[v3.0.0 中文更新日志](docs/CHANGELOG_v3.0.0.md)
 
-以上下载链接对应正式版 v3.11.2。主线 Android 3.12.1 和 Windows 3.5.1 支持手动检查正式版或预发行版，并可离线查看开放源代码许可和隐私政策。Android 3.12.0、Windows 3.5.0 起支持 Cloud Relay 断点恢复和空闲退避。
+以上下载链接对应正式版 v3.11.2。主线 Android 3.12.2 和 Windows 3.5.2 支持手动检查正式版或预发行版，并可离线查看开放源代码许可和隐私政策。Android 3.12.0、Windows 3.5.0 起支持 Cloud Relay 断点恢复和空闲退避。
 
 ## 这是什么
 

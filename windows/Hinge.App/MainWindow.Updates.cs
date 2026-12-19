@@ -32,10 +32,12 @@ public sealed partial class MainWindow
     {
         using var lifetime = new CancellationTokenSource();
         var cancellation = lifetime.Token;
+        bool preview = ReadPreviewChoice();
+        bool installed = File.Exists(Path.Combine(AppContext.BaseDirectory, "Uninstall-Hinge.ps1"));
         var channel = new RadioButtons
         {
             ItemsSource = new[] { "正式版", "预发行版" },
-            MaxColumns = 2, SelectedIndex = ReadPreviewChoice() ? 1 : 0
+            MaxColumns = 2, SelectedIndex = preview ? 1 : 0
         };
         AutomationProperties.SetName(channel, "更新通道");
         var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = "正在检查…" };
@@ -46,71 +48,92 @@ public sealed partial class MainWindow
         body.Children.Add(feedback);
         var dialog = new ContentDialog
         {
-            Title = "检查更新", Content = body, CloseButtonText = "关闭", XamlRoot = AppNavigation.XamlRoot
+            Title = "检查更新", Content = body, CloseButtonText = "关闭",
+            PrimaryButtonText = "检查更新", XamlRoot = AppNavigation.XamlRoot
         };
 
-        IReadOnlyList<DesktopRelease>? all = null;
-        DesktopRelease? offer = null;
-        bool busy = false;
-        void Render()
+        Uri? offer = null;
+        CancellationTokenSource? request = null;
+        void Reset()
         {
-            if (all is null) return;
-            bool preview = channel.SelectedIndex == 1;
-            var latest = DesktopReleases.Latest(all, preview);
-            offer = latest?.IsNewerThan(Constants.AppVersion) == true ? latest : null;
-            feedback.Text = latest is null ? (preview ? "暂无预发行版" : "暂无正式版")
-                : offer is null ? "已是最新版本" : $"发现新版本 {offer.Version}";
-            dialog.PrimaryButtonText = offer is null ? "" : "查看更新";
+            request?.Cancel();
+            request = null;
+            offer = null;
+            dialog.SecondaryButtonText = "";
+            dialog.IsPrimaryButtonEnabled = true;
+            feedback.Text = "";
         }
 
         async Task CheckAsync()
         {
-            if (busy) return;
-            busy = true;
+            if (request != null || cancellation.IsCancellationRequested) return;
+            Reset();
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            request = operation;
+            dialog.IsPrimaryButtonEnabled = false;
             feedback.Text = "正在检查…";
-            dialog.PrimaryButtonText = "";
             try
             {
-                all = await DesktopReleases.FetchAsync(cancellation);
-                if (!cancellation.IsCancellationRequested) Render();
+                var releases = await DesktopReleases.FetchAsync(operation.Token);
+                if (operation.IsCancellationRequested) return;
+                var latest = DesktopReleases.Latest(releases, preview);
+                if (latest == null) feedback.Text = preview ? "暂无预发行版" : "暂无正式版";
+                else if (!latest.IsNewerThan(Constants.AppVersion)) feedback.Text = "已是最新版本";
+                else
+                {
+                    feedback.Text = $"发现新版本 {latest.Version}";
+                    var download = latest.Download(installed);
+                    offer = download ?? latest.ReleasePage;
+                    dialog.SecondaryButtonText = download == null ? "查看发行页" : "下载更新";
+                }
             }
             catch (Exception error)
             {
-                if (cancellation.IsCancellationRequested) return;
+                if (operation.IsCancellationRequested) return;
                 feedback.Text = error is HttpRequestException { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests }
                     ? "请求过于频繁，请稍后重试" : "检查失败，请稍后重试";
-                dialog.PrimaryButtonText = "重试";
             }
-            finally { busy = false; }
+            finally
+            {
+                if (request == operation)
+                {
+                    request = null;
+                    if (!cancellation.IsCancellationRequested) dialog.IsPrimaryButtonEnabled = true;
+                }
+            }
         }
 
         channel.SelectionChanged += (_, _) =>
         {
-            if (channel.SelectedIndex < 0) return;
-            Render();
+            if (channel.SelectedIndex < 0 || (channel.SelectedIndex == 1) == preview) return;
+            preview = channel.SelectedIndex == 1;
+            Reset();
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(ReleaseChannelPath)!);
-                File.WriteAllText(ReleaseChannelPath, channel.SelectedIndex == 1 ? "preview" : "stable");
+                File.WriteAllText(ReleaseChannelPath, preview ? "preview" : "stable");
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                StatusText.Text = "未能保存更新通道";
+                feedback.Text = "未能保存更新通道";
             }
         };
         dialog.Opened += async (_, _) => await CheckAsync();
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             args.Cancel = true;
-            if (busy) return;
-            if (all is null) { await CheckAsync(); return; }
-            if (offer is null) return;
+            await CheckAsync();
+        };
+        dialog.SecondaryButtonClick += async (_, args) =>
+        {
+            args.Cancel = true;
+            var link = offer;
+            if (link == null) return;
             bool opened;
-            try { opened = await global::Windows.System.Launcher.LaunchUriAsync(offer.ReleasePage); }
+            try { opened = await global::Windows.System.Launcher.LaunchUriAsync(link); }
             catch { opened = false; }
-            if (cancellation.IsCancellationRequested) return;
-            if (opened) dialog.Hide();
-            else feedback.Text = "无法打开发行页";
+            if (!opened && !cancellation.IsCancellationRequested && offer == link)
+                feedback.Text = "无法打开浏览器";
         };
         try { await ShowContentDialogAsync(dialog); }
         finally { lifetime.Cancel(); }

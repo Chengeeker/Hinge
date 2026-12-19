@@ -3,9 +3,15 @@ using System.Text.RegularExpressions;
 
 namespace Hinge.Core;
 
-public sealed record DesktopRelease(string Tag, string Version, bool Preview)
+public sealed record DesktopRelease(string Tag, string Version, bool Preview, string? Setup = null, string? Portable = null)
 {
     public Uri ReleasePage => new("https://github.com/Chengeeker/Hinge/releases/tag/" + Uri.EscapeDataString(Tag));
+    public Uri? Download(bool installed)
+    {
+        string? file = installed ? Setup : Portable;
+        return file is null ? null : new Uri("https://github.com/Chengeeker/Hinge/releases/download/" +
+            Uri.EscapeDataString(Tag) + "/" + Uri.EscapeDataString(file));
+    }
     public bool IsNewerThan(string installed) => DesktopReleases.Compare(Version, installed) > 0;
 }
 
@@ -16,6 +22,9 @@ public static class DesktopReleases
         @"^Hinge-v?(?<version>" + VersionPattern + @")-Windows-x64-(?:Portable\.zip|Setup\.exe)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Tag = new(@"^(?:windows-)?v?" + VersionPattern + @"(?:\+[\w.-]+)?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex WindowsTitle = new(
+        @"\bWindows\s+v?(?<version>" + VersionPattern + @")(?=$|\s|[·/（(])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Parts = new(@"[0-9]+|[a-zA-Z]+");
 
@@ -53,14 +62,28 @@ public static class DesktopReleases
             string tag = row.GetProperty("tag_name").GetString() ?? "";
             if (!Tag.IsMatch(tag)) continue;
             bool preview = row.GetProperty("prerelease").GetBoolean();
-            foreach (var file in row.GetProperty("assets").EnumerateArray())
+            var packages = row.GetProperty("assets").EnumerateArray()
+                .Where(file => file.TryGetProperty("state", out var state) && state.GetString() == "uploaded" &&
+                    file.TryGetProperty("size", out var size) && size.TryGetInt64(out var length) && length > 0)
+                .Select(file => Asset.Match(file.GetProperty("name").GetString() ?? ""))
+                .Where(match => match.Success && Version.TryParse(match.Groups["version"].Value.Split('-', 2)[0], out _))
+                .GroupBy(match => match.Groups["version"].Value, StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var group in packages)
             {
-                var match = Asset.Match(file.GetProperty("name").GetString() ?? "");
-                if (!match.Success) continue;
-                string version = match.Groups["version"].Value;
-                if (Version.TryParse(version.Split('-', 2)[0], out _))
-                    yield return new DesktopRelease(tag, version, preview);
+                string? Unique(string ending)
+                {
+                    var names = group.Select(m => m.Value).Where(n => n.EndsWith(ending, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    return names.Length == 1 ? names[0] : null;
+                }
+                yield return new DesktopRelease(tag, group.Key, preview, Unique("Setup.exe"), Unique("Portable.zip"));
             }
+            if (packages.Count != 0) continue;
+            var title = row.TryGetProperty("name", out var label) ? label.GetString() : "";
+            string fallback = tag.StartsWith("windows-", StringComparison.OrdinalIgnoreCase) ?
+                tag["windows-".Length..].TrimStart('v', 'V').Split('+')[0] :
+                WindowsTitle.Match(title ?? "").Groups["version"].Value;
+            if (Version.TryParse(fallback.Split('-', 2)[0], out _))
+                yield return new DesktopRelease(tag, fallback, preview);
         }
     }
 

@@ -1,6 +1,9 @@
 package dev.chengeeker.appinfo
 
 import android.content.Context
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.WindowManager.LayoutParams.MATCH_PARENT
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,7 +17,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -22,6 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,7 +52,7 @@ internal fun rememberAppInfo(): AppInfoActions {
             AlertDialog(
                 onDismissRequest = { document = null },
                 title = { Text("关于应用") },
-                text = { Text("$appName\n版本 $appVersion") },
+                text = { Text("$appName\n版本 $appVersion（$buildNumber）") },
                 confirmButton = { TextButton(onClick = { document = null }) { Text("关闭") } }
             )
         } else {
@@ -96,8 +104,33 @@ internal fun AppDocument(privacy: Boolean, close: () -> Unit) {
             failed = true
         }
     }
-    Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+    Dialog(
+        onDismissRequest = back,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        val surface = MaterialTheme.colorScheme.surface.copy(alpha = 1f)
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        LaunchedEffect(window, surface) {
+            if (window == null) return@LaunchedEffect
+            window.setLayout(MATCH_PARENT, MATCH_PARENT)
+            window.setBackgroundDrawable(ColorDrawable(surface.toArgb()))
+            if (Build.VERSION.SDK_INT >= 29) {
+                window.isStatusBarContrastEnforced = false
+                window.isNavigationBarContrastEnforced = false
+            }
+            if (Build.VERSION.SDK_INT < 35) {
+                @Suppress("DEPRECATION")
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            }
+            val darkIcons = surface.luminance() > 0.5f
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = darkIcons
+                isAppearanceLightNavigationBars = darkIcons
+            }
+        }
+        Surface(Modifier.fillMaxSize(), color = surface) {
             Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp).heightIn(min = 56.dp),

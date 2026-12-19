@@ -11,13 +11,13 @@ public class DesktopReleasesTests
         using var page = JsonDocument.Parse("""
           [
             {"tag_name":"v3.11.2","draft":false,"prerelease":false,"assets":[
-              {"name":"Hinge-3.11.2-Android-arm64.apk"},
-              {"name":"Hinge-3.4.1-Windows-x64-Portable.zip"},
-              {"name":"Hinge-3.4.1-Windows-x64-Setup.exe"}]},
-            {"tag_name":"v3.11.3","draft":false,"prerelease":false,"assets":[{"name":"Hinge-3.11.3-Android-arm64.apk"}]},
-            {"tag_name":"v9.9.0","draft":true,"prerelease":false,"assets":[{"name":"Hinge-9.9.0-Windows-x64-Setup.exe"}]},
-            {"tag_name":"unrelated","draft":false,"prerelease":false,"assets":[{"name":"Hinge-5.0.0-Windows-x64-Setup.exe"}]},
-            {"tag_name":"v3.5.0-pre2","draft":false,"prerelease":true,"assets":[{"name":"Hinge-3.5.0-pre2-Windows-x64-Setup.exe"}]}
+              {"state":"uploaded","size":100,"name":"Hinge-3.11.2-Android-arm64.apk"},
+              {"state":"uploaded","size":100,"name":"Hinge-3.4.1-Windows-x64-Portable.zip"},
+              {"state":"uploaded","size":100,"name":"Hinge-3.4.1-Windows-x64-Setup.exe"}]},
+            {"tag_name":"v3.11.3","draft":false,"prerelease":false,"assets":[{"state":"uploaded","size":100,"name":"Hinge-3.11.3-Android-arm64.apk"}]},
+            {"tag_name":"v9.9.0","draft":true,"prerelease":false,"assets":[{"state":"uploaded","size":100,"name":"Hinge-9.9.0-Windows-x64-Setup.exe"}]},
+            {"tag_name":"unrelated","draft":false,"prerelease":false,"assets":[{"state":"uploaded","size":100,"name":"Hinge-5.0.0-Windows-x64-Setup.exe"}]},
+            {"tag_name":"v3.5.0-pre2","draft":false,"prerelease":true,"assets":[{"state":"uploaded","size":100,"name":"Hinge-3.5.0-pre2-Windows-x64-Setup.exe"}]}
           ]
           """);
         var releases = DesktopReleases.Extract(page.RootElement).ToList();
@@ -25,6 +25,11 @@ public class DesktopReleasesTests
         Assert.NotNull(stable);
         Assert.Equal("3.4.1", stable.Version);
         Assert.Equal("https://github.com/Chengeeker/Hinge/releases/tag/v3.11.2", stable.ReleasePage.AbsoluteUri);
+        Assert.Equal("https://github.com/Chengeeker/Hinge/releases/download/v3.11.2/Hinge-3.4.1-Windows-x64-Setup.exe",
+            stable.Download(installed: true)?.AbsoluteUri);
+        Assert.Equal("https://github.com/Chengeeker/Hinge/releases/download/v3.11.2/Hinge-3.4.1-Windows-x64-Portable.zip",
+            stable.Download(installed: false)?.AbsoluteUri);
+        Assert.Null(DesktopReleases.Latest(releases, true)?.Download(installed: false));
         Assert.False(stable.IsNewerThan("3.4.1"));
         Assert.False(stable.IsNewerThan("3.5.0"));
         Assert.True(stable.IsNewerThan("3.3.9"));
@@ -47,5 +52,23 @@ public class DesktopReleasesTests
         Assert.False(preview.IsNewerThan("2.0.0"));
         Assert.Null(DesktopReleases.Latest(versions.Take(2), true));
         Assert.Null(DesktopReleases.Latest(Array.Empty<DesktopRelease>(), false));
+    }
+
+    [Fact]
+    public void MissingOrUnreadyAttachmentsKeepTheWindowsReleasePage()
+    {
+        using var page = JsonDocument.Parse("""
+          [
+            {"tag_name":"windows-v4.0.0","draft":false,"prerelease":false,"assets":[
+              {"state":"starter","size":0,"name":"Hinge-4.0.0-Windows-x64-Setup.exe"}]},
+            {"tag_name":"v7.1.0","name":"Hinge · Android 7.1.0 / Windows 4.1.0","draft":false,"prerelease":false,
+              "assets":[{"state":"uploaded","size":10,"name":"Hinge-7.1.0-Android-arm64.apk"}]}
+          ]
+          """);
+        var versions = DesktopReleases.Extract(page.RootElement).ToList();
+        Assert.Equal(2, versions.Count);
+        Assert.All(versions, item => Assert.Null(item.Download(true)));
+        Assert.Equal("4.1.0", DesktopReleases.Latest(versions, false)?.Version);
+        Assert.Equal("https://github.com/Chengeeker/Hinge/releases/tag/v7.1.0", versions[1].ReleasePage.AbsoluteUri);
     }
 }

@@ -111,14 +111,14 @@
                 <local:HandCursorNavigationViewItem Content="检查更新" AutomationProperties.AutomationId="Navigation.checkUpdates" Tag="checkUpdates" SelectsOnInvoked="False">
                     <local:HandCursorNavigationViewItem.Icon><SymbolIcon Symbol="Refresh" /></local:HandCursorNavigationViewItem.Icon>
                 </local:HandCursorNavigationViewItem>
-                <local:HandCursorNavigationViewItem Content="关于应用" AutomationProperties.AutomationId="Navigation.about" Tag="about">
-                    <local:HandCursorNavigationViewItem.Icon><SymbolIcon Symbol="Help" /></local:HandCursorNavigationViewItem.Icon>
-                </local:HandCursorNavigationViewItem>
                 <local:HandCursorNavigationViewItem Content="开放源代码许可" AutomationProperties.AutomationId="Navigation.licenses" Tag="licenses">
                     <local:HandCursorNavigationViewItem.Icon><SymbolIcon Symbol="Document" /></local:HandCursorNavigationViewItem.Icon>
                 </local:HandCursorNavigationViewItem>
                 <local:HandCursorNavigationViewItem Content="隐私政策" AutomationProperties.AutomationId="Navigation.privacy" Tag="privacy">
                     <local:HandCursorNavigationViewItem.Icon><SymbolIcon Symbol="Permissions" /></local:HandCursorNavigationViewItem.Icon>
+                </local:HandCursorNavigationViewItem>
+                <local:HandCursorNavigationViewItem Content="关于应用" AutomationProperties.AutomationId="Navigation.about" Tag="about">
+                    <local:HandCursorNavigationViewItem.Icon><SymbolIcon Symbol="Help" /></local:HandCursorNavigationViewItem.Icon>
                 </local:HandCursorNavigationViewItem>
             </NavigationView.FooterMenuItems>
 

@@ -127,6 +127,7 @@ internal fun UpdateDialog(
     feed: ReleaseFeed,
     installed: String,
     code: Long,
+    pulse: () -> Unit,
     load: suspend (Boolean) -> Candidate? = { feed.check(it, installed, code) },
     open: ((Uri) -> Unit)? = null,
     close: () -> Unit
@@ -187,6 +188,7 @@ internal fun UpdateDialog(
                     busy = busy, error = failure != null, announce = true)
                 Spacer(Modifier.height(14.dp))
                 UpdateChannels(preview) { selected ->
+                    pulse()
                     if (selected != preview) {
                         request = null
                         preview = selected
@@ -197,6 +199,7 @@ internal fun UpdateDialog(
                 if (update != null) {
                     Button(
                         onClick = {
+                            pulse()
                             val link = feed.link(update)
                             openFailed = runCatching {
                                 if (open != null) open(link) else context.startActivity(browserIntent(link))
@@ -219,7 +222,7 @@ internal fun UpdateDialog(
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TextButton(
-                        onClick = close,
+                        onClick = { pulse(); close() },
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         colors = ButtonDefaults.textButtonColors(
                             containerColor = if (update == null) colors.onSurface.copy(alpha = .07f) else Color.Transparent,
@@ -227,7 +230,7 @@ internal fun UpdateDialog(
                         )
                     ) { Text("关闭", textAlign = TextAlign.Center) }
                     TextButton(
-                        onClick = { request = CheckRequest(preview) }, enabled = !busy,
+                        onClick = { pulse(); request = CheckRequest(preview) }, enabled = !busy,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         colors = ButtonDefaults.textButtonColors(
                             containerColor = if (update == null) colors.secondaryContainer else Color.Transparent,

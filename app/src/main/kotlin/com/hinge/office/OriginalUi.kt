@@ -304,7 +304,9 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         row("默认应用",null,"open_in_new")
         row("短信同步",null,"sms")
     }
-    val appInfo = dev.chengeeker.appinfo.rememberAppInfo()
+    val infoView = androidx.compose.ui.platform.LocalView.current
+    val clickFeedback = LocalHingeSettingsClickFeedback.current
+    val appInfo = dev.chengeeker.appinfo.rememberAppInfo { clickFeedback(infoView) }
     section("关于与支持") {
         row("检查更新", null, "system_update", action = appInfo.check)
         row("开放源代码许可", null, "description", action = appInfo.licenses)

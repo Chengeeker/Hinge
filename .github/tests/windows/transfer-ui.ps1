@@ -119,6 +119,17 @@ try {
         [Windows.Automation.WindowVisualState]::Maximized)
     [void](Find-TransferButton '^取消剩余 3 项')
     Save-TransferView 'queue'
+    Invoke-TransferButton '^重新搜索$'
+    [void](Find-TransferButton '^重新搜索$')
+    Invoke-TransferButton '^按 IP 查找$'
+    Invoke-TransferButton '^查找$'
+    $validation = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty, '请输入手机的局域网 IPv4 地址，例如 192.168.1.105。')
+    if (!$window.FindFirst([Windows.Automation.TreeScope]::Descendants, $validation)) {
+        throw 'Invalid address closed the dialog or did not explain how to fix it'
+    }
+    Save-TransferView 'find-by-ip'
+    Invoke-TransferButton '^取消$'
     Invoke-TransferButton '^展开，'
     [void](Find-TransferButton '^取消排队，.*B\.txt$')
     Save-TransferView 'expanded'
@@ -127,18 +138,18 @@ try {
     Assert-PreservedTransfers $false
     Save-TransferView 'cancel-one'
     Invoke-TransferButton '^取消剩余 2 项'
-    [void](Find-TransferButton '^取消剩余项$')
+    [void](Find-TransferButton '^取消剩余 2 项$')
     Save-TransferView 'cancel-confirm'
-    Invoke-TransferButton '^取消$'
+    Invoke-TransferButton '^保留任务$'
     Assert-PreservedTransfers $false
     Invoke-TransferButton '^清理已结束$'
-    [void](Find-TransferButton '^清空记录$')
+    [void](Find-TransferButton '^清理 1 条$')
     Save-TransferView 'clear-confirm'
-    Invoke-TransferButton '^清空记录$'
+    Invoke-TransferButton '^清理 1 条$'
     Assert-PreservedTransfers $true
     if ((Find-TransferButton '^清理已结束$').Current.IsEnabled) { throw 'Still offering to clear protected records' }
     Save-TransferView 'protected'
-    Write-Output 'Verified per-file cancellation, batch confirmation, history cleanup, queued files and pending receipt.'
+    Write-Output 'Verified phone discovery controls, per-file cancellation, batch confirmation, history cleanup, queued files and pending receipt.'
 } finally {
     if (!$app.HasExited) { $app.Kill() }
 }

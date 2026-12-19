@@ -3,7 +3,7 @@ namespace Hinge.Core;
 public static class Constants
 {
     public const string AppName = "Hinge";
-    public const string AppVersion = "3.6.2";
+    public const string AppVersion = "3.6.3";
     public const string ProtocolVersion = "0.1";
 
     public const int DiscoveryUdpPort = 52830;

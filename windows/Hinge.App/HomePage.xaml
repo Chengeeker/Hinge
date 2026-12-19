@@ -25,19 +25,21 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2">
-                        <TextBlock Text="附近设备" Style="{StaticResource HingeSectionTitleStyle}" />
-                            <TextBlock x:Name="DeviceCountText" Text="正在搜索附近设备" TextWrapping="Wrap" Style="{StaticResource HingeCaptionStyle}" />
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="附近设备" Style="{StaticResource HingeSectionTitleStyle}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                            <local:HandCursorButton
+                                x:Name="FindByIpButton" AutomationProperties.AutomationId="HomePage.FindByIpButton"
+                                Content="按 IP 查找" Style="{StaticResource HingeM3TextButtonStyle}" MinHeight="36" />
+                            <local:HandCursorButton
+                                x:Name="RefreshButton" AutomationProperties.AutomationId="HomePage.RefreshButton"
+                                Content="重新搜索" Style="{StaticResource HingeM3TextButtonStyle}" MinHeight="36" />
                         </StackPanel>
-                        <local:HandCursorButton
-                            x:Name="RefreshButton" AutomationProperties.AutomationId="HomePage.RefreshButton"
-                            Grid.Column="1"
-                            Content="重新搜索"
-                            Style="{StaticResource HingeM3TextButtonStyle}"
-                            MinHeight="36"
-                            VerticalAlignment="Center"
-                            HorizontalContentAlignment="Center"
-                            VerticalContentAlignment="Center" />
+                        <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="DeviceCountText"
+                                   Text="正在搜索附近设备" TextWrapping="Wrap" Style="{StaticResource HingeCaptionStyle}" />
                     </Grid>
                     <ListView
                         x:Name="DeviceListView" AutomationProperties.AutomationId="HomePage.DeviceListView"

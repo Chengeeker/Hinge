@@ -921,6 +921,7 @@ public sealed partial class MainWindow : Window
         if (!_configuredPages.Add(page)) return;
         page.DeviceList.ItemClick += DeviceListView_ItemClick;
         page.Refresh.Click += BtnRefresh_Click;
+        page.FindByIp.Click += FindByIp_Click;
         page.SendFile.Click += BtnFiles_Click;
         page.TransferCancelRequested += Home_TransferCancelRequested;
         page.TransferHistoryDeleteRequested += Home_TransferHistoryDeleteRequested;
@@ -4984,14 +4985,14 @@ public sealed partial class MainWindow : Window
 
         if (!await ConfirmFileActionAsync(
                 ((FrameworkElement)Content).XamlRoot,
-                "清空传输记录",
-                $"将清理 {deletableCount} 条已结束的记录。保留文件，以及排队、传输中和待确认的任务。",
-                "清空记录", destructive: true)) return;
+                "清理已结束的记录？",
+                "已保存的文件、排队中、传输中和待确认的任务都会保留。",
+                $"清理 {deletableCount} 条", destructive: true, dismissText: "保留记录")) return;
 
         var deleted = _transferHistoryStore.DeleteWhere(record => record.CanClear && deletable.Contains(record.Id));
         RefreshTransferHistory();
         StatusText.Text = deleted > 0
-            ? $"已清空 {deleted} 条传输记录"
+            ? $"已清理 {deleted} 条传输记录"
             : "没有可清理的记录，排队、传输中和待确认的任务已保留。";
     }
 
@@ -5097,7 +5098,7 @@ public sealed partial class MainWindow : Window
                         new ProgressRing { IsActive = true, Width = 24, Height = 24 },
                         ThemeBrushes.Text(new TextBlock
                         {
-                            Text = "暂未收到其他设备的发现消息。可点击“手动连接”输入对方 IP。",
+                            Text = "请让手机和电脑连接同一网络。找不到手机时，可按 IP 查找。",
                             TextWrapping = TextWrapping.Wrap,
                             Foreground = ThemeBrushes.Secondary(PageRoot)
                         })
@@ -5846,84 +5847,85 @@ public sealed partial class MainWindow : Window
 
     private async void BtnRefresh_Click(object sender, RoutedEventArgs e)
     {
+        if (sender is not Button button || !button.IsEnabled) return;
+        button.IsEnabled = false;
+        button.Content = "搜索中…";
         try
         {
             await _discoveryService.BroadcastOnceAsync();
-            _ = ShowStatusAsync("设备发现", "已发送局域网发现广播。");
+            await Task.Delay(1000);
         }
         catch (Exception exception)
         {
-            await ShowDialogAsync("设备发现失败", exception.Message, false);
+            await ShowStatusAsync("设备发现失败", exception.Message);
+        }
+        finally
+        {
+            button.Content = "重新搜索";
+            button.IsEnabled = true;
         }
     }
 
-    private void BtnConnect_Click(object sender, RoutedEventArgs e) => _ = ShowManualConnectAsync();
     private void BtnFiles_Click(object sender, RoutedEventArgs e) => _ = PickAndSendFileAsync();
     private void BtnQuickTransfer_Click(object sender, RoutedEventArgs e) => _ = ShowQuickTransferAsync();
-    private async Task ShowManualConnectAsync()
+
+    private async void FindByIp_Click(object sender, RoutedEventArgs e)
     {
-        var input = new TextBox
-        {
-            PlaceholderText = "例如 192.168.1.105",
-            InputScope = new Microsoft.UI.Xaml.Input.InputScope
-            {
-                Names = { new Microsoft.UI.Xaml.Input.InputScopeName { NameValue = Microsoft.UI.Xaml.Input.InputScopeNameValue.Number } }
-            }
-        };
+        var input = new TextBox { PlaceholderText = "例如 192.168.1.105" };
+        AutomationProperties.SetName(input, "手机的局域网 IPv4 地址");
+        var error = new TextBlock { Foreground = ThemeBrushes.Error(PageRoot), TextWrapping = TextWrapping.Wrap };
         var dialog = new ContentDialog
         {
-            Title = "手动连接设备",
+            Title = "按 IP 查找手机",
             Content = new StackPanel
             {
                 Spacing = 8,
                 Children =
                 {
-                    new TextBlock { Text = "输入安卓设备的局域网 IPv4 地址：" },
+                    new TextBlock { Text = "输入手机 Wi-Fi 详情中的 IPv4 地址。", TextWrapping = TextWrapping.Wrap },
                     input,
                     ThemeBrushes.Text(new TextBlock
                     {
-                        Text = "设备仍需在 UDP 52830 发现端口和 TCP 52831 会话端口可达。",
-                        FontSize = 14,
+                        Text = "找到后，在「附近设备」中核对手机名称再连接。",
                         Foreground = ThemeBrushes.Secondary(PageRoot),
                         TextWrapping = TextWrapping.Wrap
-                    })
+                    }),
+                    error
                 }
             },
-            PrimaryButtonText = "连接",
+            PrimaryButtonText = "查找",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = ((FrameworkElement)Content).XamlRoot
         };
-
-        if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary)
+        IPAddress? target = null;
+        dialog.PrimaryButtonClick += (_, args) =>
         {
-            return;
-        }
-
-        if (!IPAddress.TryParse(input.Text.Trim(), out var address) || address.AddressFamily != AddressFamily.InterNetwork)
-        {
-            await ShowDialogAsync("地址无效", "请输入有效的 IPv4 地址，例如 192.168.1.105。", false);
-            return;
-        }
-
+            var value = input.Text.Trim();
+            if (!IPAddress.TryParse(value, out var address) || address.AddressFamily != AddressFamily.InterNetwork ||
+                address.ToString() != value || NetworkInterfaceHelper.IsReservedOrVirtualIp(address) ||
+                (!NetworkInterfaceHelper.IsPrivateIPv4(address) &&
+                 NetworkInterfaceHelper.FindMatchingPhysicalLanEndpoint(address) == null))
+            {
+                error.Text = "请输入手机的局域网 IPv4 地址，例如 192.168.1.105。";
+                args.Cancel = true;
+                return;
+            }
+            target = address;
+        };
         try
         {
-            HeaderStatusText.Text = "连接中...";
-            var connection = await _sessionManager.ConnectToPeerAsync(address, manualConnect: true);
-            AttachConnection(connection);
-            var device = FindDeviceForConnection(connection);
-            HeaderStatusText.Text = "正在确认设备身份";
-            ActivityInfoBar.Title = "正在完成连接";
-            ActivityInfoBar.Message = device == null
-                ? $"已连接 {address}，正在等待设备身份响应。"
-                : $"已连接到 {device.Name}，正在完成双向握手。";
-            ActivityInfoBar.Severity = InfoBarSeverity.Informational;
-            Home.ApplyThemePalette();
+            if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary || target == null) return;
+            // IP is a discovery hint. Keep pairing and target selection on the normal device row.
+            DeviceCountText.Text = $"正在查找 {target}";
+            await _discoveryService.ProbeManualIpAsync(target);
+            await Task.Delay(2500);
+            if (DeviceCountText.Text == $"正在查找 {target}")
+                DeviceCountText.Text = "暂未收到回应，请核对手机 IP 和 Wi-Fi。";
         }
         catch (Exception exception)
         {
-            HeaderStatusText.Text = "局域网就绪";
-            await ShowDialogAsync("连接失败", $"无法连接到 {address}：{exception.Message}", false);
+            await ShowStatusAsync("查找失败", exception.Message);
         }
     }
 
@@ -9241,9 +9243,9 @@ public sealed partial class MainWindow : Window
         var remaining = batch.Count(item => item.CanCancel);
         if (remaining == 0) return;
         if (batch.Length > 1 && !await ConfirmFileActionAsync(((FrameworkElement)Content).XamlRoot,
-                $"取消发给{record.DeviceName}的剩余 {remaining} 项？",
-                $"本批共 {batch.Length} 项。只停止还可取消的文件，已发出、已上传和正在确认的文件无法撤回。",
-                "取消剩余项", destructive: true)) return;
+                $"取消发给「{record.DeviceName}」的剩余任务？",
+                $"本批共 {batch.Length} 项。已发出、已上传和正在确认的文件无法撤回。",
+                $"取消剩余 {remaining} 项", destructive: true, dismissText: "保留任务")) return;
 
         batch = Batch();
         if (!batch.Any(item => item.CanCancel)) return;
@@ -9348,7 +9350,8 @@ public sealed partial class MainWindow : Window
     }
 
     internal static async Task<bool> ConfirmFileActionAsync(
-        XamlRoot xamlRoot, string title, string message, string confirmText, bool destructive = false)
+        XamlRoot xamlRoot, string title, string message, string confirmText, bool destructive = false,
+        string dismissText = "取消")
     {
         var resources = Application.Current.Resources;
         var dialog = new ContentDialog
@@ -9357,7 +9360,7 @@ public sealed partial class MainWindow : Window
             Title = title,
             Content = message,
             // WinUI focuses the first command and keeps custom styles when no default is declared.
-            PrimaryButtonText = "取消",
+            PrimaryButtonText = dismissText,
             PrimaryButtonStyle = (Style)resources["HingeM3TonalButtonStyle"],
             SecondaryButtonText = confirmText,
             SecondaryButtonStyle = (Style)resources[destructive ? "HingeM3DestructiveButtonStyle" : "HingeM3FilledButtonStyle"]

@@ -16,6 +16,7 @@ public sealed partial class HomePage : Page
     public InfoBar DiscoveryStatus => ActivityInfoBar;
     public TextBlock Status => StatusText;
     public Button Refresh => RefreshButton;
+    public Button FindByIp => FindByIpButton;
     public Button SendFile => SendFileButton;
     public Button ClearTransferHistory => ClearTransferHistoryButton;
     public StackPanel DeviceCardsPanel => ConnectedDeviceCards;

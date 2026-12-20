@@ -475,7 +475,7 @@ private fun HingePageBar(
 }
 
 @Composable
-private fun HingePushedPage(model: HingeModel, route: String, active: Boolean, open: (String) -> Unit, back: () -> Unit) {
+internal fun HingePushedPage(model: HingeModel, route: String, active: Boolean, open: (String) -> Unit, back: () -> Unit) {
     if (route in pagesWithOwnChrome) {
         when (route) {
             "个性化" -> OriginalAppearance(model, back)

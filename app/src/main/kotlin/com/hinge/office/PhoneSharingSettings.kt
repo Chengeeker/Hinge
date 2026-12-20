@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -13,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
@@ -62,7 +65,29 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
     }
 }
 
+@Composable
+internal fun PhoneSettingsRow(title: String, icon: String, summary: String, modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null) {
+    val row = if (onClick == null) modifier
+        else modifier.clickable(role = Role.Button, onClick = appearanceAction(onClick))
+    AppearanceRow(title, row.padding(vertical = 3.dp), summary,
+        leading = { AppearanceGlyph(icon, MaterialTheme.colorScheme.primary) },
+        trailing = if (onClick == null) null else {
+            { AppearanceGlyph("chevron_right", MaterialTheme.colorScheme.onSurfaceVariant, 20) }
+        })
+}
+
 @Composable internal fun PhoneSharingSettings(model: HingeModel) {
+    // Keep wrapped labels balanced on narrow screens without reducing the user's font size.
+    val type = MaterialTheme.typography
+    MaterialTheme(typography = type.copy(
+        titleMedium = type.titleMedium.copy(lineBreak = LineBreak.Heading),
+        bodyLarge = type.bodyLarge.copy(lineBreak = LineBreak.Heading)
+    )) { PhoneSharingOptions(model) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun PhoneSharingOptions(model: HingeModel) {
     val preferences = model.phone.preferences
     val trust = model.phone.trust
     val scope = rememberCoroutineScope()
@@ -80,43 +105,29 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
         PhoneTileSettings(model)
         AppearanceSection("附近的手机") {
             PhoneAllianceProfileSettings(model.phone.profile, model.phone.defaultName)
-            AppearanceToggle("蓝牙发现与 Wi-Fi 直连", "bluetooth", capable && preferences.direct,
-                if (capable) "在发送、接收或开启互传磁贴时查找附近手机。无需连接同一 Wi-Fi。"
-                else "需要 Android 10 及以上、低功耗蓝牙和 Wi-Fi 直连。仍可使用同一 Wi-Fi 传输。",
-                enabled = capable, change = preferences::enableDirect)
-            AppearanceToggle("兼容厂商互传（实验）", "visibility", capable && preferences.alliance,
-                "支持部分手机自带的互传，每批文件都需手动确认。关闭后仍可与 Hinge 互传。",
-                enabled = capable && preferences.direct) {
+            AppearanceToggle("附近直连", "bluetooth", capable && preferences.direct,
+                if (capable) "无需连接同一 Wi-Fi" else "此设备仅支持同一 Wi-Fi 互传",
+                enabled = capable, muted = !capable, change = preferences::enableDirect)
+        }
+        if (capable) AppearanceSection("厂商互传（实验）") {
+            AppearanceToggle("兼容系统互传", "visibility", preferences.alliance,
+                if (preferences.direct) "每批文件都需确认" else "请先开启附近直连",
+                enabled = preferences.direct, muted = !preferences.direct) {
                 if (it) prompt = true else preferences.enableAlliance(false)
             }
-        }
-        if (preferences.alliance && capable) AppearanceSection("互传联盟 · 实验功能") {
-            AppearanceToggle("仅接收增强互传", "lock", preferences.enhancedOnly,
-                "只接受支持会话校验的 Easy Share 等设备。部分手机自带互传将无法发来文件，Hinge 间收发不受影响。",
-                change = preferences::enableEnhancedOnly)
-            Text("接收时，请对方选择以 Hinge 开头的设备。发送失败时可改用系统分享。",
-                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (preferences.alliance) AppearanceToggle("仅接收增强互传", "lock", preferences.enhancedOnly,
+                "拒绝无会话校验的邀请", change = preferences::enableEnhancedOnly)
         }
         val phones = sharedPhones(shortcuts, trusted)
-        AppearanceSection("互传过的手机") {
-            Text(if (phones.isEmpty()) "互传后可在这里管理系统分享快捷方式和自动接收。" else
-                "快捷方式和自动接收可分别关闭。只有打开接收页或开启互传磁贴时，才会自动接收。",
-                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+        if (phones.isNotEmpty() || failed) AppearanceSection("互传过的手机") {
             phones.forEach { device ->
                 key(device.id) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            PhoneIcon()
-                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                Text(device.name, style = MaterialTheme.typography.titleMedium)
-                                val duplicate = phones.count { it.name == device.name } > 1
-                                Text((if (duplicate) "标识 ${device.id.take(12)} · " else "") +
-                                    (if (device.autoReceive) "已开启自动接收" else "接收前每次询问"),
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        if (device.shortcut) TextButton(onClick = {
+                    val duplicate = phones.count { it.name == device.name } > 1
+                    val identity = if (duplicate) "标识 ${device.id.take(12)} · " else ""
+                    val reception = if (device.autoReceive) "解锁且等待收件时自动接收" else "接收前每次询问"
+                    PhoneSettingsRow(device.name, "phone_android", identity + reception)
+                    FlowRow(Modifier.fillMaxWidth().padding(start = 44.dp, end = 4.dp, bottom = 4.dp)) {
+                        if (device.shortcut) TextButton(onClick = appearanceAction {
                             scope.launch {
                                 shortcuts = withContext(Dispatchers.IO) {
                                     model.phone.shortcuts.forget(device.id)
@@ -125,7 +136,7 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
                                 failed = shortcuts.any { it.id == device.id }
                             }
                         }) { Text("从分享面板移除") }
-                        if (device.autoReceive) TextButton(onClick = {
+                        if (device.autoReceive) TextButton(onClick = appearanceAction {
                             scope.launch {
                                 failed = !withContext(Dispatchers.IO) { trust.forget(device.id) }
                                 trusted = withContext(Dispatchers.IO) { trust.list() }
@@ -138,8 +149,12 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
         }
     }
     if (prompt) AlertDialog(onDismissRequest = { prompt = false },
-        title = { Text("开启互传联盟兼容？") },
-        text = { Text("接收页和互传磁贴会向附近设备广播 Hinge 和设备简称。旧版设备的临时网络信息可能被附近的人看到，连接前会单独询问。系统互传没有 Hinge 核对码，每批文件都要当面确认来源。仅部分机型和协议版本可用。") },
+        title = { Text("兼容系统互传？") },
+        text = {
+            Text("仅支持部分机型。打开接收页或启用磁贴后，附近设备可看到以 Hinge 开头的设备简称。\n\n" +
+                "旧版设备的临时网络信息可能被附近的人看到，连接前会单独询问。系统互传没有 Hinge 核对码，每批文件都要当面确认来源。",
+                Modifier.verticalScroll(rememberScrollState()))
+        },
         confirmButton = { TextButton(onClick = { preferences.enableAlliance(true); prompt = false }) { Text("开启") } },
         dismissButton = { TextButton(onClick = { prompt = false }) { Text("取消") } })
 }

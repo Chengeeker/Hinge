@@ -14,14 +14,11 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 
 internal const val PHONE_TILE_CHANNEL = "phone_nearby"
 
@@ -53,12 +50,16 @@ private fun MainActivity.openTilePermissions(notification: Boolean): Boolean {
     return runCatching { startActivity(details) }.isSuccess
 }
 
-private const val MANUAL = "下拉控制中心，点「编辑」，把「Hinge 互传」拖到常用区域。"
+private const val TILE_WINDOW = "开启后最多可见 10 分钟"
+private const val MANUAL = "下拉控制中心，点「编辑」添加「Hinge 互传」"
 
-internal enum class TileAddition(val feedback: String) {
-    Ready(""), Pending("等待系统确认。若没有弹窗，可在控制中心手动编辑。"),
-    Added("已添加「Hinge 互传」。"), Exists("「Hinge 互传」已在控制中心。"),
-    Declined("未添加。$MANUAL"), Manual(MANUAL)
+internal enum class TileAddition(val title: String, val summary: String, val canAdd: Boolean = false) {
+    Ready("添加互传磁贴", TILE_WINDOW, true),
+    Pending("等待系统确认", "未弹出提示时，可在控制中心手动添加"),
+    Added("已添加互传磁贴", TILE_WINDOW),
+    Exists("互传磁贴已在控制中心", TILE_WINDOW),
+    Declined("重新添加互传磁贴", MANUAL, true),
+    Manual("手动添加互传磁贴", MANUAL)
 }
 
 @RequiresApi(33)
@@ -78,7 +79,6 @@ private fun MainActivity.requestHingeTile(result: (TileAddition) -> Unit) {
     }.onFailure { result(TileAddition.Manual) }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun PhoneTileSettings(model: HingeModel) {
     val context = model.activity
     val direct = model.phone.preferences.direct
@@ -92,49 +92,44 @@ private fun MainActivity.requestHingeTile(result: (TileAddition) -> Unit) {
     }
     var addition by remember { mutableStateOf(if (Build.VERSION.SDK_INT >= 33) TileAddition.Ready else TileAddition.Manual) }
     AppearanceSection("控制中心") {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("点「Hinge 互传」开启附近发现，最多 10 分钟，再点关闭。切到其他应用后，点通知确认收件，可信手机可自动接收。",
-                style = MaterialTheme.typography.bodyMedium)
-            if (needNotifications || needRadio) Text(
-                if (needNotifications) "请开启通知，以便在后台收到分享请求。"
-                else "允许查找附近的手机，让对方也能发现你。只在同一 Wi-Fi 下互传时，可关闭蓝牙发现与 Wi-Fi 直连。",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (addition.feedback.isNotEmpty()) Text(addition.feedback,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (needNotifications || needRadio) {
-                    val radioLabel = when {
-                        Build.VERSION.SDK_INT >= 33 -> "附近设备"
-                        Build.VERSION.SDK_INT >= 31 -> "附近设备和定位"
-                        else -> "定位"
+        PhoneTileRow(addition) {
+            addition = TileAddition.Pending
+            context.requestHingeTile { addition = it }
+        }
+        if (needNotifications || needRadio) {
+            val label = when {
+                needNotifications -> "通知"
+                Build.VERSION.SDK_INT >= 33 -> "附近设备"
+                Build.VERSION.SDK_INT >= 31 -> "附近设备和定位"
+                else -> "定位"
+            }
+            val launchPermission = if (needNotifications) !askedNotifications && !context.canPostTileNotifications()
+                else !askedRadio
+            PhoneSettingsRow(
+                title = if (launchPermission) "允许$label" else "设置$label",
+                icon = if (needNotifications) "notifications" else "bluetooth",
+                summary = if (needNotifications) "点通知确认收件" else "让附近的手机发现你"
+            ) {
+                val requested = launchPermission && runCatching {
+                    if (needNotifications && Build.VERSION.SDK_INT >= 33) {
+                        askedNotifications = true
+                        request.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                    } else {
+                        askedRadio = true
+                        request.launch(tileRadioPermissions(Build.VERSION.SDK_INT))
                     }
-                    val launchPermission = if (needNotifications) !askedNotifications && !context.canPostTileNotifications()
-                        else !askedRadio
-                    val label = if (needNotifications) "通知" else radioLabel
-                    TextButton(onClick = {
-                        val requested = launchPermission && runCatching {
-                            if (needNotifications && Build.VERSION.SDK_INT >= 33) {
-                                askedNotifications = true
-                                request.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-                            } else {
-                                askedRadio = true
-                                request.launch(tileRadioPermissions(Build.VERSION.SDK_INT))
-                            }
-                        }.isSuccess
-                        if (!requested && !context.openTilePermissions(needNotifications)) {
-                            model.message = "请在系统设置中为 Hinge 开启$label"
-                        }
-                    }) { Text(if (launchPermission) "允许$label" else "设置$label") }
-                }
-                if (Build.VERSION.SDK_INT >= 33 && (addition == TileAddition.Ready || addition == TileAddition.Declined)) {
-                    TextButton(onClick = {
-                        addition = TileAddition.Pending
-                        context.requestHingeTile { addition = it }
-                    }) { Text("添加互传磁贴") }
+                }.isSuccess
+                if (!requested && !context.openTilePermissions(needNotifications)) {
+                    model.message = "请在系统设置中为 Hinge 开启$label"
                 }
             }
         }
     }
+}
+
+@Composable
+internal fun PhoneTileRow(addition: TileAddition, add: () -> Unit) {
+    PhoneSettingsRow(addition.title, "grid_view", addition.summary,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        onClick = if (addition.canAdd) add else null)
 }

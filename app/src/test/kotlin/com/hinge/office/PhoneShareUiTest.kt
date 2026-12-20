@@ -1,5 +1,7 @@
 package com.hinge.office
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.inspector.WindowInspector
@@ -23,6 +25,7 @@ import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.*
 
 @RunWith(RobolectricTestRunner::class)
@@ -622,6 +625,137 @@ class PhoneShareUiTest {
         assertEquals("分享文件_1", PhoneSources.safeName("..", 0))
         val long = PhoneSources.safeName("测".repeat(300) + ".mp4", 0)
         assertTrue(long.endsWith(".mp4") && long.toByteArray().size <= 240)
+    }
+
+    private fun settingsModel(granted: Boolean = true): HingeModel {
+        val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get()
+        shadowOf(activity.packageManager).apply {
+            setSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE, true)
+            setSystemFeature(PackageManager.FEATURE_WIFI_DIRECT, true)
+        }
+        if (granted) shadowOf(activity.application).grantPermissions(
+            Manifest.permission.POST_NOTIFICATIONS, *tileRadioPermissions(35))
+        return HingeModel(activity, NativeApi()).apply {
+            identity = mapOf("name" to "OPPO Find X9s Pro")
+            phone.preferences.enableAlliance(true)
+        }
+    }
+
+    @Composable private fun SettingsPage(model: HingeModel, dark: Boolean, scale: Float = 1f) {
+        val colors = originalPalette(0xff416293L, dark)
+        CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
+            MaterialTheme(colorScheme = colors, typography = hingeTypography(0, colors, 0)) {
+                HingePushedPage(model, "手机互传", true, {}, {})
+            }
+        }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w348dp-h840dp-mdpi")
+    fun settingsRowsAlignTheWholeTextBlockAndKeepVendorConsent() {
+        val model = settingsModel()
+        try {
+            compose.setContent { SettingsPage(model, dark = true) }
+            val rows = listOf("添加互传磁贴" to "开启后最多可见 10 分钟", "互传显示名和品牌" to "OPPO Find X9s Pro",
+                "附近直连" to "无需连接同一 Wi-Fi", "兼容系统互传" to "每批文件都需确认",
+                "仅接收增强互传" to "拒绝无会话校验的邀请")
+            for ((title, summary) in rows) {
+                val row = compose.onNodeWithText(title).assertHasClickAction().assertIsDisplayed()
+                    .fetchSemanticsNode().boundsInRoot
+                val first = compose.onNodeWithText(title, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                val last = compose.onNodeWithText(summary, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                assertTrue(title, row.height >= 48f)
+                assertEquals(title, row.center.y, (first.top + last.bottom) / 2f, 1f)
+                assertEquals(title, row.left + 56f, first.left, 1f)
+                assertEquals(title, first.left, last.left, 1f)
+                assertTrue(title, last.height < 30f)
+            }
+            compose.onNodeWithText("互传过的手机").assertDoesNotExist()
+            capture("settings-dark")
+            compose.onNodeWithText("仅接收增强互传").performClick().assertIsOn()
+            compose.onNodeWithText("兼容系统互传").performClick().assertIsOff()
+            compose.onNodeWithText("仅接收增强互传").assertDoesNotExist()
+            compose.onNodeWithText("兼容系统互传").performClick()
+            compose.onNodeWithText("旧版设备的临时网络信息", substring = true).assertExists()
+            compose.onNodeWithText("取消").performClick()
+            compose.onNodeWithText("兼容系统互传").assertIsOff().performClick()
+            compose.onNodeWithText("开启").performClick()
+            compose.onNodeWithText("仅接收增强互传").assertIsOff()
+            compose.onNodeWithText("附近直连").performClick()
+            compose.onNodeWithText("兼容系统互传").assertIsNotEnabled()
+            compose.onNodeWithText("请先开启附近直连").assertIsDisplayed()
+            compose.onNodeWithText("仅接收增强互传").assertDoesNotExist()
+        } finally { model.close() }
+    }
+
+    @Test fun settingsFitLargeTextAndKeepPermissionActionsSeparate() {
+        val model = settingsModel(granted = false)
+        var scale by mutableFloatStateOf(1.5f)
+        try {
+            shadowOf(model.activity.application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            compose.setContent { SettingsPage(model, dark = false, scale = scale) }
+            compose.onNodeWithText("添加互传磁贴").assertHasClickAction()
+            compose.onNodeWithText("允许通知").assertHasClickAction()
+            capture("settings-large")
+            for (size in listOf(1.5f, 2f)) {
+                compose.runOnIdle { scale = size }
+                for (title in listOf("添加互传磁贴", "允许通知", "互传显示名和品牌", "附近直连", "兼容系统互传", "仅接收增强互传")) {
+                    compose.onNodeWithText(title).performScrollTo().assertIsDisplayed()
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    compose.onNodeWithText(title, useUnmergedTree = true)
+                        .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+                    assertFalse(title, layouts.single().hasVisualOverflow)
+                    assertEquals(title, size, layouts.single().layoutInput.density.fontScale, .01f)
+                }
+            }
+            compose.runOnIdle {
+                shadowOf(model.activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+                shadowOf(model.activity.application).denyPermissions(*tileRadioPermissions(35))
+                model.foreground = !model.foreground
+            }
+            compose.onNodeWithText("允许通知").assertDoesNotExist()
+            compose.onNodeWithText("允许附近设备").performScrollTo().assertHasClickAction()
+            compose.onNodeWithText("附近直连").performScrollTo().performClick()
+            compose.onNodeWithText("允许附近设备").assertDoesNotExist()
+            compose.onNodeWithText("添加互传磁贴").performScrollTo().assertHasClickAction()
+        } finally { model.close() }
+    }
+
+    @Test fun tileFeedbackOffersOneActionOnlyForReadyOrRetry() {
+        var state by mutableStateOf(TileAddition.Ready)
+        var taps = 0
+        compose.setContent { MaterialTheme { PhoneTileRow(state) { taps++ } } }
+        for (next in TileAddition.entries) {
+            compose.runOnIdle { state = next }
+            val row = compose.onNodeWithText(next.title)
+            if (next == TileAddition.Ready || next == TileAddition.Declined) row.performClick()
+            else row.assertHasNoClickAction()
+            compose.onNodeWithText(next.summary).assertIsDisplayed()
+        }
+        compose.runOnIdle { assertEquals(2, taps) }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w360dp-h880dp-mdpi")
+    fun previousPhoneActionsOnlyRemoveTheRequestedPermission() {
+        val model = settingsModel()
+        val id = "A".repeat(64)
+        try {
+            model.phone.shortcuts.remember(id, "旅行手机")
+            assertTrue(model.phone.trust.remember(PhoneOffer("旅行手机", emptyList(), id)))
+            compose.setContent { SettingsPage(model, dark = false) }
+            fun waitFor(label: String, count: Int) = compose.waitUntil(5000) {
+                compose.onAllNodesWithText(label).fetchSemanticsNodes().size == count
+            }
+            waitFor("从分享面板移除", 1)
+            compose.onNodeWithText("改为每次询问").performScrollTo().assertIsDisplayed()
+            capture("settings-light")
+            compose.onNodeWithText("改为每次询问").performClick()
+            waitFor("接收前每次询问", 1)
+            assertTrue(model.phone.trust.list().isEmpty())
+            assertEquals(id, model.phone.shortcuts.list().single().id)
+            compose.onNodeWithText("从分享面板移除").performScrollTo().performClick()
+            waitFor("互传过的手机", 0)
+            assertTrue(model.phone.shortcuts.list().isEmpty())
+        } finally { model.close() }
     }
 
     private fun capture(name: String) = compose.runOnUiThread {

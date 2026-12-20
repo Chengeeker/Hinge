@@ -215,7 +215,10 @@ import androidx.compose.ui.unit.dp
     val showHelp = connectionHelp || error.isNotBlank()
     val hasRadioTargets = radio?.invoke(showHelp) ?: false
     if (phones.isEmpty() && !hasRadioTargets) {
-        Text(error.ifBlank { "让对方在 Hinge 首页点「接收附近文件」，并保持页面打开。" },
+        val hint = if (edit?.preferences?.alliance == true)
+            "让对方打开 Hinge「接收附近文件」或开启系统互传，并保持手机解锁。"
+        else "让对方在 Hinge 首页点「接收附近文件」，并保持页面打开。"
+        Text(error.ifBlank { hint },
             color = if (error.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
         if (error.isBlank()) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
         if (error.isNotEmpty()) TextButton(onClick = retry) { Text("重试") }

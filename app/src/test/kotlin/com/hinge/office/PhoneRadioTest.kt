@@ -179,6 +179,58 @@ class PhoneRadioTest {
         assertEquals("12345678", frame.beacon(pin, "12345678😀").decodeToString(4))
     }
 
+    @Test fun vendorNameFieldsAreRecognizedOnlyWithAnAllianceAdvertisement() {
+        val parser = PhoneAllianceBeacon
+        val name = frame.allianceName(byteArrayOf(0x12, 0x34), "test")
+        "vivo X".toByteArray().copyInto(name, 10)
+        name[16] = 0
+        val fields = mapOf(frame.shortUuid("0102") to ByteArray(6), frame.shortUuid("ff01") to name)
+        val result = requireNotNull(parser.parse(listOf(frame.alliance), fields, null))
+        assertEquals(RadioKind.Alliance, result.kind)
+        assertEquals("vivo X", result.label)
+        assertEquals("1234", result.token)
+        assertNull(parser.parse(emptyList(), fields, null))
+        assertNull(parser.parse(emptyList(), mapOf(frame.name to name), null))
+        assertNull(parser.parse(listOf(frame.alliance), mapOf(frame.name to name.copyOf(25)), null))
+        assertNull(parser.parse(listOf(frame.alliance), fields + (frame.shortUuid("ff02") to name), null))
+        val legacy = mapOf(frame.name to name, frame.marker to ByteArray(6))
+        assertEquals("vivo X", parser.parse(listOf(parser.shortService), legacy, null)?.label)
+        assertEquals("vivo X", parser.parse(listOf(frame.alliance), legacy, null)?.label)
+    }
+
+    @Test fun modernReceiveRoleAndNameAreCheckedSeparatelyFromLegacyFrames() {
+        val parser = PhoneAllianceBeacon
+        for (role in listOf("r", "sr", "s", "x")) {
+            val fields = mapOf(parser.identity to "abcd-$role-000000000".toByteArray(), parser.title to "\u0000".toByteArray())
+            val match = parser.parse(emptyList(), fields, "设备")
+            if (role == "s" || role == "x") assertNull(match) else {
+                assertEquals(RadioKind.Wlan, match?.kind)
+                assertEquals("设备", match?.label)
+            }
+        }
+    }
+
+    @Test fun lineWrappedVendorFieldsStillRequireAValidEncryptedInvitation() {
+        val receiver = PhoneRadioKey()
+        val sender = PhoneRadioKey()
+        fun wrap(value: String) = value.chunked(76).joinToString("\r\n") + "\n"
+        val status = json(receiver.status("", true))
+        status.put("key", wrap(status.getString("key")))
+        val data = json(sender.write(status, "", group, port, mac, "ab01"))
+        listOf("key", "ssid", "psk", "mac").forEach { data.put(it, wrap(data.getString(it))) }
+        assertEquals(group, receiver.read(data.toString().toByteArray(), "", true).group)
+        val stages = mutableListOf<String>()
+        data.put("key", "*" + data.getString("key"))
+        assertThrows(IllegalArgumentException::class.java) {
+            receiver.read(data.toString().toByteArray(), "", true) { stages += it }
+        }
+        data.remove("key")
+        assertThrows(Exception::class.java) {
+            receiver.read(data.toString().toByteArray(), "", true) { stages += it }
+        }
+        assertEquals(listOf("invite_key", "invite_missing_key"), stages)
+    }
+
     @Test fun preparedWritesAreContiguousBoundedAndCopiedBeforeReturning() {
         val buffer = PhoneGattFragments()
         val first = ByteArray(180) { it.toByte() }

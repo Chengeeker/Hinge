@@ -119,7 +119,7 @@ class PhoneReceiveService : Service() {
                     else -> when {
                         issue.isNotEmpty() -> issue
                         count > 0 -> "发现 $count 台附近设备"
-                        PhoneTileSession.radio && share.preferences.alliance -> "正在搜索 · 互传联盟可见"
+                        PhoneTileSession.radio && share.preferences.alliance -> "正在搜索 · 厂商互传（实验）"
                         PhoneTileSession.radio -> "正在搜索附近的手机"
                         else -> "正在搜索同一网络的手机"
                     }

@@ -173,7 +173,12 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
         }
     }
     // An already-authorized scan remains active while troubleshooting controls are collapsed.
-    if (!showHelp && (!allowed || error.isNotEmpty())) return false
+    if (!showHelp && !allowed) return false
+    if (!showHelp && error.isNotEmpty()) {
+        if (options.alliance) Text(error, color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium)
+        return false
+    }
     val nearby = rows.withoutDuplicates(share.targets)
     if (!allowed) {
         if (revision > 0) Text("未开启直连，仍可通过同一 Wi-Fi 互传。", style = MaterialTheme.typography.bodyMedium)
@@ -195,7 +200,7 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
             }
         }
     } else if (receiving) {
-        Text(if (options.alliance) "附近直连已开启 · 互传联盟可见" else "附近直连已开启，无需连接同一 Wi-Fi。",
+        Text(if (options.alliance) "附近直连已开启 · 厂商互传（实验）" else "附近直连已开启，无需连接同一 Wi-Fi。",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     val direct = share.shortcut

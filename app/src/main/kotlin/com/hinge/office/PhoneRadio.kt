@@ -61,7 +61,18 @@ internal class PhoneRadio(private val context: Context) {
         ?: throw IOException("请打开蓝牙，或使用同一 Wi-Fi")
     private val frame = PhoneRadioFrame
 
-    private fun peer(result: ScanResult, allowAlliance: Boolean): RadioPeer? {
+    // Log only protocol steps and sizes. Limit disk writes to distinct stages in this
+    // window. Never put peers, advertisements, payloads or credentials in diagnostics.
+    private val phases = ConcurrentHashMap.newKeySet<String>()
+    private fun CoroutineScope.phase(step: String, size: Int? = null, status: Int? = null) {
+        if (phases.size >= 24 || !phases.add(step)) return
+        launch(Dispatchers.IO) {
+            HingeDiagnostics.from(context).log("phone_alliance", mapOf(
+                "step" to step, "bytes" to size, "status" to status))
+        }
+    }
+
+    private fun CoroutineScope.peer(result: ScanResult, allowAlliance: Boolean): RadioPeer? {
         val record = result.scanRecord ?: return null
         fun field(uuid: UUID) = record.getServiceData(ParcelUuid(uuid))
         val data = field(frame.hinge)
@@ -74,17 +85,24 @@ internal class PhoneRadio(private val context: Context) {
             return RadioPeer(result.device, RadioKind.Hinge, label, frame.hex(data.copyOf(4)), hint)
         }
         if (!allowAlliance) return null
-        val id = field(frame.shortUuid("3333"))
-        val title = field(frame.shortUuid("3334"))
-        if (id != null && id.size in 14..32 &&
-            String(id, Charsets.UTF_8).split('-').getOrNull(1) in listOf("r", "sr")) {
-            return RadioPeer(result.device, RadioKind.Wlan, frame.clean(title?.let { String(it, Charsets.UTF_8) } ?: record.deviceName.orEmpty())
-                .ifBlank { "互传设备" }, frame.hex(id).take(8))
+        val services = record.serviceUuids.orEmpty().map { it.uuid }
+        val dataFields = record.serviceData.orEmpty()
+        if (dataFields.isEmpty() && frame.alliance !in services) return null
+        if (frame.alliance !in services && PhoneAllianceBeacon.shortService !in services &&
+            field(PhoneAllianceBeacon.identity) == null && field(frame.name) == null) return null
+        val fields = dataFields.mapKeys { it.key.uuid }
+        if (frame.alliance in services || PhoneAllianceBeacon.shortService in services) {
+            val name = fields[frame.name]
+            phase(when {
+                name != null -> "legacy_name"
+                fields.values.any { it.size == 27 } -> "legacy_vendor_name"
+                else -> "legacy_partial"
+            }, name?.size)
         }
-        val raw = field(frame.name) ?: return null
-        if (raw.size < 26 || record.serviceUuids?.contains(ParcelUuid(frame.alliance)) != true) return null
-        val label = frame.clean(String(raw, 10, 16, Charsets.UTF_8)).ifBlank { "互传设备" }
-        return RadioPeer(result.device, RadioKind.Alliance, label, frame.hex(raw.copyOfRange(8, 10)))
+        fields[PhoneAllianceBeacon.identity]?.let { phase("wlan_beacon", it.size) }
+        val found = PhoneAllianceBeacon.parse(services, fields, record.deviceName) ?: return null
+        phase(if (found.kind == RadioKind.Wlan) "found_wlan" else "found_direct")
+        return RadioPeer(result.device, found.kind, found.label, found.token)
     }
 
     suspend fun scan(alliance: Boolean, balanced: Boolean = false, show: (List<RadioPeer>) -> Unit) = coroutineScope {
@@ -98,18 +116,32 @@ internal class PhoneRadio(private val context: Context) {
                 val id = row.device to row.kind
                 if (found.size < 32 || found.containsKey(id)) found[id] = row to SystemClock.elapsedRealtime()
             }
-            override fun onScanFailed(errorCode: Int) { failure.complete(Unit) }
+            override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                results.forEach { onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, it) }
+            }
+            override fun onScanFailed(errorCode: Int) {
+                if (alliance) phase("scan_failed", status = errorCode)
+                failure.complete(Unit)
+            }
         }
         val filters = buildList {
             add(ScanFilter.Builder().setServiceUuid(ParcelUuid(frame.hinge), ParcelUuid(UUID(-1L, -1L shl 32))).build())
             if (alliance) {
                 add(ScanFilter.Builder().setServiceUuid(ParcelUuid(frame.alliance)).build())
-                add(ScanFilter.Builder().setServiceData(ParcelUuid(frame.shortUuid("3333")), byteArrayOf()).build())
+                add(ScanFilter.Builder().setServiceUuid(ParcelUuid(PhoneAllianceBeacon.shortService)).build())
+                add(ScanFilter.Builder().setServiceData(ParcelUuid(PhoneAllianceBeacon.identity), byteArrayOf()).build())
+                add(ScanFilter.Builder().setServiceData(ParcelUuid(frame.name), byteArrayOf()).build())
             }
         }
         try {
             val mode = if (balanced) ScanSettings.SCAN_MODE_BALANCED else ScanSettings.SCAN_MODE_LOW_LATENCY
-            scanner.startScan(filters, ScanSettings.Builder().setScanMode(mode).build(), callback)
+            val extended = alliance && adapter.isLeExtendedAdvertisingSupported
+            val settings = ScanSettings.Builder().setScanMode(mode).setLegacy(!extended).build()
+            // Some controllers filter on the primary advertisement before its scan
+            // response is available. Match in software only while the chooser is open.
+            val activeFilters = if (alliance && !balanced) emptyList() else filters
+            scanner.startScan(activeFilters, settings, callback)
+            if (alliance) phase(if (extended) "scan_extended" else "scan_legacy")
             var shown = emptyList<RadioPeer>()
             while (isActive) {
                 if (failure.isCompleted) throw IOException("蓝牙搜索未启动，请稍后再试")
@@ -206,7 +238,16 @@ internal class PhoneRadio(private val context: Context) {
             if (completed.get()) return false
             val other = id == frame.offer
             val key = if (other) legacyKeys ?: return false else keys
-            val parsed = key.read(data, pin, other)
+            val parsed = try {
+                key.read(data, pin, other) { stage -> phase(stage, data.size) }
+            } catch (e: Exception) {
+                if (other) {
+                    phase("invite_invalid", data.size)
+                    onError("互传联盟邀请格式不兼容，可让对方使用 Hinge 发送")
+                }
+                return false
+            }
+            if (other) phase("invite_parsed", data.size)
             if (!completed.compareAndSet(false, true)) return false
             var accepted = false
             try { offer(parsed).also { accepted = it } }
@@ -227,6 +268,7 @@ internal class PhoneRadio(private val context: Context) {
                     else -> null
                 }
                 val bytes = data?.takeIf { offset in 0..it.size }?.let { it.copyOfRange(offset, it.size) }
+                if (characteristic.uuid == frame.state) phase("status_read", bytes?.size)
                 runCatching { server.sendResponse(device, requestId, if (bytes != null) 0 else 7, offset, bytes) }
             }
             override fun onCharacteristicWriteRequest(device: BluetoothDevice, requestId: Int,
@@ -234,6 +276,7 @@ internal class PhoneRadio(private val context: Context) {
                     offset: Int, value: ByteArray) {
                 val id = characteristic.uuid
                 val valid = id == frame.invite || (id == frame.offer && alliance)
+                if (id == frame.offer) phase(if (preparedWrite) "invite_fragment" else "invite_write", value.size)
                 val ok = valid && if (preparedWrite) synchronized(fragments) {
                     if (fragments.size >= 8 && !fragments.containsKey(device)) false else {
                         val item = fragments.getOrPut(device) { id to PhoneGattFragments() }
@@ -271,7 +314,11 @@ internal class PhoneRadio(private val context: Context) {
                 reply.addServiceData(ParcelUuid(frame.name), frame.allianceName(id, name))
             } else reply.addServiceData(ParcelUuid(frame.hinge), frame.beacon(pin, name))
             val adCallback = object : AdvertiseCallback() {
+                override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+                    if (legacy) phase("advertising")
+                }
                 override fun onStartFailure(errorCode: Int) {
+                    if (legacy) phase("advertising_failed", status = errorCode)
                     onError(if (legacy) "互传联盟广播不可用" else "蓝牙广播不可用，可使用同一 Wi-Fi")
                 }
             }

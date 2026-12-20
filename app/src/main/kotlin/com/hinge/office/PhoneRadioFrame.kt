@@ -66,6 +66,9 @@ internal class PhoneRadioKey {
     }.generateKeyPair()
     private fun encode(data: ByteArray) = Base64.getEncoder().encodeToString(data)
     private fun decode(data: String) = Base64.getDecoder().decode(data)
+    // Android encoders may wrap a long Base64 field at column 76. Keep the
+    // strict decoder and canonical public-key checks for everything else.
+    private fun wrapped(text: String) = text.replace("\r", "").replace("\n", "")
     private val publicKey = encode(pair.public.encoded)
 
     fun status(pin: String, alliance: Boolean, name: String = ""): ByteArray = JSONObject().apply {
@@ -107,7 +110,7 @@ internal class PhoneRadioKey {
     fun write(status: JSONObject, pin: String, group: DirectGroup, port: Int,
               legacyMac: String? = null, senderId: String = ""): ByteArray {
         require(status.getInt("state") == 0 && port in 1024..65535)
-        val secret = shared(status.getString("key"))
+        val secret = shared(status.getString("key").let { if (legacyMac == null) it else wrapped(it) })
         val output = JSONObject().put("key", publicKey)
         if (legacyMac == null) {
             require(status.getString("pin") == pin)
@@ -124,16 +127,27 @@ internal class PhoneRadioKey {
         return output.toString().toByteArray().also { require(it.size <= 512) }
     }
 
-    fun read(bytes: ByteArray, pin: String, alliance: Boolean): PhoneInvitation {
+    fun read(bytes: ByteArray, pin: String, alliance: Boolean, rejected: (String) -> Unit = {}): PhoneInvitation {
         require(bytes.size in 1..512)
         val data = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
-        val secret = shared(data.getString("key"))
         if (alliance) {
-            fun field(key: String) = legacy(secret, decode(data.getString(key)), Cipher.DECRYPT_MODE)
-                .decodeToString(throwOnInvalidSequence = true)
-            require(PhoneRadioFrame.realAddress(field("mac")))
-            return PhoneInvitation(DirectGroup(field("ssid"), field("psk")), data.getInt("port"), true)
+            var step = if (data.has("key")) "invite_key" else "invite_missing_key"
+            try {
+                val secret = shared(wrapped(data.getString("key")))
+                fun field(key: String) = legacy(secret, decode(wrapped(data.getString(key))), Cipher.DECRYPT_MODE)
+                    .decodeToString(throwOnInvalidSequence = true)
+                step = "invite_address"
+                require(PhoneRadioFrame.realAddress(field("mac")))
+                step = "invite_group"
+                val group = DirectGroup(field("ssid"), field("psk"))
+                step = "invite_port"
+                return PhoneInvitation(group, data.getInt("port"), true)
+            } catch (e: Exception) {
+                rejected(step)
+                throw e
+            }
         }
+        val secret = shared(data.getString("key"))
         val plain = hinge(secret, pin, decode(data.getString("iv")), decode(data.getString("data")), Cipher.DECRYPT_MODE)
         val body = JSONObject(String(plain, Charsets.UTF_8))
         return PhoneInvitation(DirectGroup(body.getString("ssid"), body.getString("psk")), body.getInt("port"), false)

@@ -38,7 +38,7 @@ internal fun ClipboardSyncContent(enabled: Boolean, saving: Boolean,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             AppearanceCard {
-                OriginalRow("无线 ADB", "前往连接", "Symbols.adb_rounded", action = openAdb,
+                OriginalRow("无线 ADB", "前往连接", "Symbols.adb_rounded", action = appearanceAction(openAdb),
                     titleStyle = MaterialTheme.typography.bodyLarge, endPadding = 16.dp)
             }
         }

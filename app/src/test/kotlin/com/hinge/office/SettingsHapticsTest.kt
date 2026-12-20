@@ -274,13 +274,16 @@ class SettingsHapticsTest {
             compose.runOnIdle { dark = night }
             val actions = listOf("扫码配对", "配对码配对")
             compose.onNodeWithText(actions.first()).performScrollTo()
+            capture("clipboard-$scale-$night")
             val (qr, code) = actions.map { label ->
                 val layouts = mutableListOf<TextLayoutResult>()
                 compose.onNodeWithText(label, useUnmergedTree = true)
                     .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
                 val layout = layouts.single()
-                assertFalse("$label at $scale", layout.hasVisualOverflow)
-                if (scale <= 1.5f) assertEquals("$label at $scale", 1, layout.lineCount)
+                val detail = "$label at $scale, ${layout.size} within ${layout.layoutInput.constraints}, " +
+                    "paragraph ${layout.multiParagraph.width} × ${layout.multiParagraph.height}"
+                assertFalse(detail, layout.hasVisualOverflow)
+                if (scale <= 1.5f) assertEquals(detail, 1, layout.lineCount)
                 assertEquals(scale, layout.layoutInput.density.fontScale, .01f)
                 compose.onNodeWithText(label).assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().boundsInRoot
             }
@@ -289,7 +292,6 @@ class SettingsHapticsTest {
             assertEquals(qr.bottom, code.bottom, 1f)
             assertEquals(qr.width, code.width, 1f)
             assertTrue(qr.height >= 48f && code.height >= 48f)
-            capture("clipboard-$scale-$night")
         }
     }
 }

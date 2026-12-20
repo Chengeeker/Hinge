@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using Hinge.Core;
+using Hinge.Platform;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -34,7 +35,6 @@ public sealed partial class MainWindow
         using var lifetime = new CancellationTokenSource();
         var cancellation = lifetime.Token;
         bool preview = ReadPreviewChoice();
-        bool installed = File.Exists(Path.Combine(AppContext.BaseDirectory, "Uninstall-Hinge.ps1"));
         static Grid Pair(FrameworkElement left, FrameworkElement right, double gap, bool label = false)
         {
             var row = new Grid { ColumnSpacing = gap };
@@ -157,7 +157,7 @@ public sealed partial class MainWindow
                 else
                 {
                     feedback.Text = latest.Version;
-                    var download = latest.Download(installed);
+                    var download = latest.Download(DesktopInstallation.IsInstalled());
                     offer = download ?? latest.ReleasePage;
                     ShowOffer(true);
                     visit.Content = download == null ? "查看发行页" : "下载更新";

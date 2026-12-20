@@ -246,6 +246,15 @@ class SettingsHapticsTest {
         assertTrue(text.zipWithNext().all { (above, below) -> above.bottom < below.top })
         assertEquals(1, text.map { it.left }.distinct().size)
         capture("settings-sms")
+        val titleLayouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(titles[3], useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(titleLayouts)) }
+        val layout = titleLayouts.single()
+        assertFalse(layout.hasVisualOverflow)
+        if (layout.lineCount == 2) {
+            val breakAt = layout.getLineStart(1)
+            assertTrue("Unbalanced compatibility label at $breakAt", breakAt in 4..(titles[3].length - 4))
+        }
         compose.onNodeWithText(titles.last()).performClick()
         compose.runOnIdle { assertEquals(listOf("notifications", "app"), calls) }
     }

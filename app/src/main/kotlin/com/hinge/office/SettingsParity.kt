@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -80,6 +81,7 @@ internal fun SmsPermissionsCard(
             "Symbols.perm_media_rounded", "mms")
         OriginalRow("短信通知读取（兼容模式）", "用于厂商系统拦截短信广播时，从短信应用通知中取得新消息",
             "Symbols.notifications_active_rounded", iconColor = iconColor,
+            titleStyle = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Heading),
             action = if (loading || notificationAccess) null else openNotificationSettings,
             trailing = { Text(if (loading) "检查中…" else if (notificationAccess) "已开启" else "去开启") })
         OriginalRow("打开应用权限设置", icon = "Symbols.settings_rounded", iconColor = iconColor,

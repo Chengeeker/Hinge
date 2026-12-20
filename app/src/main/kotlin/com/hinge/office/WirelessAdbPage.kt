@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -34,15 +35,16 @@ internal fun WirelessAdbPage(model: HingeModel) {
 @Composable
 private fun PairingActions(supported: Boolean, pair: (Boolean) -> Unit) {
     val gap = 8.dp
-    val inset = 8.dp
+    val side = 4.dp
+    val vertical = 8.dp
     val iconSize = 20.dp
     val qrLabel = "扫码配对"
     val codeLabel = "配对码配对"
-    val padding = PaddingValues(inset)
-    val style = MaterialTheme.typography.labelLarge
+    val padding = PaddingValues(horizontal = side, vertical = vertical)
+    val style = MaterialTheme.typography.labelLarge.copy(lineBreak = LineBreak.Heading)
     val measurer = rememberTextMeasurer(cacheSize = 2)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val available = ((maxWidth - gap) / 2 - inset * 2).coerceAtLeast(1.dp)
+        val available = ((maxWidth - gap) / 2 - side * 2).coerceAtLeast(1.dp)
         val limit = Constraints(maxWidth = with(LocalDensity.current) { available.roundToPx() })
         val qr = measurer.measure(qrLabel, style, constraints = limit)
         val code = measurer.measure(codeLabel, style, constraints = limit)
@@ -50,9 +52,9 @@ private fun PairingActions(supported: Boolean, pair: (Boolean) -> Unit) {
         val labelHeight = with(LocalDensity.current) { maxOf(qr.size.height, code.size.height).toDp() }
         val qrWidth = with(LocalDensity.current) { qr.size.width.toDp() } + 2.dp
         val codeWidth = with(LocalDensity.current) { code.size.width.toDp() } + 2.dp
-        val showIcons = maxOf(qrWidth, codeWidth) + iconSize + gap <= available
+        val showIcons = maxOf(qrWidth, codeWidth) + iconSize + gap + 8.dp <= available
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-            val button = Modifier.weight(1f).heightIn(min = labelHeight + inset * 2)
+            val button = Modifier.weight(1f).heightIn(min = labelHeight + vertical * 2)
             HingeFilledButton(onClick = { pair(true) }, modifier = button, enabled = supported, contentPadding = padding) {
                 if (showIcons) {
                     HIcon("Symbols.qr_code_scanner_rounded", size = iconSize)

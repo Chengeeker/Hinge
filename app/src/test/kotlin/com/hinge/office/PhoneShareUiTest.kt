@@ -381,6 +381,22 @@ class PhoneShareUiTest {
         }
     }
 
+    @Test fun temporaryAddressExcludesAutofillOnlyWhileVisible() {
+        var visible by mutableStateOf(false)
+        lateinit var owner: android.view.View
+        compose.setContent {
+            owner = androidx.compose.ui.platform.LocalView.current
+            MaterialTheme { if (visible) DirectAddressField("") {} }
+        }
+        val original = compose.runOnIdle { owner.importantForAutofill }
+        compose.runOnIdle { visible = true }
+        compose.runOnIdle {
+            assertEquals(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS, owner.importantForAutofill)
+            visible = false
+        }
+        compose.runOnIdle { assertEquals(original, owner.importantForAutofill) }
+    }
+
     @Test fun temporaryVendorAddressStaysWithTheActiveGroupAndReselectionKeepsTheFiles() {
         val model = HingeModel(org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
         val phone = model.phone

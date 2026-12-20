@@ -8,6 +8,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -33,7 +34,7 @@ class PhoneVivoVersionTest {
     @Test(timeout = 12_000) fun lateSupportedReplyIsConsumedBeforeTheReceipt() =
         exchange(after = { control, _ ->
             control.send("ack", 0, version, JSONObject().put("version", 1))
-        }, accepted = true)
+        }, replyPhase = "send_version_ack", accepted = true)
 
     @Test(timeout = 12_000) fun silentOtherPeersStillWaitForTheirReply() =
         exchange(nativeVivo = false, before = { control ->
@@ -53,9 +54,21 @@ class PhoneVivoVersionTest {
         })
         exchange(after = { control, id ->
             control.send("action", 99, "status", JSONObject().put("taskId", id).put("type", 3))
-        })
+        }, replyPhase = "send_status_other")
         exchange(before = { it.send("ack", 0, version, JSONObject().put("version", 1)) },
             after = { control, _ -> control.send("ack", 0, version, JSONObject().put("version", 2)) })
+    }
+
+    @Test(timeout = 12_000) fun statusWithoutDownloadCannotMarkFilesSavedOrAcknowledgeTheWrongRequest() {
+        exchange(before = { it.send("ack", 0, version, JSONObject().put("version", 1)) },
+            after = { control, id ->
+                control.send("ack", 2, "sendRequest")
+                control.send("action", 99, "status", JSONObject().put("taskId", id).put("type", 1))
+            }, replyPhase = "send_status_1")
+        exchange(before = { it.send("ack", 0, version, JSONObject().put("version", 1)) },
+            after = { control, _ ->
+                control.send("action", 99, "status", JSONObject().put("taskId", "wrong").put("type", 1))
+            })
     }
 
     @Test(timeout = 5_000) fun onlySilenceAtAFrameBoundaryIsOptional() {
@@ -89,13 +102,15 @@ class PhoneVivoVersionTest {
 
     private fun exchange(
         nativeVivo: Boolean = true,
-        before: (AllianceHttp) -> Unit = {},
+        before: ((AllianceHttp) -> Unit)? = null,
         after: ((AllianceHttp, String) -> Unit)? = null,
+        replyPhase: String? = null,
         accepted: Boolean = false,
     ) = runBlocking<Unit> {
         val cert = HeldCertificate.Builder().commonName("MTA test").ecdsa256().build()
         val identity = PhoneTls(cert.keyPair.private, cert.certificate)
         val phases = mutableListOf<String>()
+        val acknowledged = CompletableDeferred<Unit>()
         val bytes = byteArrayOf(1, 2, 3)
         val files = listOf(mapOf("name" to "a.bin", "sizeBytes" to bytes.size.toLong()))
         val opened = AtomicBoolean()
@@ -106,7 +121,10 @@ class PhoneVivoVersionTest {
                     PhoneAllianceWire.send(listener, identity, "Guest", "abcdef0123456789", files, {
                         opened.set(true)
                         bytes.inputStream()
-                    }, { it == loopback }, nativeVivo = nativeVivo, phase = { phases += it }) { _, _, file ->
+                    }, { it == loopback }, nativeVivo = nativeVivo, phase = {
+                        phases += it
+                        if (it == "send_manifest_ack") acknowledged.complete(Unit)
+                    }) { _, _, file ->
                         if (file != null) saved.set(true)
                     }
                 }
@@ -119,15 +137,19 @@ class PhoneVivoVersionTest {
                 val negotiation = control.receive()
                 assertTrue(negotiation.isAction(version))
                 assertEquals(1, negotiation.body.getJSONArray("versions").getInt(0))
-                before(control)
+                before?.invoke(control)
                 if (after != null) {
                     val offer = control.receive()
                     assertTrue(offer.isAction("sendRequest"))
+                    assertEquals(1, offer.index)
                     assertFalse(opened.get())
                     val id = offer.body.getString("taskId")
+                    assertTrue(id.matches(Regex("[0-9a-f]{32}")))
+                    assertEquals(id, offer.body.getString("id"))
                     after(control, id)
                     if (accepted) {
                         control.send("ack", offer.index, offer.action)
+                        withTimeout(2_000) { acknowledged.await() }
                         connect().use { data ->
                             val archive = AllianceHttp(data, true).download(id).readBytes()
                             ZipInputStream(archive.inputStream()).use { zip ->
@@ -145,8 +167,12 @@ class PhoneVivoVersionTest {
                 assertEquals(accepted, opened.get())
                 assertEquals(accepted, saved.get())
                 val expected = mutableListOf("send_control", "send_secure", "send_version")
-                if (after != null) expected += "send_manifest"
-                if (accepted) expected += listOf("send_download", "send_archive")
+                if (after != null) {
+                    if (nativeVivo) expected += if (before == null) "send_version_silent" else "send_version_ack"
+                    expected += listOf("send_manifest", "send_manifest_sent")
+                }
+                if (replyPhase != null) expected += replyPhase
+                if (accepted) expected += listOf("send_manifest_ack", "send_download", "send_archive", "send_status_1")
                 assertEquals(expected, phases)
             }
         }

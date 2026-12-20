@@ -437,7 +437,9 @@ import androidx.compose.ui.unit.dp
                     PhoneStage.Waiting -> {
                         PhoneTitle(share.peer)
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (share.code.isNotBlank()) {
+                        if (share.waitingForAlliance) {
+                            Text("请对方点「接收」。如果没有弹窗，请下拉通知栏查看系统互传请求。")
+                        } else if (share.code.isNotBlank()) {
                             Text("请对方在手机上点「接收」。")
                             Verification(share.code)
                         }

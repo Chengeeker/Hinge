@@ -93,6 +93,7 @@ internal class PhoneShare(
     private var committingIndex: Int? = null
     private var receiverId: String? = null
     private var allianceSend = false
+    val waitingForAlliance get() = stage == PhoneStage.Waiting && allianceSend
     private var addressRequest by mutableStateOf<CompletableDeferred<String>?>(null)
     val needsAddress get() = stage == PhoneStage.Connecting && addressRequest != null
     private var desktopSend = false

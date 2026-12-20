@@ -154,7 +154,9 @@ internal object PhoneAllianceWire {
             // Native vivo can wait for sendRequest without replying to v1. Only silence
             // is optional. A refusal, partial frame or explicit disagreement still fails.
             if (optionalVersionAck) {
-                control.receiveBefore(System.nanoTime() + 1_500_000_000L)?.checkVivoVersion()
+                val reply = control.receiveBefore(System.nanoTime() + 1_500_000_000L)
+                reply?.checkVivoVersion()
+                phase(if (reply == null) "send_version_silent" else "send_version_ack")
             } else control.awaitAck("versionNegotiation")
             beforeOffer()
             if (!selected(raw)) throw IOException("对方网络地址已变化")
@@ -166,10 +168,12 @@ internal object PhoneAllianceWire {
                 .put("mimeType", mime).put("fileCount", offer.count).put("totalSize", offer.total)
             if (wlan) request.put("wlan", true).put("number", offer.count.toString())
             tls.soTimeout = 0
+            val manifestIndex = if (wlan) 2 else 1
             phase("send_manifest")
-            control.send("action", if (wlan) 2 else 1, "sendRequest", request)
+            control.send("action", manifestIndex, "sendRequest", request)
+            phase("send_manifest_sent")
             coroutineScope {
-                val result = async(Dispatchers.IO) { control.awaitStatus(id, optionalVersionAck) }
+                val result = async(Dispatchers.IO) { control.awaitStatus(id, optionalVersionAck, manifestIndex, phase) }
                 // A refused/cancelled batch must also interrupt an accept or a blocked ZIP write.
                 result.invokeOnCompletion { cause -> if (cause != null) stop() }
                 try {
@@ -221,15 +225,24 @@ internal object PhoneAllianceWire {
         }
     }
 
-    private fun AllianceHttp.awaitStatus(id: String, nativeVivo: Boolean) {
+    private fun AllianceHttp.awaitStatus(id: String, nativeVivo: Boolean, manifestIndex: Int, phase: (String) -> Unit) {
         repeat(16) {
             val message = receive()
-            if (nativeVivo && message.action.equals("versionNegotiation", true)) message.checkVivoVersion()
+            if (nativeVivo && message.action.equals("versionNegotiation", true)) {
+                message.checkVivoVersion()
+                phase("send_version_ack")
+            }
+            if (message.kind == "ack" && message.index == manifestIndex && message.action.equals("sendRequest", true))
+                phase("send_manifest_ack")
             if (message.kind == "action") {
                 send("ack", message.index, message.action)
                 if (message.isAction("status")) {
                     val body = message.body
                     if (body.optString("taskId", body.optString("id")) != id) incompatible()
+                    // This records the peer's report only. Publication still requires a completed download.
+                    body.optString("type").toIntOrNull()?.let {
+                        phase(if (it == 1) "send_status_1" else "send_status_other")
+                    }
                     if (body.optInt("type") == 1) return
                     throw IOException("对方未接收本次分享")
                 }

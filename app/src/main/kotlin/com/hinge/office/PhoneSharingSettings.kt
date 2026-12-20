@@ -15,6 +15,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalAutofillManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
@@ -58,6 +60,20 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
 }
 
 @Composable internal fun DirectAddressField(address: String, change: (String) -> Unit) {
+    // This temporary identifier is not a login. Some OEMs otherwise put a
+    // password-save dialog over the system Bluetooth consent sheet.
+    val view = LocalView.current
+    val autofill = LocalAutofillManager.current
+    if (Build.VERSION.SDK_INT >= 26) {
+        DisposableEffect(view, autofill) {
+            val previous = view.importantForAutofill
+            view.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            onDispose {
+                runCatching { autofill?.cancel() }
+                view.importantForAutofill = previous
+            }
+        }
+    }
     val complete = address.count { it != ':' } >= 12
     val invalid = complete && directOwnerMac(address) == null
     OutlinedTextField(address, { value ->

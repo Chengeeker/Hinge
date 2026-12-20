@@ -31,6 +31,7 @@ internal fun phoneTileStatus(stage: PhoneStage?, remaining: Long, count: Int, ra
             else -> "可见 $minutes 分钟"
         })
         PhoneStage.Connecting -> PhoneTileStatus(true, "正在连接")
+        PhoneStage.ConfirmLink -> PhoneTileStatus(true, "待确认直连")
         PhoneStage.Confirm -> PhoneTileStatus(true, "待确认接收")
         PhoneStage.Receiving -> PhoneTileStatus(true, "正在接收")
         else -> PhoneTileStatus(false, "已关闭")
@@ -45,7 +46,7 @@ internal object PhoneTileSession {
     var count by mutableIntStateOf(0)
     var radio by mutableStateOf(false)
     private var owner = WeakReference<HingeModel>(null)
-    val busy get() = receiver?.stage in setOf(PhoneStage.Connecting, PhoneStage.Confirm, PhoneStage.Receiving)
+    val busy get() = receiver?.stage in setOf(PhoneStage.ConfirmLink, PhoneStage.Connecting, PhoneStage.Confirm, PhoneStage.Receiving)
     fun attach(model: HingeModel) { owner = WeakReference(model) }
     fun detach(model: HingeModel) { if (owner.get() === model) owner.clear() }
     fun isShowing(share: PhoneShare): Boolean = owner.get()?.let { it.foreground && it.tilePanel === share } == true

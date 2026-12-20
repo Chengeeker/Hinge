@@ -389,7 +389,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     }
     val nearby = PhoneTileSession.receiver
     LaunchedEffect(nearby, nearby?.stage, model.foreground) {
-        if (model.foreground && nearby?.stage == PhoneStage.Confirm) model.tilePanel = nearby
+        if (model.foreground && (nearby?.stage == PhoneStage.Confirm || nearby?.stage == PhoneStage.ConfirmLink)) model.tilePanel = nearby
     }
     val panel = model.tilePanel
     LaunchedEffect(panel, panel?.stage) {

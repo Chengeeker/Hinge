@@ -2,7 +2,7 @@
 
 [v3.11.2](https://github.com/Chengeeker/Hinge/releases/tag/v3.11.2) 同时提供 Android **3.11.2（248）** 和 Windows **3.4.1**。两端各自维护版本号，下载时请以附件名中的平台与版本为准。
 
-当前主线为 Android **3.13.10（263）** 和 Windows **3.6.6**，尚未发布。
+当前主线为 Android **3.13.11（264）** 和 Windows **3.6.6**，尚未发布。
 
 Android 主应用自带待命功能。可选的[待命助手](https://github.com/Chengeeker/Hinge-Xposed) 独立发布。本次主应用沿用待命协议 1。
 

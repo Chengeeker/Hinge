@@ -64,6 +64,9 @@ internal class DirectAttempt(val group: DirectGroup, val hosting: Boolean) {
         accepted && !hosting && established == null && current == null
 }
 
+internal fun directHostMac(owner: String?, groupBssid: String?) =
+    directOwnerMac(owner) ?: directOwnerMac(groupBssid)
+
 internal fun directOwnerMac(raw: String?): String? {
     val mac = raw?.lowercase() ?: return null
     if (!mac.matches(Regex("[0-9a-f]{2}(:[0-9a-f]{2}){5}")) ||
@@ -198,7 +201,12 @@ internal class PhoneDirect(context: Context) : Closeable {
                     }
                     val owner = status.groupOwnerAddress as? Inet4Address
                     val path = identity.iface?.takeIf { it.isNotBlank() }?.let { iface ->
-                        withContext(Dispatchers.IO) { DirectPath.read(iface, group.owner?.deviceAddress) }
+                        // Wi-Fi Direct R2 can expose a session-scoped group address even
+                        // when the system redacts this phone's device address.
+                        val bssid = if (request.hosting && Build.VERSION.SDK_INT >= 36)
+                            runCatching { group.groupOwnerBssid?.toString() }.getOrNull() else null
+                        val mac = directHostMac(group.owner?.deviceAddress, bssid)
+                        withContext(Dispatchers.IO) { DirectPath.read(iface, mac) }
                     }
                     // On the host the framework may redact the owner IP and MAC.
                     if (path != null && (request.hosting || (owner != null && path.accepts(owner)))) {

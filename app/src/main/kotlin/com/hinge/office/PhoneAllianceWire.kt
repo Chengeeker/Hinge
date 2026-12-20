@@ -41,6 +41,9 @@ import org.json.JSONObject
  * Each batch has a new listener, a random download token and its own first-use certificate pin.
  */
 internal object PhoneAllianceWire {
+    // Only these fixed stage names may enter device diagnostics.
+    enum class Phase { Control, Secure, Upgrade, Manifest, Download, Archive }
+
     private fun incompatible(): Nothing = throw IOException("对方的互传协议版本或文件格式暂不兼容")
 
     private class Session(private val owner: Job) {
@@ -213,28 +216,34 @@ internal object PhoneAllianceWire {
         host: InetAddress, port: Int, network: Network?,
         decide: (sender: String, first: PhoneItem, count: Int, total: Long) -> Boolean,
         directory: (PhoneItem) -> File,
+        phase: (Phase) -> Unit = {},
         progress: (index: Int, item: PhoneItem, bytes: Long, saved: File?) -> Unit,
     ): Boolean {
         if (host !is Inet4Address || !host.isSiteLocalAddress || port !in 1024..65535 ||
             NetworkInterface.getByInetAddress(host) != null) throw IOException("无效的互传网络地址")
-        return receiveOnRoute(host, port, { network?.socketFactory?.createSocket() ?: Socket() }, decide, directory, progress)
+        return receiveOnRoute(host, port, { network?.socketFactory?.createSocket() ?: Socket() }, decide, directory, phase, progress)
     }
 
     // Only the caller's selected route is used. Tests supply connected loopback addresses.
     internal suspend fun receiveOnRoute(
         host: InetAddress, port: Int, newSocket: () -> Socket,
         decide: (String, PhoneItem, Int, Long) -> Boolean, directory: (PhoneItem) -> File,
+        phase: (Phase) -> Unit = {},
         progress: (Int, PhoneItem, Long, File?) -> Unit,
     ): Boolean = transfer {
         fun connect() = watch(newSocket()).apply { connect(InetSocketAddress(host, port), 8_000) }
+        phase(Phase.Control)
         val raw = connect()
         val probe = if (port < 65535) runCatching {
             watch(DatagramSocket(InetSocketAddress(raw.localAddress, port + 1)))
         }.getOrNull() else null
+        phase(Phase.Secure)
         firstContact(raw).use { tls ->
             val pin = DesktopClientIdentity.fingerprint(tls.session.peerCertificates.first().encoded)
             val control = AllianceHttp(tls, true)
+            phase(Phase.Upgrade)
             control.upgrade()
+            phase(Phase.Manifest)
             val message = control.offer(probe, host)
             probe?.close()
             val data = message.body
@@ -252,9 +261,11 @@ internal object PhoneAllianceWire {
             }
             pulse()
             try {
+                phase(Phase.Download)
                 PhoneTls.connect(connect(), pin).use { download ->
                     download.soTimeout = 45_000
                     val input = AllianceHttp(download, true).download(id)
+                    phase(Phase.Archive)
                     AllianceArchive.receive(input, offer, directory, ::pulse, progress)
                 }
             } catch (e: Exception) {

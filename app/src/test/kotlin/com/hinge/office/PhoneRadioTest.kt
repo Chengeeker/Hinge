@@ -133,6 +133,38 @@ class PhoneRadioTest {
         }
     }
 
+    private fun originalInvite() = JSONObject().put("id", "1a2b").put("ssid", group.name)
+        .put("psk", group.password).put("mac", mac).put("port", port)
+
+    @Test fun originalInvitationIsOnlyAPendingRequestOnTheVendorCharacteristic() {
+        val receiver = PhoneRadioKey()
+        val data = originalInvite().toString().toByteArray()
+        val pending = receiver.readVendorOffer(data)
+        assertTrue(pending.alliance)
+        assertTrue(pending.needsLinkConsent)
+        assertEquals(group, pending.group)
+        assertEquals(port, pending.port)
+        assertThrows(Exception::class.java) { receiver.read(data, pin, false) }
+        assertThrows(Exception::class.java) { receiver.read(data, "", true) }
+        assertThrows(IllegalArgumentException::class.java) { PhoneInvitation(group, port, false, true) }
+        val keyed = PhoneRadioKey().write(json(receiver.status("", true)), "", group, port, mac, "ab01")
+        assertFalse(receiver.readVendorOffer(keyed).needsLinkConsent)
+    }
+
+    @Test fun invalidOrMixedFormatsCannotBecomeOriginalInvitations() {
+        val receiver = PhoneRadioKey()
+        for ((name, value) in listOf("key" to "", "key" to JSONObject.NULL, "key" to "invalid",
+            "iv" to "x", "pin" to pin, "data" to "x", "wlan" to true, "port" to 80, "port" to 65536,
+            "ssid" to "home-wifi", "psk" to "tooShort\n", "mac" to "02:00:00:00:00:00")) {
+            val bytes = originalInvite().put(name, value).toString().toByteArray()
+            assertThrows(Exception::class.java) { receiver.readVendorOffer(bytes) }
+        }
+        for (field in listOf("ssid", "mac", "port", "psk")) {
+            val bytes = originalInvite().apply { remove(field) }.toString().toByteArray()
+            assertThrows(Exception::class.java) { receiver.readVendorOffer(bytes) }
+        }
+    }
+
     @Test fun legacySenderCannotUseRedactedMacOrPutHingeDataOnTheLegacyTransport() {
         val receiver = PhoneRadioKey()
         val sender = PhoneRadioKey()

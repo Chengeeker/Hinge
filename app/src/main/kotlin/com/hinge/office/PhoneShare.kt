@@ -17,7 +17,7 @@ import androidx.annotation.RequiresApi
 import javax.net.ssl.SSLException
 import kotlin.coroutines.coroutineContext
 
-internal enum class PhoneStage { Idle, Preparing, Choose, Visible, Connecting, Confirm, Waiting, Sending, Receiving, Desktop, Done, Failed }
+internal enum class PhoneStage { Idle, Preparing, Choose, Visible, ConfirmLink, Connecting, Confirm, Waiting, Sending, Receiving, Desktop, Done, Failed }
 
 internal fun desktopShareTargets(ready: List<ShareRow>, recent: List<ShareRow>) =
     (ready + recent).filter { it.text("deviceId").isNotBlank() && !it.text("platform").equals("android", true) }
@@ -80,7 +80,7 @@ internal class PhoneShare(
     var viaShare by mutableStateOf(false)
         private set
     val active get() = stage != PhoneStage.Idle
-    val receiving get() = stage in setOf(PhoneStage.Visible, PhoneStage.Confirm, PhoneStage.Receiving)
+    val receiving get() = stage in setOf(PhoneStage.Visible, PhoneStage.ConfirmLink, PhoneStage.Confirm, PhoneStage.Receiving)
     private var operation: Job? = null
     private var visibilityTimer: Job? = null
     private var decision: CompletableDeferred<Boolean>? = null
@@ -435,10 +435,47 @@ internal class PhoneShare(
         }
     }
 
+    // This decision authorizes one temporary connection only. The actual file
+    // manifest still goes through ask() with a separate decision, never trust.
+    private suspend fun requestLinkConsent(job: Job): Boolean {
+        val answer = CompletableDeferred<Boolean>(job)
+        val until = minOf(deadline, SystemClock.elapsedRealtime() + 30_000L)
+        onUi(job) {
+            if (stage != PhoneStage.Visible || !canListen || !preferences.alliance) answer.complete(false)
+            else {
+                decision = answer
+                confirmDeadline = until
+                stage = PhoneStage.ConfirmLink
+            }
+        }
+        val accepted = withTimeoutOrNull(until - SystemClock.elapsedRealtime()) { answer.await() }
+        answer.complete(false)
+        onUi(job) { if (decision === answer) decision = null }
+        if (accepted == null) throw IOException("连接邀请已过期，请让对方重新发送")
+        return accepted
+    }
+
+    private fun canAcceptLink() = stage == PhoneStage.ConfirmLink && inForeground &&
+        SystemClock.elapsedRealtime() < confirmDeadline &&
+        context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false
+
+    fun decideLink(allow: Boolean) {
+        if (stage != PhoneStage.ConfirmLink) return
+        if (allow && !canAcceptLink()) return
+        decision?.complete(allow)
+    }
+
     @RequiresApi(29)
     private suspend fun receiveDirect(job: Job, identity: PhoneTls, incoming: PhoneInvitation) {
+        if (incoming.needsLinkConsent) {
+            val allow = requestLinkConsent(job)
+            HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to
+                if (allow) "link_allowed" else "link_refused"))
+            if (!allow) return
+        }
         onUi(job) {
             check(canListen && preferences.direct && (!incoming.alliance || preferences.alliance)) { "接收已关闭" }
+            if (incoming.needsLinkConsent) check(canAcceptLink()) { "连接邀请已失效" }
             connection = if (incoming.alliance) "正在连接互传联盟设备" else "正在加入 Wi-Fi 直连"
             stage = PhoneStage.Connecting
         }
@@ -447,7 +484,9 @@ internal class PhoneShare(
             if (incoming.alliance) {
                 PhoneAllianceWire.receive(host, incoming.port, null, { sender, first, count, total ->
                     ask(job, PhoneOffer(sender, listOf(first.copy(size = total))), "", count)
-                }, ::directory) { i, item, count, saved -> progress(job, i, count, saved, true, item) }
+                }, ::directory, phase = { phase ->
+                    HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to "receive_${phase.name.lowercase()}"))
+                }) { i, item, count, saved -> progress(job, i, count, saved, true, item) }
             } else {
                 val socket = Socket()
                 connected(socket) {

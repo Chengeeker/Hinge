@@ -239,7 +239,8 @@ internal class PhoneRadio(private val context: Context) {
             val other = id == frame.offer
             val key = if (other) legacyKeys ?: return false else keys
             val parsed = try {
-                key.read(data, pin, other) { stage -> phase(stage, data.size) }
+                if (other) key.readVendorOffer(data) { stage -> phase(stage, data.size) }
+                else key.read(data, pin, false)
             } catch (e: Exception) {
                 if (other) {
                     phase("invite_invalid", data.size)
@@ -247,7 +248,7 @@ internal class PhoneRadio(private val context: Context) {
                 }
                 return false
             }
-            if (other) phase("invite_parsed", data.size)
+            if (other) phase(if (parsed.needsLinkConsent) "invite_needs_confirmation" else "invite_parsed", data.size)
             if (!completed.compareAndSet(false, true)) return false
             var accepted = false
             try { offer(parsed).also { accepted = it } }

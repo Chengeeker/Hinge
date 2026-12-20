@@ -113,6 +113,7 @@ class PhoneReceiveService : Service() {
             snapshotFlow {
                 val count = lan.size + ble.withoutDuplicates(lan).size
                 val detail = when (share.stage) {
+                    PhoneStage.ConfirmLink -> "点按查看旧版互传邀请，确认后才会连接"
                     PhoneStage.Confirm -> "点按查看文件并确认接收"
                     PhoneStage.Connecting -> "正在建立 Wi-Fi 直连"
                     PhoneStage.Receiving -> "正在接收第 ${share.index + 1} 个文件"
@@ -129,6 +130,7 @@ class PhoneReceiveService : Service() {
                 if (ended) return@collect
                 PhoneTileSession.count = if (stage == PhoneStage.Visible) count else 0
                 val title = when (stage) {
+                    PhoneStage.ConfirmLink -> "有设备请求临时直连"
                     PhoneStage.Confirm -> "收到来自 ${share.peer.take(48)} 的分享请求"
                     PhoneStage.Visible -> "Hinge 互传 · 附近可见"
                     else -> TILE_TITLE
@@ -205,7 +207,7 @@ class PhoneReceiveService : Service() {
             .setSmallIcon(R.drawable.ic_phone_receive)
             .setOngoing(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentTitle(title).setContentText(text)
-            .setSilent(stage != PhoneStage.Confirm)
+            .setSilent(stage != PhoneStage.Confirm && stage != PhoneStage.ConfirmLink)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(PendingIntent.getActivity(this, ID, open, flags))
         if (stage == PhoneStage.Visible) {

@@ -278,7 +278,7 @@ import androidx.compose.ui.unit.dp
     val initialized = model.initialized
     var offline by remember(stage, share.files) { mutableStateOf<String?>(null) }
     val dispatches = if (share.desktopResults.isEmpty()) emptyList() else share.desktopRows(model.history)
-    val inProgress by rememberUpdatedState(stage in setOf(PhoneStage.Confirm, PhoneStage.Waiting, PhoneStage.Connecting,
+    val inProgress by rememberUpdatedState(stage in setOf(PhoneStage.ConfirmLink, PhoneStage.Confirm, PhoneStage.Waiting, PhoneStage.Connecting,
         PhoneStage.Sending, PhoneStage.Receiving, PhoneStage.Desktop))
     LaunchedEffect(stage, model.foreground, initialized, restart, share.shortcut) {
         if (!share.fromTile && initialized && model.foreground) {
@@ -290,6 +290,7 @@ import androidx.compose.ui.unit.dp
         PhoneStage.Preparing -> "正在准备文件"
         PhoneStage.Choose -> "发送到"
         PhoneStage.Visible -> "接收附近文件"
+        PhoneStage.ConfirmLink -> "允许本次直连？"
         PhoneStage.Connecting -> "正在连接"
         PhoneStage.Confirm -> "收到分享请求"
         PhoneStage.Waiting -> "等待对方接收"
@@ -310,7 +311,7 @@ import androidx.compose.ui.unit.dp
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(heading, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            if (stage == PhoneStage.Confirm) TimeRemaining(share.confirmDeadline, "剩余确认时间")
+            if (stage == PhoneStage.Confirm || stage == PhoneStage.ConfirmLink) TimeRemaining(share.confirmDeadline, "剩余确认时间")
             val scroll = rememberScrollState()
             LaunchedEffect(stage) { scroll.scrollTo(0) }
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll),
@@ -346,6 +347,11 @@ import androidx.compose.ui.unit.dp
                             if (!receiveHelp) TextButton(onClick = { receiveHelp = true }) { Text("对方找不到我？") }
                             PhoneRadioPanel(model, true, showHelp = receiveHelp)
                         }
+                    }
+                    PhoneStage.ConfirmLink -> {
+                        Text("附近设备正通过旧版系统互传请求连接。请当面确认对方刚刚点了你的设备。")
+                        Text("临时网络信息未经加密，附近的人可能看到。连接后仍需确认文件才会接收。",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     PhoneStage.Connecting -> {
                         Text(share.connection)
@@ -451,7 +457,10 @@ import androidx.compose.ui.unit.dp
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                if (stage == PhoneStage.Confirm) {
+                if (stage == PhoneStage.ConfirmLink) {
+                    TextButton(onClick = { share.decideLink(false) }) { Text("拒绝") }
+                    HingeFilledButton(onClick = { share.decideLink(true) }) { Text("仅本次连接") }
+                } else if (stage == PhoneStage.Confirm) {
                     TextButton(onClick = { share.decide(false) }) { Text("拒绝") }
                     HingeFilledButton(onClick = { share.decide(true, trust) }) { Text("接收") }
                 } else if (stage == PhoneStage.Done || stage == PhoneStage.Failed) {

@@ -9,12 +9,20 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+
+internal fun directAddressInput(raw: String): String {
+    val text = raw.trim().replace('：', ':').replace('-', ':')
+    if (text.matches(Regex("[0-9a-fA-F]{12}"))) return text.chunked(2).joinToString(":")
+    return text
+}
 
 internal class PhonePreferences(context: Context) {
     private val store = context.getSharedPreferences("phone_direct", Context.MODE_PRIVATE)
@@ -86,8 +94,13 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
                 if (showAddress) {
                     Text("仅当系统隐藏本机 Wi-Fi 直连地址时，才需要填写本机当前 P2P 地址。退出应用进程后清除。",
                         style = MaterialTheme.typography.bodyMedium)
-                    OutlinedTextField(preferences.mac, { preferences.mac = it.trim().take(17) },
-                        label = { Text("本机 P2P MAC 地址") }, singleLine = true,
+                    OutlinedTextField(preferences.mac, { value ->
+                        directAddressInput(value).takeIf { it.length <= 17 }?.let { preferences.mac = it }
+                    }, label = { Text("本机 P2P MAC 地址") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
+                        trailingIcon = {
+                            if (preferences.mac.isNotEmpty()) TextButton(onClick = { preferences.mac = "" }) { Text("清空") }
+                        },
                         isError = preferences.mac.isNotEmpty() && !PhoneRadioFrame.realAddress(preferences.mac),
                         modifier = Modifier.fillMaxWidth())
                 }
@@ -134,7 +147,7 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
     }
     if (prompt) AlertDialog(onDismissRequest = { prompt = false },
         title = { Text("开启互传联盟兼容？") },
-        text = { Text("接收页和互传磁贴会向附近设备广播 Hinge 和设备简称，并尝试加入对方的临时直连组。系统互传没有 Hinge 核对码，请当面确认来源。仅部分机型和协议版本可用。") },
+        text = { Text("接收页和互传磁贴会向附近设备广播 Hinge 和设备简称。旧版设备的临时网络信息可能被附近的人看到，连接前会单独询问。系统互传没有 Hinge 核对码，每批文件都要当面确认来源。仅部分机型和协议版本可用。") },
         confirmButton = { TextButton(onClick = { preferences.enableAlliance(true); prompt = false }) { Text("开启") } },
         dismissButton = { TextButton(onClick = { prompt = false }) { Text("取消") } })
 }

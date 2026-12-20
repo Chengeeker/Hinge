@@ -11,6 +11,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhoneDirectTest {
+    @Test fun acceptCommonKeyboardFormatsWithoutTruncatingInvalidAddresses() {
+        val expected = "02:ab:cd:ef:00:11"
+        assertEquals(expected, directAddressInput(" 02：ab:cd：ef:00：11 "))
+        assertEquals(expected, directAddressInput("02abcdef0011"))
+        assertEquals(expected, directAddressInput("02-ab-cd-ef-00-11"))
+        assertFalse(PhoneRadioFrame.realAddress(directAddressInput("02abcdef001122")))
+        assertFalse(PhoneRadioFrame.realAddress(directAddressInput("020000000000")))
+    }
+
+    @Test fun usePublicGroupAddressOnlyWhenTheDeviceAddressIsUnavailable() {
+        val session = "02:ab:cd:ef:00:11"
+        assertEquals(session, directHostMac(null, session))
+        assertEquals(session, directHostMac("02:00:00:00:00:00", session))
+        assertEquals("02:ab:cd:ef:00:22", directHostMac("02:ab:cd:ef:00:22", session))
+        assertNull(directHostMac("02:00:00:00:00:00", "00:00:00:00:00:00"))
+        assertNull(directHostMac(null, null))
+    }
+
     private val group = DirectGroup("DIRECT-N3-测试设备", "valid test only")
 
     @Test fun temporaryGroupsAreIndependentAndDoNotLogCredentials() {

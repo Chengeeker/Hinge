@@ -54,8 +54,13 @@ internal object PhoneRadioFrame {
             mac.take(2).toInt(16) and 1 == 0
 }
 
-internal class PhoneInvitation(val group: DirectGroup, val port: Int, val alliance: Boolean) {
-    init { require(port in 1024..65535) }
+internal class PhoneInvitation(
+    val group: DirectGroup, val port: Int, val alliance: Boolean, val needsLinkConsent: Boolean = false,
+) {
+    init {
+        require(port in 1024..65535)
+        require(!needsLinkConsent || alliance)
+    }
 }
 
 /** Each receiving window and each outbound invitation uses a fresh P-256 key pair. */
@@ -125,6 +130,31 @@ internal class PhoneRadioKey {
                 .put("mac", field(legacyMac)).put("port", port)
         }
         return output.toString().toByteArray().also { require(it.size <= 512) }
+    }
+
+    /** Only the vendor characteristic accepts the original, keyless MTA invitation.
+     * A keyed message must always pass the keyed parser. Never retry it as plain data.
+     * This returns a pending request, not permission to join a network or receive files.
+     */
+    fun readVendorOffer(bytes: ByteArray, rejected: (String) -> Unit = {}): PhoneInvitation {
+        require(bytes.size in 1..512)
+        val fields = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+        if (fields.has("key")) return read(bytes, "", true, rejected)
+        var step = "original_format"
+        try {
+            require(listOf("iv", "data", "wlan", "pin").none(fields::has))
+            fun text(key: String) = fields.opt(key) as? String ?: throw IllegalArgumentException()
+            step = "original_address"
+            require(PhoneRadioFrame.realAddress(text("mac")))
+            step = "original_group"
+            val group = DirectGroup(text("ssid"), text("psk"))
+            step = "original_port"
+            val port = fields.opt("port")?.toString()?.toIntOrNull() ?: throw IllegalArgumentException()
+            return PhoneInvitation(group, port, alliance = true, needsLinkConsent = true)
+        } catch (e: Exception) {
+            rejected(step)
+            throw e
+        }
     }
 
     fun read(bytes: ByteArray, pin: String, alliance: Boolean, rejected: (String) -> Unit = {}): PhoneInvitation {

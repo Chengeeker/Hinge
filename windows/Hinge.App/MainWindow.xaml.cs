@@ -110,7 +110,6 @@ public sealed partial class MainWindow : Window
     private string _screenFrameRate = "实时渲染帧率：未运行";
     private readonly HashSet<SessionConnection> _observedConnections = new();
     private readonly Dictionary<string, DateTime> _automaticConnectAttempts = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, byte> _manualDisconnectSuppressedDeviceIds = new(StringComparer.OrdinalIgnoreCase);
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _historicalReconnectTimer;
     private CancellationTokenSource? _wirelessAdbClipboardSyncCancellation;
     private CancellationTokenSource? _wirelessAdbRecoveryCancellation;
@@ -4798,8 +4797,7 @@ public sealed partial class MainWindow : Window
     }
 
     private bool IsHistoricalReconnectSuppressed(string? deviceId) =>
-        !string.IsNullOrWhiteSpace(deviceId) &&
-        _manualDisconnectSuppressedDeviceIds.ContainsKey(deviceId);
+        _sessionManager.IsManuallyDisconnected(deviceId);
 
     private void OnClientConnected(object? sender, SessionConnection connection)
     {
@@ -5325,7 +5323,8 @@ public sealed partial class MainWindow : Window
         if (_wirelessAdbRecoveryCancellation is { } recovery &&
             string.Equals(device.DeviceId, WirelessAdbClient.LoadHingeDeviceId(), StringComparison.OrdinalIgnoreCase))
             recovery.Cancel();
-        _manualDisconnectSuppressedDeviceIds[device.DeviceId] = 0;
+        _connectionAttempts.Cancel(device.DeviceId);
+        _sessionManager.DisconnectDevice(device.DeviceId);
         if (_desktopMediaServer is { } server &&
             string.Equals(server.ActiveDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
             server.DisconnectViewer();
@@ -5335,29 +5334,7 @@ public sealed partial class MainWindow : Window
             bleRecovery.Cancellation.Cancel();
         }
         _automaticConnectAttempts.Remove(device.DeviceId);
-        _connectionAttempts.Cancel(device.DeviceId);
         // Do not cancel the shared reconnect timer: other phones are independent.
-
-        var connections = _sessionManager.ActiveConnections
-            .Where(connection => string.Equals(
-                connection.RemoteDeviceId,
-                device.DeviceId,
-                StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-        foreach (var connection in connections)
-        {
-            connection.Dispose();
-        }
-
-        if (connections.Length == 0 &&
-            _activeConnection is { } activeConnection &&
-            string.Equals(
-                activeConnection.RemoteDeviceId,
-                device.DeviceId,
-                StringComparison.OrdinalIgnoreCase))
-        {
-            activeConnection.Dispose();
-        }
 
         _registry.MarkSessionDisconnected(device.DeviceId);
         StatusText.Text = $"已断开 {device.Name}";
@@ -5402,8 +5379,6 @@ public sealed partial class MainWindow : Window
         }
         else if (automatic && _localPairingCode.Length > 0) return;
 
-        // Cancelling a prompt does not undo a previous manual disconnect.
-        if (!automatic) _manualDisconnectSuppressedDeviceIds.TryRemove(device.DeviceId, out _);
         var allowReverse = !device.PairingRequired && _localPairingCode.Length == 0 && !reverseReply;
         if (!_connectionAttempts.TryBegin(device.DeviceId, out var attemptGeneration))
         {
@@ -5436,7 +5411,7 @@ public sealed partial class MainWindow : Window
                 {
                     foreach (var address in addresses)
                     {
-                        if (cts.IsCancellationRequested ||
+                        if (cts.IsCancellationRequested || !_connectionAttempts.IsCurrent(device.DeviceId, attemptGeneration) ||
                             _sessionManager.ConnectionForDevice(device.DeviceId) != null)
                             break;
                         try
@@ -5496,7 +5471,7 @@ public sealed partial class MainWindow : Window
                     if (cts.Token.IsCancellationRequested) break;
                     foreach (var port in new[] { device.SessionPort, Constants.SessionTcpPort }.Distinct())
                     {
-                        if (cts.Token.IsCancellationRequested) break;
+                        if (cts.Token.IsCancellationRequested || !_connectionAttempts.IsCurrent(device.DeviceId, attemptGeneration)) return;
                         try
                         {
                             var direct = await _sessionManager.ConnectToPeerAsync(
@@ -5983,18 +5958,8 @@ public sealed partial class MainWindow : Window
         if (_sessionManager.ConnectionForDevice(peer.DeviceId) is { } selected &&
             !ReferenceEquals(selected, connection)) return;
 
-        // Direct TCP can arrive without the UDP reverse-request marker. Do
-        // the same process-lifetime manual-disconnect check here so an
-        // automatic reconnect cannot bypass the request-level gate.
-        if (IsHistoricalReconnectSuppressed(peer.DeviceId))
-        {
-            if (connection.IsOutbound || !peer.ManualConnect)
-            {
-                connection.Dispose();
-                return;
-            }
-            _manualDisconnectSuppressedDeviceIds.TryRemove(peer.DeviceId, out _);
-        }
+        // A disconnect may have happened while this callback waited for WinUI.
+        if (IsHistoricalReconnectSuppressed(peer.DeviceId)) return;
 
         // 用户主动建立的局域网连接即视为授权。保留 TrustStore 作为底层
         // 兼容层，使通知等现有敏感通道继续沿用信任检查。

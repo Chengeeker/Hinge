@@ -88,6 +88,8 @@ public class SessionConnection : IDisposable
     public bool TargetPairingConfirmed => _targetConfirmed;
     public string? PairingError { get; private set; }
     internal CancellationToken DisconnectedToken => _cts.Token;
+    internal string? IntendedPeerId => RemoteDeviceId ?? _expectedDeviceId;
+    internal Func<SessionPeerInfo, bool, bool>? AdmitPeer { private get; set; }
 
     public event EventHandler<ProtocolFrame>? FrameReceived;
     public event EventHandler<SessionState>? StateChanged;
@@ -474,6 +476,13 @@ public class SessionConnection : IDisposable
                 Dispose();
                 return;
             }
+            // A suppressed automatic dial must not receive a positive ACK.
+            // An eligible manual dial still has to finish normal verification.
+            if (AdmitPeer?.Invoke(peer, false) == false)
+            {
+                Dispose();
+                return;
+            }
             PeerInfo = peer;
             _peerPairingRequired = pairingRequired;
             _requiresConfirmation = confirms;
@@ -538,6 +547,11 @@ public class SessionConnection : IDisposable
         if (PeerInfo == null || Volatile.Read(ref _disposed) != 0 || IsSessionReady) return;
 
         if (!IsPairingAuthenticated) return;
+        if (AdmitPeer?.Invoke(PeerInfo, true) == false)
+        {
+            Dispose();
+            return;
+        }
 
         PairingError = null;
         EstablishedPeer ??= PeerInfo;
@@ -694,6 +708,7 @@ public class SessionManager : IDisposable
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private readonly List<SessionConnection> _connections = new();
+    private readonly Dictionary<string, long> _manualDisconnects = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
 
     public bool IsListening { get; private set; }
@@ -738,6 +753,25 @@ public class SessionManager : IDisposable
             }
             foreach (var connection in previous) connection.Dispose();
         }
+    }
+
+    public bool IsManuallyDisconnected(string? deviceId)
+    {
+        lock (_lock) return !string.IsNullOrWhiteSpace(deviceId) && _manualDisconnects.ContainsKey(deviceId);
+    }
+
+    public void DisconnectDevice(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId)) return;
+        SessionConnection[] closing;
+        lock (_lock)
+        {
+            _manualDisconnects[deviceId] = Stopwatch.GetTimestamp();
+            closing = _connections.Where(connection =>
+                string.Equals(connection.IntendedPeerId, deviceId, StringComparison.OrdinalIgnoreCase)).ToArray();
+            foreach (var connection in closing) _connections.Remove(connection);
+        }
+        foreach (var connection in closing) connection.Dispose();
     }
 
     public void StartListener()
@@ -797,6 +831,7 @@ public class SessionManager : IDisposable
         string? expectedDeviceId = null,
         bool reverseReply = false)
     {
+        long startedAt = Stopwatch.GetTimestamp();
         var matchingIp = NetworkInterfaceHelper.FindMatchingLocalPhysicalAddress(remoteIp);
         if (matchingIp != null)
         {
@@ -805,7 +840,7 @@ public class SessionManager : IDisposable
             {
                 boundClient.Client.Bind(new IPEndPoint(matchingIp, 0));
                 await ConnectWithTimeoutAsync(boundClient, remoteIp, port, cancellationToken);
-                return RegisterConnection(boundClient, isOutbound: true, remotePairingCode: remotePairingCode, manualConnect, expectedDeviceId, reverseReply);
+                return RegisterConnection(boundClient, isOutbound: true, startedAt, remotePairingCode, manualConnect, expectedDeviceId, reverseReply);
             }
             catch
             {
@@ -818,7 +853,7 @@ public class SessionManager : IDisposable
         try
         {
             await ConnectWithTimeoutAsync(client, remoteIp, port, cancellationToken);
-            return RegisterConnection(client, isOutbound: true, remotePairingCode: remotePairingCode, manualConnect, expectedDeviceId, reverseReply);
+            return RegisterConnection(client, isOutbound: true, startedAt, remotePairingCode, manualConnect, expectedDeviceId, reverseReply);
         }
         catch
         {
@@ -856,7 +891,7 @@ public class SessionManager : IDisposable
             try
             {
                 var client = await _listener.AcceptTcpClientAsync(token);
-                RegisterConnection(client, isOutbound: false, remotePairingCode: null);
+                RegisterConnection(client, isOutbound: false, Stopwatch.GetTimestamp(), remotePairingCode: null);
             }
             catch (OperationCanceledException)
             {
@@ -872,6 +907,7 @@ public class SessionManager : IDisposable
     private SessionConnection RegisterConnection(
         TcpClient client,
         bool isOutbound,
+        long startedAt,
         string? remotePairingCode,
         bool manualConnect = false,
         string? expectedDeviceId = null,
@@ -882,6 +918,20 @@ public class SessionManager : IDisposable
         {
             connection = new SessionConnection(client, _localIdentity, isOutbound,
                 _localPairingCode, remotePairingCode, manualConnect, expectedDeviceId, reverseReply);
+            connection.AdmitPeer = (peer, verified) =>
+            {
+                lock (_lock)
+                {
+                    if (!_connections.Contains(connection)) return false;
+                    if (!_manualDisconnects.TryGetValue(peer.DeviceId, out var blockedAt)) return true;
+                    bool manual = isOutbound ? manualConnect : peer.ManualConnect;
+                    if (startedAt <= blockedAt || !manual) return false;
+                    // A prompt, a TCP connection, or a failed code must not undo
+                    // the user's disconnect. Only this verified peer can resume.
+                    if (verified) _manualDisconnects.Remove(peer.DeviceId);
+                    return true;
+                }
+            };
             connection.FrameReceived += (_, frame) =>
                 MessageReceived?.Invoke(this, new SessionMessageEventArgs(frame, connection));
             connection.PeerIdentified += (_, _) => RemoveDuplicateConnections(connection);

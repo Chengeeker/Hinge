@@ -268,6 +268,77 @@ public class PairingAndSessionTests
         Assert.Null(target.ConnectionForDevice("desktop"));
     }
 
+    [Theory]
+    [InlineData(true, "")]
+    [InlineData(false, "")]
+    [InlineData(true, "222222")]
+    [InlineData(false, "222222")]
+    public async Task OnlySuccessfulManualVerificationResumesTheDisconnectedDevice(bool disconnectOnCaller, string code)
+    {
+        var store = new TrustStore(Path.Combine(Path.GetTempPath(), $"resume_{Guid.NewGuid()}.json"));
+        using var target = new SessionManager(new DeviceIdentity { DeviceId = "phone" }, store, 0, code);
+        using var caller = new SessionManager(new DeviceIdentity { DeviceId = "desktop" }, store, 0);
+        using var other = new SessionManager(new DeviceIdentity { DeviceId = "other" }, store, 0);
+        target.StartListener();
+        other.StartListener();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var local = disconnectOnCaller ? caller : target;
+        string id = disconnectOnCaller ? "PHONE" : "DESKTOP";
+        Task<SessionConnection> Dial(string supplied, bool manual) =>
+            caller.ConnectToPeerAsync(IPAddress.Loopback, target.ListeningPort, supplied, timeout.Token,
+                manualConnect: manual, expectedDeviceId: "phone");
+
+        using var independent = await local.ConnectToPeerAsync(IPAddress.Loopback, other.ListeningPort,
+            manualConnect: true, expectedDeviceId: "other");
+        using var initial = await Dial(code, true);
+        while (!independent.IsSessionReady || !initial.IsSessionReady || target.ConnectionForDevice("desktop") == null)
+            await Task.Delay(10, timeout.Token);
+        local.DisconnectDevice(id);
+        while (initial.State != SessionState.Disconnected) await Task.Delay(10, timeout.Token);
+
+        if (code.Length > 0)
+        {
+            using var wrong = await Dial("111111", true);
+            while (wrong.State != SessionState.Disconnected) await Task.Delay(10, timeout.Token);
+            Assert.Null(wrong.EstablishedPeer);
+        }
+        Assert.True(local.IsManuallyDisconnected(id.ToLowerInvariant()));
+        Assert.Null(local.ConnectionForDevice(id));
+        using var automatic = await Dial(code, false);
+        while (automatic.State != SessionState.Disconnected) await Task.Delay(10, timeout.Token);
+        Assert.True(local.IsManuallyDisconnected(id));
+        Assert.Null(local.ConnectionForDevice(id));
+        if (disconnectOnCaller || code.Length > 0) Assert.Null(automatic.EstablishedPeer);
+
+        using var resumed = await Dial(code, true);
+        while (!resumed.IsSessionReady || target.ConnectionForDevice("desktop") == null)
+            await Task.Delay(10, timeout.Token);
+        Assert.Equal(code.Length > 0, resumed.TargetPairingConfirmed);
+        Assert.False(local.IsManuallyDisconnected(id));
+        Assert.Same(independent, local.ConnectionForDevice("other"));
+    }
+
+    [Fact]
+    public async Task ManualHandshakeStartedBeforeDisconnectCannotClearIt()
+    {
+        var store = new TrustStore(Path.Combine(Path.GetTempPath(), $"pending_{Guid.NewGuid()}.json"));
+        using var target = new SessionManager(new DeviceIdentity { DeviceId = "desktop" }, store, 0);
+        target.StartListener();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var socket = new TcpClient();
+        await socket.ConnectAsync(IPAddress.Loopback, target.ListeningPort, timeout.Token);
+        while (target.ActiveConnections.Count == 0) await Task.Delay(10, timeout.Token);
+        var pending = Assert.Single(target.ActiveConnections);
+        target.DisconnectDevice("phone");
+        using var delayed = new SessionConnection(socket, new DeviceIdentity { DeviceId = "phone" },
+            isOutbound: true, manualConnect: true, expectedDeviceId: "desktop");
+        delayed.Start();
+        while (pending.State != SessionState.Disconnected) await Task.Delay(10, timeout.Token);
+        Assert.Null(pending.EstablishedPeer);
+        Assert.True(target.IsManuallyDisconnected("PHONE"));
+        Assert.Null(target.ConnectionForDevice("phone"));
+    }
+
     [Fact]
     public async Task ChangingPairingCodeRevokesOldSessionsAndRequiresNewProof()
     {

@@ -1221,6 +1221,10 @@ public sealed partial class MainWindow : Window
         page.TransferSettings.Click += (_, _) => ContentFrame.Navigate(typeof(TransferSettingsPage));
         page.CloudRelaySettings.Click += (_, _) => ContentFrame.Navigate(typeof(CloudRelaySettingsPage));
         page.WebDavSettings.Click += (_, _) => ContentFrame.Navigate(typeof(WebDavSettingsPage));
+        page.CheckUpdates.Click += CheckUpdates_Click;
+        page.Licenses.Click += (_, _) => ContentFrame.Navigate(typeof(AppDocumentPage), "licenses");
+        page.Privacy.Click += (_, _) => ContentFrame.Navigate(typeof(AppDocumentPage), "privacy");
+        page.About.Click += (_, _) => ContentFrame.Navigate(typeof(AboutPage));
     }
 
     private void ConfigureGameLayoutSettingsPage(GameLayoutSettingsPage page)
@@ -2440,12 +2444,6 @@ public sealed partial class MainWindow : Window
         page.ImportBackground.Click += ImportBackground_Click;
         page.ClearBackground.Click += ClearBackground_Click;
         page.BackToSettings.Click += HeaderBackButton_Click;
-    }
-
-    private void ShowAboutPage()
-    {
-        ContentFrame.Navigate(typeof(AboutPage));
-        PageTitle.Text = "关于应用";
     }
 
     private void HeaderBackButton_Click(object sender, RoutedEventArgs e)
@@ -5781,14 +5779,6 @@ public sealed partial class MainWindow : Window
                 break;
             case "settings":
                 NavigateTo("设置", 0);
-                break;
-            case "about":
-                ShowAboutPage();
-                break;
-            case "licenses":
-            case "privacy":
-                ContentFrame.Navigate(typeof(AppDocumentPage), tag);
-                PageTitle.Text = tag == "privacy" ? "隐私政策" : "开放源代码许可";
                 break;
             case "transfers":
                 NavigateTo("设备操作", 0);

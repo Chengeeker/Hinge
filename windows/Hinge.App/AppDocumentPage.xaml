@@ -1,4 +1,4 @@
-<Page
+<Page xmlns:local="using:Hinge.App"
     x:Class="Hinge.App.AppDocumentPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
@@ -8,11 +8,19 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <TextBlock x:Name="Heading" Style="{StaticResource HingePageTitleStyle}" TextWrapping="Wrap"
-            AutomationProperties.HeadingLevel="Level1" />
-        <ComboBox x:Name="Component" Grid.Row="1" HorizontalAlignment="Stretch"
+        <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+            <local:HandCursorButton AutomationProperties.AutomationId="AppDocumentPage.BackToSettingsButton"
+                AutomationProperties.Name="返回设置" ToolTipService.ToolTip="返回设置"
+                Style="{StaticResource HingeIconButtonStyle}" Click="BackToSettings_Click">
+                <SymbolIcon Symbol="Back" />
+            </local:HandCursorButton>
+            <TextBlock x:Name="Heading" Grid.Column="1" Style="{StaticResource HingePageTitleStyle}" TextWrapping="Wrap"
+                AutomationProperties.HeadingLevel="Level1" VerticalAlignment="Center" />
+        </Grid>
+        <ComboBox x:Name="Component" AutomationProperties.AutomationId="AppDocumentPage.Component" Grid.Row="1" HorizontalAlignment="Stretch"
             AutomationProperties.Name="选择组件" Visibility="Collapsed" SelectionChanged="Component_SelectionChanged" />
-        <ListView x:Name="Paragraphs" Grid.Row="2" SelectionMode="None"
+        <ListView x:Name="Paragraphs" AutomationProperties.AutomationId="AppDocumentPage.Paragraphs" Grid.Row="2" SelectionMode="None"
             AutomationProperties.Name="正文" IsItemClickEnabled="False" Padding="0,0,12,24">
             <ListView.ItemContainerStyle>
                 <Style TargetType="ListViewItem">

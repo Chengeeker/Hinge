@@ -40,7 +40,6 @@
                 PaneOpened="AppNavigation_PaneStateChanged"
                 PaneClosed="AppNavigation_PaneStateChanged"
                 DisplayModeChanged="AppNavigation_DisplayModeChanged"
-                ItemInvoked="AppNavigation_ItemInvoked"
                 SelectionChanged="AppNavigation_SelectionChanged">
             <NavigationView.Resources>
                 <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
@@ -107,18 +106,6 @@
             <NavigationView.FooterMenuItems>
                 <local:HandCursorNavigationViewItem Content="设置" AutomationProperties.AutomationId="Navigation.settings" Tag="settings">
                     <local:HandCursorNavigationViewItem.Icon><SymbolIcon Symbol="Setting" /></local:HandCursorNavigationViewItem.Icon>
-                </local:HandCursorNavigationViewItem>
-                <local:HandCursorNavigationViewItem Content="检查更新" AutomationProperties.AutomationId="Navigation.checkUpdates" Tag="checkUpdates" SelectsOnInvoked="False">
-                    <local:HandCursorNavigationViewItem.Icon><SymbolIcon Symbol="Refresh" /></local:HandCursorNavigationViewItem.Icon>
-                </local:HandCursorNavigationViewItem>
-                <local:HandCursorNavigationViewItem Content="开放源代码许可" AutomationProperties.AutomationId="Navigation.licenses" Tag="licenses">
-                    <local:HandCursorNavigationViewItem.Icon><SymbolIcon Symbol="Document" /></local:HandCursorNavigationViewItem.Icon>
-                </local:HandCursorNavigationViewItem>
-                <local:HandCursorNavigationViewItem Content="隐私政策" AutomationProperties.AutomationId="Navigation.privacy" Tag="privacy">
-                    <local:HandCursorNavigationViewItem.Icon><SymbolIcon Symbol="Permissions" /></local:HandCursorNavigationViewItem.Icon>
-                </local:HandCursorNavigationViewItem>
-                <local:HandCursorNavigationViewItem Content="关于应用" AutomationProperties.AutomationId="Navigation.about" Tag="about">
-                    <local:HandCursorNavigationViewItem.Icon><SymbolIcon Symbol="Help" /></local:HandCursorNavigationViewItem.Icon>
                 </local:HandCursorNavigationViewItem>
             </NavigationView.FooterMenuItems>
 

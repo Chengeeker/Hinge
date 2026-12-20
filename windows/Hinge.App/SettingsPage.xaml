@@ -138,6 +138,53 @@
                     </StackPanel>
                 </Border>
             </StackPanel>
+
+            <StackPanel Spacing="12">
+                <TextBlock Text="应用信息" Style="{StaticResource HingeM3SectionHeaderStyle}" Margin="16,0,0,0" />
+                <Border Style="{StaticResource HingeCardStyle}" Padding="0">
+                    <StackPanel>
+                        <local:HandCursorButton x:Name="CheckUpdatesButton" HorizontalAlignment="Stretch"
+                            AutomationProperties.AutomationId="SettingsPage.CheckUpdatesButton" AutomationProperties.Name="检查更新"
+                            Style="{StaticResource HingeM3SettingsRowButtonStyle}">
+                            <Grid Padding="12,8,16,8" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <SymbolIcon Symbol="Refresh" Foreground="{ThemeResource HingeM3PrimaryBrush}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="检查更新" Style="{StaticResource HingeM3TitleMediumStyle}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            </Grid>
+                        </local:HandCursorButton>
+                        <local:HandCursorButton x:Name="LicensesButton" HorizontalAlignment="Stretch"
+                            AutomationProperties.AutomationId="SettingsPage.LicensesButton" AutomationProperties.Name="开放源代码许可"
+                            Style="{StaticResource HingeM3SettingsRowButtonStyle}">
+                            <Grid Padding="12,8,16,8" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <SymbolIcon Symbol="Document" Foreground="{ThemeResource HingeM3PrimaryBrush}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="开放源代码许可" Style="{StaticResource HingeM3TitleMediumStyle}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <SymbolIcon Grid.Column="2" Symbol="Forward" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" VerticalAlignment="Center" />
+                            </Grid>
+                        </local:HandCursorButton>
+                        <local:HandCursorButton x:Name="PrivacyButton" HorizontalAlignment="Stretch"
+                            AutomationProperties.AutomationId="SettingsPage.PrivacyButton" AutomationProperties.Name="隐私政策"
+                            Style="{StaticResource HingeM3SettingsRowButtonStyle}">
+                            <Grid Padding="12,8,16,8" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <SymbolIcon Symbol="Permissions" Foreground="{ThemeResource HingeM3PrimaryBrush}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="隐私政策" Style="{StaticResource HingeM3TitleMediumStyle}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <SymbolIcon Grid.Column="2" Symbol="Forward" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" VerticalAlignment="Center" />
+                            </Grid>
+                        </local:HandCursorButton>
+                        <local:HandCursorButton x:Name="AboutButton" HorizontalAlignment="Stretch"
+                            AutomationProperties.AutomationId="SettingsPage.AboutButton" AutomationProperties.Name="关于应用"
+                            Style="{StaticResource HingeM3SettingsRowButtonStyle}">
+                            <Grid Padding="12,8,16,8" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <SymbolIcon Symbol="Help" Foreground="{ThemeResource HingeM3PrimaryBrush}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="关于应用" Style="{StaticResource HingeM3TitleMediumStyle}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <SymbolIcon Grid.Column="2" Symbol="Forward" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" VerticalAlignment="Center" />
+                            </Grid>
+                        </local:HandCursorButton>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
         </StackPanel>
         </Grid>
     </ScrollViewer>

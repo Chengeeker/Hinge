@@ -20,9 +20,9 @@ public sealed partial class MainWindow
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private async void AppNavigation_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
     {
-        if (args.InvokedItemContainer is not NavigationViewItem { Tag: "checkUpdates" } || _checkingForUpdates) return;
+        if (_checkingForUpdates) return;
         _checkingForUpdates = true;
         try { await ShowUpdateCheckAsync(); }
         catch (Exception) { StatusText.Text = "检查失败"; }
@@ -83,6 +83,7 @@ public sealed partial class MainWindow
         var feedback = Value("正在检查…");
         AutomationProperties.SetLiveSetting(feedback, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         var close = ActionButton("关闭", "Outlined");
+        AutomationProperties.SetAutomationId(close, "UpdateDialog.Close");
         var check = ActionButton("检查更新", "Tonal");
         var visit = ActionButton("下载更新", "Filled");
         visit.Visibility = Visibility.Collapsed;

@@ -28,6 +28,12 @@ public sealed partial class AppDocumentPage : Page
 
     private int _request;
 
+    private void BackToSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (Frame.CanGoBack) Frame.GoBack();
+        else Frame.Navigate(typeof(SettingsPage));
+    }
+
     public AppDocumentPage() => InitializeComponent();
 
     protected override void OnNavigatedTo(NavigationEventArgs e)

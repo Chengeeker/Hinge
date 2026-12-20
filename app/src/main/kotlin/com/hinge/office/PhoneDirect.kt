@@ -57,7 +57,9 @@ internal data class DirectGroup(val name: String, val password: String) {
 // remove the device's current group or cancel another application's negotiation.
 internal data class DirectIdentity(val name: String?, val hosting: Boolean, val iface: String?)
 
-internal class DirectAttempt(val group: DirectGroup, val hosting: Boolean) {
+internal class DirectAttempt(val group: DirectGroup, val hosting: Boolean, val vendor: Boolean = false) {
+    fun canUseCompatibleGroup(supported: () -> Boolean) = hosting && vendor && supported()
+
     var accepted = false
     var established: DirectIdentity? = null
 
@@ -130,9 +132,9 @@ internal class PhoneDirect(context: Context) : Closeable {
     private var attempt: DirectAttempt? = null
     @Volatile private var hostPath: DirectPath? = null
 
-    suspend fun host(vivo: Boolean = false): DirectGroup {
+    suspend fun host(vivo: Boolean = false, vendor: Boolean = false): DirectGroup {
         val group = DirectGroup.fresh(vivo)
-        hostPath = establish(DirectAttempt(group, true)).first
+        hostPath = establish(DirectAttempt(group, true, vendor)).first
         return group
     }
 
@@ -224,13 +226,23 @@ internal class PhoneDirect(context: Context) : Closeable {
             throw IOException("已有 Wi-Fi 直连连接使用中，请稍后重试")
         }
 
-        val config = WifiP2pConfig.Builder()
+        // A legacy-only group may have no public owner address. Use Android's
+        // mixed R1/R2 group for vendor senders while still admitting R1 clients.
+        val compatible = request.canUseCompatibleGroup {
+            Build.VERSION.SDK_INT >= 36 && runCatching {
+                service.isWiFiDirectR2Supported && service.isPccModeSupported
+            }.getOrDefault(false)
+        }
+        fun config(mixed: Boolean) = WifiP2pConfig.Builder()
             .setNetworkName(request.group.name)
             .setPassphrase(request.group.password)
             .enablePersistentMode(false)
-            .build()
+            .apply {
+                if (mixed && Build.VERSION.SDK_INT >= 36)
+                    setPccModeConnectionType(WifiP2pConfig.PCC_MODE_CONNECTION_TYPE_LEGACY_OR_R2)
+            }.build()
         attempt = request
-        val reason = query<Int?> { reply ->
+        suspend fun submit(config: WifiP2pConfig) = query<Int?> { reply ->
             val callback = object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
                     request.accepted = true
@@ -240,6 +252,14 @@ internal class PhoneDirect(context: Context) : Closeable {
             }
             if (request.hosting) service.createGroup(ch, config, callback) else service.connect(ch, config, callback)
         }
+        val first = submit(config(compatible))
+        val reason = if (compatible && first != null && first != WifiP2pManager.BUSY &&
+            info()?.groupFormed == false && current() == null) submit(config(false)) else first
+        if (request.vendor) HingeDiagnostics.from(app).log("phone_alliance", mapOf("step" to when {
+            !compatible -> "send_group_legacy"
+            first == null -> "send_group_compatible"
+            else -> "send_group_compat_failed"
+        }))
         if (reason != null) throw IOException(when (reason) {
             WifiP2pManager.P2P_UNSUPPORTED -> "此设备不支持 Wi-Fi 直连"
             WifiP2pManager.BUSY -> "系统的 Wi-Fi 直连正忙，请稍后重试"

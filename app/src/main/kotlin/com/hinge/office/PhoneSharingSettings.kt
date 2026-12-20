@@ -62,7 +62,10 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
 @Composable internal fun DirectAddressField(address: String, change: (String) -> Unit) {
     // This temporary identifier is not a login. Some OEMs otherwise put a
     // password-save dialog over the system Bluetooth consent sheet.
-    val view = LocalView.current
+    // AndroidComposeView re-enables autofill on itself when text semantics
+    // change. Exclude its Compose host while the temporary editor is mounted.
+    val editor = LocalView.current
+    val view = editor.parent as? androidx.compose.ui.platform.AbstractComposeView ?: editor
     val autofill = LocalAutofillManager.current
     if (Build.VERSION.SDK_INT >= 26) {
         DisposableEffect(view, autofill) {

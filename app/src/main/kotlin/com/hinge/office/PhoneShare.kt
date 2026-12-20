@@ -394,7 +394,7 @@ internal class PhoneShare(
                                 }) { i, count, saved -> progress(job, i, count, saved, false) }
                         }
                     } else PhoneDirect(context).use { link ->
-                        val group = link.host(target.vivo)
+                        val group = link.host(target.vivo, vendor = target.kind == RadioKind.Alliance)
                         onUi(job) {
                             connection = if (target.kind == RadioKind.Alliance)
                                 "正在邀请 $peer。如系统询问是否允许 Hinge 访问互传联盟服务，请核对设备后选择。"

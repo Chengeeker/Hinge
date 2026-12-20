@@ -385,7 +385,7 @@ class PhoneShareUiTest {
         var visible by mutableStateOf(false)
         lateinit var owner: android.view.View
         compose.setContent {
-            owner = androidx.compose.ui.platform.LocalView.current
+            owner = androidx.compose.ui.platform.LocalView.current.parent as androidx.compose.ui.platform.AbstractComposeView
             MaterialTheme { if (visible) DirectAddressField("") {} }
         }
         val original = compose.runOnIdle { owner.importantForAutofill }

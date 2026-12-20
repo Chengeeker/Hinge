@@ -31,6 +31,14 @@ class PhoneDirectTest {
 
     private val group = DirectGroup("DIRECT-N3-测试设备", "valid test only")
 
+    @Test fun compatibleGroupIsLimitedToSupportedVendorSenders() {
+        val native = DirectAttempt(group, hosting = true, vendor = true)
+        assertTrue(native.canUseCompatibleGroup { true })
+        assertFalse(native.canUseCompatibleGroup { false })
+        assertFalse(DirectAttempt(group, true).canUseCompatibleGroup { error("Hinge host") })
+        assertFalse(DirectAttempt(group, false, true).canUseCompatibleGroup { error("receiver") })
+    }
+
     @Test fun temporaryGroupsAreIndependentAndDoNotLogCredentials() {
         val first = DirectGroup.fresh()
         val second = DirectGroup.fresh()

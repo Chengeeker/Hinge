@@ -1,11 +1,17 @@
 # Changelog
 
+## [Hinge 3.14.1 · Android 和 Windows](docs/CHANGELOG_v3.14.1.md) · 2026-12-20
+
+- Android 修复了点「下载更新」或「查看发行页」时可能无法打开浏览器的问题。遇到提示时可直接[下载 APK](https://github.com/Chengeeker/Hinge/releases/download/v3.14.1/Hinge-3.14.1-Android-arm64.apk) 覆盖升级。
+- Windows 改进了共用版本号时的更新检查。缺少安装包时仍可打开对应的发行页。
+- [下载双端正式版](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.1) · [查看从 3.1.0 起的完整更新和校验值](docs/CHANGELOG_v3.14.1.md)
+
 ## [Hinge 3.14.0 · Android 和 Windows](docs/CHANGELOG_v3.14.0.md) · 2026-12-20
 
 - 两端从本版起使用同一版本号。新日志合并了 Android 3.11.2 和 Windows 3.4.1 的更新记录。
 - 发送文件时可以先选内容再选设备。传输记录按批次整理，手机之间传输中断后可以补发未完成的文件。
 - 设置中可检查正式版或预发行版，也能查看开放源代码许可和隐私政策。Windows 会根据安装方式推荐安装器或便携 ZIP。
-- [下载双端正式版](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.0) · [核对文件校验值](docs/CHANGELOG_v3.14.0.md#文件校验)
+- 发行说明已合并到 [3.14.1](docs/CHANGELOG_v3.14.1.md)。[3.14.0 源码](https://github.com/Chengeeker/Hinge/tree/v3.14.0)和[原文件校验值](docs/CHANGELOG_v3.14.0.md#文件校验)保留。
 
 ## [Android 3.11.2 和 Windows 3.4.1](docs/CHANGELOG_v3.11.2.md) · 2026-12-18
 

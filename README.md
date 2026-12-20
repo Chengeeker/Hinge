@@ -3,12 +3,14 @@
 Hinge 是一个局域网优先的 Android + Windows 跨设备工作台，支持文件传输、双向远控，以及在电脑上查看手机工作区数据。
 
 - 项目地址：[github.com/Chengeeker/Hinge](https://github.com/Chengeeker/Hinge)
-- Windows `3.14.0` · [x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Windows-x64-Setup.exe) · [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Windows-x64-Portable.zip)
-- Android `3.14.0` · [arm64-v8a 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Android-arm64.apk)
+- Windows `3.14.1` · [x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v3.14.1/Hinge-3.14.1-Windows-x64-Setup.exe) · [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v3.14.1/Hinge-3.14.1-Windows-x64-Portable.zip)
+- Android `3.14.1` · [arm64-v8a 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.14.1/Hinge-3.14.1-Android-arm64.apk)
 - Android 使用 Kotlin / Jetpack Compose。[版本约定](docs/VERSIONING.md)说明两端如何统一版本号和分别管理内部构建号。
 - 许可证：[MIT](LICENSE)
-- [中文更新日志与文件校验](docs/CHANGELOG_v3.14.0.md) · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.0)
+- [中文更新日志与文件校验](docs/CHANGELOG_v3.14.1.md) · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.1)
 - 3.0.0 完整变更：[v3.0.0 中文更新日志](docs/CHANGELOG_v3.0.0.md)
+
+如果 Android 旧版在点「下载更新」时提示「无法打开浏览器」，请点击上方的安装包链接覆盖升级，无需卸载。
 
 Android 和 Windows 从 3.14.0 起共用一个版本号，在同一发行页下载。在 Android 的「设置 → 关于与支持」或 Windows 的「设置 → 应用信息」中，可以检查正式版或预发行版，也能离线阅读开放源代码许可和隐私政策。Android 3.12.0、Windows 3.5.0 起支持 Cloud Relay 断点恢复和空闲退避。
 
@@ -142,11 +144,11 @@ Android 首页、工作区和设置使用卡片底色与留白分组，去掉功
 
 ### Android
 
-下载 [Hinge-3.14.0-Android-arm64.apk](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Android-arm64.apk) 覆盖安装。首次运行时按系统提示授予日历、照片/视频、通知和后台运行相关权限；“通知历史”还需要在 Android 系统的“通知访问”设置中明确允许 Hinge，并在工作区内开启采集；短信转发会额外引导申请 `RECEIVE_SMS` 和 `READ_SMS`，彩信还需要对应的 MMS/WAP 权限。Hinge 只观察授权之后的新消息，不扫描历史收件箱；通知历史正文只保存在应用私有数据库。若要使用 Windows 右键发送的自动唤醒，请先在 Windows 设置中开启 BLE 配对广播，再在 Android“保活设置”中完成 Companion 设备关联；未完成关联时仍可点击常驻通知手动唤醒。部分 Android/厂商/安装来源可能拒绝高敏感短信权限，此时仍会保留系统允许的实时广播路径。若设备使用严格的电池策略，还需要把应用加入后台高耗电或锁定后台清单。
+下载 [Hinge-3.14.1-Android-arm64.apk](https://github.com/Chengeeker/Hinge/releases/download/v3.14.1/Hinge-3.14.1-Android-arm64.apk) 覆盖安装。首次运行时按系统提示授予日历、照片/视频、通知和后台运行相关权限；“通知历史”还需要在 Android 系统的“通知访问”设置中明确允许 Hinge，并在工作区内开启采集；短信转发会额外引导申请 `RECEIVE_SMS` 和 `READ_SMS`，彩信还需要对应的 MMS/WAP 权限。Hinge 只观察授权之后的新消息，不扫描历史收件箱；通知历史正文只保存在应用私有数据库。若要使用 Windows 右键发送的自动唤醒，请先在 Windows 设置中开启 BLE 配对广播，再在 Android“保活设置”中完成 Companion 设备关联；未完成关联时仍可点击常驻通知手动唤醒。部分 Android/厂商/安装来源可能拒绝高敏感短信权限，此时仍会保留系统允许的实时广播路径。若设备使用严格的电池策略，还需要把应用加入后台高耗电或锁定后台清单。
 
 ### Windows
 
-推荐下载 [Hinge-3.14.0-Windows-x64-Setup.exe](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Windows-x64-Setup.exe)。这是自包含 EXE 安装器，安装时可以选择目标目录；为了注册 Windows 11 第一层资源管理器菜单，首次安装会请求一次管理员确认，仅把随安装器提供的 Hinge 公钥证书加入本机受信任人，签名私钥不会随包分发。
+推荐下载 [Hinge-3.14.1-Windows-x64-Setup.exe](https://github.com/Chengeeker/Hinge/releases/download/v3.14.1/Hinge-3.14.1-Windows-x64-Setup.exe)。这是自包含 EXE 安装器，安装时可以选择目标目录；为了注册 Windows 11 第一层资源管理器菜单，首次安装会请求一次管理员确认，仅把随安装器提供的 Hinge 公钥证书加入本机受信任人，签名私钥不会随包分发。
 
 若要启用右键发送时的 BLE 自动唤醒，请在 Hinge 设置中开始 BLE 配对广播，并在 Android“保活设置”中完成 Companion 关联。BLE 自动唤醒不是文件传输通道；Windows 和 Android 仍通过局域网 TCP 传输文件，BLE 不可用时可使用 Android 常驻通知作为兜底。
 

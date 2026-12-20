@@ -24,7 +24,7 @@
 
 ## 版本归档
 
-本版更新记录已合并到 [Hinge 3.14.0](CHANGELOG_v3.14.0.md)。如需安装，请前往 [3.14.0 发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.0)。下方校验值仅对应历史文件。
+本版更新记录已合并到 [Hinge 3.14.1](CHANGELOG_v3.14.1.md)。如需安装，请前往 [3.14.1 发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.1)。下方校验值仅对应历史文件。
 
 两端构建及定向测试通过。Android 已验证覆盖安装，并在模拟器复测工作区交互。Windows 端的断线重试和编辑冲突已通过自动化测试，尚未完成双端联机实测。
 

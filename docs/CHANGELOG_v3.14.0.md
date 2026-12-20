@@ -1,6 +1,6 @@
 # Hinge 3.14.0 · Android 和 Windows
 
-2026-12-20 · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.0) · [历史源码 v3.11.2](https://github.com/Chengeeker/Hinge/tree/v3.11.2)
+2026-12-20 · [本版源码](https://github.com/Chengeeker/Hinge/tree/v3.14.0) · [历史源码 v3.11.2](https://github.com/Chengeeker/Hinge/tree/v3.11.2)
 
 Android 和 Windows 本次统一为 3.14.0。以下汇总自 [3.1.0](https://github.com/Chengeeker/Hinge/releases/tag/v3.1.0) 以来的变化，包含此前 Android 3.11.2 和 Windows 3.4.1 的更新。建议两端一起升级，方便确认文件已保存，也能及时发现笔记和待办的编辑冲突。
 
@@ -67,11 +67,7 @@ Android 和 Windows 本次统一为 3.14.0。以下汇总自 [3.1.0](https://git
 
 ## 下载
 
-| 平台 | 下载 | 使用方式 |
-| --- | --- | --- |
-| Android 3.14.0（273） | [arm64-v8a](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Android-arm64.apk) | 覆盖安装 |
-| Windows 3.14.0 | [x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Windows-x64-Setup.exe) | 使用安装器升级 |
-| Windows 3.14.0 | [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Windows-x64-Portable.zip) | 完整解压到独立目录，运行 Hinge.exe |
+本版更新已合并到 [3.14.1](CHANGELOG_v3.14.1.md)。请在[新版发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.1)下载 Android 和 Windows 安装包。下方校验值仅对应原始 3.14.0 文件。
 
 ## 文件校验
 

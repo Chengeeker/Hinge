@@ -127,6 +127,39 @@ class PhoneShareUiTest {
         assertEquals(listOf("a", "b", "C", "d"), choices.map { it.text("deviceId") })
     }
 
+    @Test fun discoveredComputersReuseTheTrustedTargetAndKeepQueuingSeparate() {
+        val saved = mapOf("name" to "电脑", "deviceId" to "Desk-A", "platform" to "windows")
+        val stranger = saved + mapOf("name" to "陌生电脑", "deviceId" to "desk-b")
+        val live = saved + mapOf("deviceId" to "desk-a", "pairingRequired" to true)
+        val actions = mutableListOf<String>()
+        var nearby by mutableStateOf(listOf(live, stranger))
+        var ready by mutableStateOf<List<ShareRow>>(emptyList())
+        compose.setContent {
+            MaterialTheme {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    PhoneTargetsContent(listOf(PhoneItem("报告.pdf", 2048L, "application/pdf")),
+                        emptyList(), ready, listOf(saved), "", false, {}, { actions += "send:$it" }, {}, {},
+                        nearby = nearby, sendNearby = { actions += "connect:" + it.text("deviceId") })
+                }
+            }
+        }
+        compose.onNodeWithText("陌生电脑").assertDoesNotExist()
+        compose.onNodeWithText("输入配对码并发送").assertIsDisplayed()
+        compose.onNodeWithText("电脑").performClick()
+        compose.onNodeWithText("排队").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("connect:desk-a", "send:Desk-A"), actions)
+            nearby = listOf(saved, stranger)
+        }
+        compose.onNodeWithText("已发现 · 连接并发送").assertIsDisplayed()
+        compose.runOnIdle { ready = listOf(saved) }
+        compose.onNodeWithText("已连接 · 直接发送").assertIsDisplayed()
+        compose.onNodeWithText("排队").assertDoesNotExist()
+        compose.runOnIdle { ready = emptyList(); nearby = listOf(stranger) }
+        compose.onNodeWithText("离线 · 等上线后发送").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(2, actions.size) }
+    }
+
     @Test fun missingComputerOffersPairingWithoutSendingAnything() {
         var connect = 0
         val item = PhoneItem("项目资料.pdf", 2048L, "application/pdf")

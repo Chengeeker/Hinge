@@ -342,15 +342,10 @@ class HingeNativeConnectionBroker(
         (arguments?.get("listenPort") as? Number)?.toInt()?.takeIf { it > 0 }?.let {
             listenPort = it
         }
-        // A Flutter engine restart represents the requested exit-refresh. A
-        // manual disconnect is not revived by an ordinary reconnect loop, but
-        // a fresh app configuration deliberately clears that in-memory gate.
-        manualDisconnects.clear()
+        // Activity recreation reattaches the UI to the same service. Only a
+        // verified manual connection can lift a disconnect during its lifetime.
         start()
-        // The service may have been created before Flutter finished supplying
-        // the identity. If the first bind raced a network/process transition,
-        // retry it during configuration instead of leaving the foreground
-        // notification alive with no TCP listener behind it.
+        // The service can be started before an identity or network is available.
         if (listener == null) ensureListener()
         emitSnapshot()
         diagnostics.log(
@@ -554,8 +549,8 @@ class HingeNativeConnectionBroker(
         synchronized(manualDisconnects) {
             manualDisconnects[deviceId.lowercase()] = SystemClock.elapsedRealtimeNanos()
         }
-        peerConfigs[deviceId]?.let(::cancelReconnect)
-        connections.values.filter { it.peer?.deviceId == deviceId }.forEach {
+        peerConfigs.values.filter { sameDeviceId(it.deviceId, deviceId) }.forEach(::cancelReconnect)
+        connections.values.filter { sameDeviceId(it.peer?.deviceId, deviceId) }.forEach {
             it.close(manual = true, reason = "manual_disconnect", reconnect = false)
         }
     }

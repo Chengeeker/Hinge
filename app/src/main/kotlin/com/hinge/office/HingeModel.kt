@@ -105,7 +105,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         connections[connectionId]?.text("state") == "connected" &&
             HingeForegroundService.current?.connectionBroker()?.connectionState(connectionId) == "connected"
     fun isCheckingConnection(deviceId: String): Boolean = connections.values.any {
-        it.text("deviceId") == deviceId && it.text("state") == "suspended"
+        sameDeviceId(it.text("deviceId"), deviceId) && it.text("state") == "suspended"
     }
 
     fun refreshNativeConnectionStates() {
@@ -237,6 +237,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     }
     fun connectPeer(
         peer: Map<String, Any?>, code: String = "", automatic: Boolean = false, reverseReply: Boolean = false,
+        onFailure: (String) -> Unit = { message = it },
     ) = run {
         val id = peer.text("deviceId")
         fun connected() = ready.any { sameDeviceId(it.text("deviceId"), id) }
@@ -289,9 +290,9 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                     endedAttempts.remove(connection)
                 }
             }
-            if (!automatic && !reverseReply && !connected()) message = error.ifEmpty {
+            if (!automatic && !reverseReply && !connected()) onFailure(error.ifEmpty {
                 "无法连接，请确认电脑已打开 Hinge，且两端在同一网络。"
-            }
+            })
         } finally { connectingDevice = "" }
     }
     fun probeManualIp(host:String)=run{
@@ -799,6 +800,21 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         }
     }
 
+    // A computer that goes offline may be the last one on this network.
+    // Expire its discovery entry even when no more packets arrive.
+    private fun expireDiscoveries(now: Long) {
+        val expired = seen.filterValues { now - it >= 180_000 }.keys
+        if (expired.isEmpty()) return
+        for (key in expired) {
+            known.remove(key)
+            seen.remove(key)
+            replies.remove(key)
+            requests.remove(key)
+            automaticAttempts.remove(key)
+        }
+        devices = known.values.toList()
+    }
+
     private val discoveryUi = object : UiDiscovery.Observer {
         override fun ready() {
             discoveryListening = true
@@ -828,19 +844,13 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 id.isBlank() || id.length > 256 || sameDeviceId(id, local) || peer.text("name").length > 256
             ) return
             val now = System.currentTimeMillis()
-            seen.filterValues { now - it >= 180_000 }.keys.toList().forEach {
-                known.remove(it)
-                seen.remove(it)
-                replies.remove(it)
-                requests.remove(it.lowercase())
-                automaticAttempts.remove(it.lowercase())
-            }
-            if (known.size >= 256 && id !in known) return
-            val row = peer + ("address" to source.hostAddress)
-            known[id] = row
-            seen[id] = now
-            devices = known.values.toList()
+            if (known.size >= 256) expireDiscoveries(now)
             val key = id.lowercase()
+            if (known.size >= 256 && key !in known) return
+            val row = peer + ("address" to source.hostAddress)
+            known[key] = row
+            seen[key] = now
+            devices = known.values.toList()
             val knownComputer = recentDevices.any { sameDeviceId(it.text("deviceId"), id) }
             val automatic = peer["automaticReconnect"] == true
             // Discovery can refresh a row or recover a known route. Only a local
@@ -859,8 +869,8 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 automaticAttempts[key] = now
                 connectPeer(row, automatic = true)
             }
-            if (now - (replies[id] ?: 0) > 5_000) {
-                replies[id] = now
+            if (now - (replies[key] ?: 0) > 5_000) {
+                replies[key] = now
                 probePeer(source, peer.number("discoveryPort", 52830).toInt().takeIf { it in 1..65535 } ?: 52830)
             }
         }
@@ -868,6 +878,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
 
     fun refreshDiscovery() {
         if (!initialized || !foreground || !discoveryVisible || discoverySweep?.isActive == true) return
+        expireDiscoveries(System.currentTimeMillis())
         if (!discoveryListening) {
             DesktopDiscovery.packets.attach(discoveryUi)
             return

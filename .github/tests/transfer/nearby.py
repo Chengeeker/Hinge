@@ -118,7 +118,6 @@ def nearby(sender, receiver, sample, *, again=False, reject=False):
         sender.tap("核对数字（可选）")
         receiver.tap("核对数字（可选）")
         assert sender.find(code).get("text") == receiver.find(code).get("text")
-    if not again:
         sender.capture(sample + "-wait")
         receiver.capture(sample + "-confirm")
     if reject:
@@ -188,7 +187,16 @@ def desktop(phone):
         assert proc.wait(timeout=80) == 0
         phone.find("已保存 4 个文件")
         phone.capture("pc-received")
+        # An unread receipt must wait behind the entire share, including discovery.
+        phone.share("cancelled-selection")
+        phone.tap("连接电脑")
+        phone.find("已保留 1 项，选择电脑后发送。")
+        phone.adb("shell", "input keyevent KEYCODE_BACK")
+        phone.find("发送到")
+        phone.tap("取消")
+        phone.find("已保存 4 个文件")
         phone.tap("完成")
+        print("Verified pending receipts do not interrupt choosing a computer.")
         phone.find("接收附近文件")
         phone.tap("传输记录")
         phone.find(r"from-desktop\.txt 等 2 个文件")

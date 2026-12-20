@@ -106,6 +106,18 @@ class ReverseConnectionTest {
         assertTrue(broker.isManuallyDisconnected("desktop"))
     }
 
+    @Test fun reopeningTheActivityDoesNotUndoAManualDisconnect() {
+        // Supply an unbound socket so configure does not bind a real port.
+        java.net.ServerSocket().use { listener ->
+            ReflectionHelpers.setField(broker, "listener", listener)
+            broker.disconnectDevice("DESKTOP")
+            assertTrue(broker.configure(mapOf("deviceId" to "phone", "name" to "Phone")))
+            broker.requestReverseConnection("phone", "desktop", address)
+            assertTrue(broker.isManuallyDisconnected("desktop"))
+            assertTrue(pending.isEmpty())
+        }
+    }
+
     @Test fun theNetworkNeverRequestsInputOrResumesASuppressedAutomaticSession() {
         assertTrue(canReplyToReverseRequest(false, false, false, false, true))
         assertTrue(canReplyToReverseRequest(true, true, false, false, false))

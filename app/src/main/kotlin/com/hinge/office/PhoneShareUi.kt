@@ -142,9 +142,12 @@ import androidx.compose.ui.unit.dp
     error: String, relay: Boolean, onPhone: (PhoneTarget) -> Unit, onDesktop: (String) -> Unit,
     retry: () -> Unit, wifi: () -> Unit, edit: PhoneShare? = null,
     connect: (() -> Unit)? = null, radio: (@Composable (Boolean) -> Boolean)? = null,
+    nearby: List<ShareRow> = emptyList(), connecting: String = "", sendNearby: ((ShareRow) -> Unit)? = null,
 ) {
     ShareFiles(items, edit)
-    val desktops = desktopShareTargets(ready, recent)
+    // Discovery can update a known computer. It cannot add an unknown recipient to My Computers.
+    val found = if (sendNearby == null) emptyMap() else nearby.associateBy { it.text("deviceId").lowercase() }
+    val desktops = desktopShareTargets(ready, recent.sortedByDescending { it.text("deviceId").lowercase() in found })
     val ordered = remember { mutableListOf<String>() }
     val current = desktops.associateBy { it.text("deviceId").lowercase() }
     val ids = ordered.filter { it in current } + current.keys.filterNot { it in ordered }
@@ -164,10 +167,26 @@ import androidx.compose.ui.unit.dp
                 val online = ready.any { sameDeviceId(id, it.text("deviceId")) }
                 val name = row.text("name").ifBlank { "电脑" }
                 val detail = if (connectedDeviceLabel(row, desktops) != row.text("name")) "ID ${id.take(8)} · " else ""
-                val status = if (online) "已连接 · 直接发送" else if (relay) "离线 · 等上线或用云中转" else "离线 · 等上线后发送"
-                key(id) {
+                val peer = found[device]?.takeUnless { online }
+                val busy = !online && sameDeviceId(connecting, id)
+                val status = when {
+                    online -> "已连接 · 直接发送"
+                    busy -> "正在连接…"
+                    peer?.get("pairingRequired") == true -> "输入配对码并发送"
+                    peer != null -> "已发现 · 连接并发送"
+                    relay -> "离线 · 等上线或用云中转"
+                    else -> "离线 · 等上线后发送"
+                }
+                val choose: () -> Unit = {
+                    if (peer == null) onDesktop(id) else sendNearby?.invoke(peer)
+                }
+                key(device) {
                     OriginalRow(name, detail + status,
-                        leading = { OriginalDeviceIcon("windows") }, singleLineTitle = true, action = { onDesktop(id) })
+                        leading = { OriginalDeviceIcon("windows") }, singleLineTitle = true,
+                        action = choose.takeUnless { busy || (peer != null && connecting.isNotEmpty()) },
+                        trailing = if (peer == null || busy) null else {
+                            { TextButton(onClick = { onDesktop(id) }) { Text(if (relay) "更多" else "排队") } }
+                        })
                 }
             }
             if (ids.size > 3) TextButton(onClick = { all = !all }, modifier = Modifier.padding(horizontal = 12.dp)) {
@@ -178,7 +197,7 @@ import androidx.compose.ui.unit.dp
         }
     }
     // Do not move a target under the user's finger while discovery updates.
-    val computersFirst = remember { ready.isNotEmpty() }
+    val computersFirst = remember { ready.isNotEmpty() || current.keys.any { it in found } }
     if (computersFirst) Computers()
     OriginalSectionHeading("附近的手机")
     if (phones.isNotEmpty()) {
@@ -245,7 +264,8 @@ import androidx.compose.ui.unit.dp
 }
 
 @Composable internal fun PhoneShareSheet(
-    model: HingeModel, share: PhoneShare = model.phone, connect: (() -> Unit)? = null, history: () -> Unit,
+    model: HingeModel, share: PhoneShare = model.phone, connect: (() -> Unit)? = null,
+    sendNearby: ((ShareRow) -> Unit)? = null, sendError: String = "", history: () -> Unit,
 ) {
     val stage = share.stage
     var restart by remember { mutableIntStateOf(0) }
@@ -253,7 +273,7 @@ import androidx.compose.ui.unit.dp
     var trust by remember(share.offer) { mutableStateOf(false) }
     var receiveHelp by remember(share) { mutableStateOf(false) }
     val initialized = model.initialized
-    var offline by remember { mutableStateOf<String?>(null) }
+    var offline by remember(stage, share.files) { mutableStateOf<String?>(null) }
     val dispatches = if (share.desktopResults.isEmpty()) emptyList() else share.desktopRows(model.history)
     val inProgress by rememberUpdatedState(stage in setOf(PhoneStage.Confirm, PhoneStage.Waiting, PhoneStage.Connecting,
         PhoneStage.Sending, PhoneStage.Receiving, PhoneStage.Desktop))
@@ -305,7 +325,8 @@ import androidx.compose.ui.unit.dp
                             else share.desktop(id)
                         }, { restart++ },
                         { runCatching { model.activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } },
-                        edit = share, connect = connect, radio = { help -> PhoneRadioPanel(model, false, showHelp = help) })
+                        edit = share, connect = connect, radio = { help -> PhoneRadioPanel(model, false, showHelp = help) },
+                        nearby = model.devices, connecting = model.connectingDevice, sendNearby = sendNearby)
                     PhoneStage.Visible -> {
                         PhoneTitle(model.identity.text("name"))
                         if (share.pin.isNotEmpty()) Text("设备码 ${share.pin.take(8)}", color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -421,6 +442,10 @@ import androidx.compose.ui.unit.dp
                 }
                 if (share.receiving && !share.fromTile && receiveHelp) PhoneHotspot(stage == PhoneStage.Visible)
             }
+            if (stage == PhoneStage.Choose && sendError.isNotEmpty()) {
+                Text(sendError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 if (stage == PhoneStage.Confirm) {
@@ -451,10 +476,10 @@ import androidx.compose.ui.unit.dp
         }
     }
     offline?.let { id ->
-        HingeAlertDialog(onDismissRequest = { offline = null }, title = { Text("${model.computerName(id)} 已离线") },
+        HingeAlertDialog(onDismissRequest = { offline = null }, title = { Text("发给 ${model.computerName(id)}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("文件保留在手机上，这台电脑上线后自动发送。")
+                    Text("文件保留在手机上，与这台电脑连接后自动发送。")
                     Text("也可尝试云中转。上传后无法撤回，电脑未注册时仍会等待上线。",
                         style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { offline = null; share.desktop(id, allowRelay = true) }) { Text("尝试云中转") }

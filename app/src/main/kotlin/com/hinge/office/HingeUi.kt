@@ -126,30 +126,42 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     // Deliberately not saveable. Restoring navigation must not replay a send.
     val sendScope = rememberCoroutineScope()
     var pendingSend by remember { mutableStateOf<Pair<String, List<ShareRow>>?>(null, referentialEqualityPolicy()) }
-    fun connectAndSend(peer: ShareRow, code: String = "") {
-        if (sendOrigin == null || page != "连接设备" || model.phone.stage != PhoneStage.Choose) return
+    var sendError by remember(model.phone.stage, model.phone.files, sendOrigin) { mutableStateOf("") }
+    fun maySend() = model.phone.stage == PhoneStage.Choose && model.phone.shortcut == null &&
+        model.foreground && model.tilePanel == null &&
+        (sendOrigin == null || (page == "连接设备" && routes.isEmpty()))
+
+    // The sheet and the full discovery page share one explicit, one-shot choice.
+    fun sendToComputer(peer: ShareRow, code: String = "") {
+        if (!maySend() || model.connectingDevice.isNotEmpty()) return
         val id = peer.text("deviceId")
         val files = model.phone.files
         val request = id to files
+        sendError = ""
         pendingSend = request
-        val connect = model.connectPeer(peer, code)
+        if (code.isEmpty() && peer["pairingRequired"] == true &&
+            model.ready.none { sameDeviceId(it.text("deviceId"), id) }
+        ) {
+            model.pairingRequest = peer
+            return
+        }
+        val fromSheet = sendOrigin == null
+        val connect = model.connectPeer(peer, code) { error ->
+            if (pendingSend === request) {
+                if (fromSheet) sendError = error else model.message = error
+            }
+        }
         sendScope.launch {
             connect.join()
             if (pendingSend !== request) return@launch
             pendingSend = null
-            if (sendOrigin != null && page == "连接设备" && routes.isEmpty() &&
-                model.foreground && model.tilePanel == null && model.phone.files === files &&
+            if (maySend() && fromSheet == (sendOrigin == null) && model.phone.files === files &&
                 model.ready.any { sameDeviceId(it.text("deviceId"), id) && model.isConnectionReady(it.text("connectionId")) }
             ) model.phone.desktop(id)
         }
     }
     val sendAction: ((ShareRow) -> Unit)? = if (sendOrigin != null && page == "连接设备") {
-        { peer ->
-            if (peer["pairingRequired"] == true && model.ready.none { sameDeviceId(it.text("deviceId"), peer.text("deviceId")) }) {
-                pendingSend = peer.text("deviceId") to model.phone.files
-                model.pairingRequest = peer
-            } else connectAndSend(peer)
-        }
+        { peer -> sendToComputer(peer) }
     } else null
 
     fun openEmbedded(target: String, destinationTab: Int, nextMotion: PageMotion) {
@@ -383,12 +395,11 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     LaunchedEffect(panel, panel?.stage) {
         if (panel?.stage == PhoneStage.Idle) model.tilePanel = null
     }
-    if (panel != null && panel.active) {
-        PhoneShareSheet(model, panel) { navigate("传输记录") }
-        return
-    }
-    LaunchedEffect(sendOrigin, page, model.phone.stage, model.foreground, model.tilePanel) {
-        if (!model.foreground || model.tilePanel != null || page != "连接设备") pendingSend = null
+    LaunchedEffect(sendOrigin, page, routes, model.phone.stage, model.phone.files, model.foreground, panel) {
+        if (pendingSend != null && (!maySend() || pendingSend?.second !== model.phone.files)) {
+            pendingSend = null
+            model.pairingRequest = null
+        }
         val origin = sendOrigin ?: return@LaunchedEffect
         if (page != "连接设备" || model.phone.stage != PhoneStage.Choose) {
             if (page == "连接设备" || page == rootTabs[tab]) {
@@ -400,30 +411,36 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             model.pairingRequest = null
         }
     }
-    if (model.phone.active && sendOrigin == null) {
-        PhoneShareSheet(model, connect = {
+    if (panel != null && panel.active) {
+        PhoneShareSheet(model, panel) { navigate("传输记录") }
+        return
+    }
+    val onSheet = model.phone.active && sendOrigin == null
+    if (onSheet) {
+        PhoneShareSheet(model, sendNearby = { sendToComputer(it) }, sendError = sendError, connect = {
+            pendingSend = null
             sendOrigin = page
             previousRoutes = ArrayList(routes)
             routes = arrayListOf()
             navigate("连接设备")
         }) { navigate("传输记录") }
-        return
     }
     model.pairingRequest?.let { peer ->
         val id = peer.text("deviceId")
         val live = model.ready.any { sameDeviceId(it.text("deviceId"), id) }
         val current = model.devices.firstOrNull { sameDeviceId(it.text("deviceId"), id) }
-        val sending = pendingSend?.let { sameDeviceId(it.first, id) && it.second === model.phone.files } == true
+        val sending = maySend() && pendingSend?.let { sameDeviceId(it.first, id) && it.second === model.phone.files } == true
         fun dismissPairing() { model.pairingRequest = null; pendingSend = null }
-        if (live || current?.get("pairingRequired") != true || !model.foreground || (sendOrigin != null && !sending)) {
+        if (live || current?.get("pairingRequired") != true || !model.foreground || (model.phone.active && !sending)) {
             LaunchedEffect(peer) { dismissPairing() }
         } else key(id) {
             ComputerPairingDialog(current, sending, ::dismissPairing) { code ->
                 dismissPairing()
-                if (sending) connectAndSend(current, code) else model.connectPeer(current, code)
+                if (sending) sendToComputer(current, code) else model.connectPeer(current, code)
             }
         }
     }
+    if (onSheet || sendOrigin != null) return
     if (model.foreground && model.pairingRequest == null && settingsDialog.isEmpty()) {
         if (model.receivedFiles.isNotEmpty()) ReceivedFileDialog(model, model.receivedFiles) { navigate("传输记录") }
     }

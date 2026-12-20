@@ -48,10 +48,7 @@ internal object PhoneRadioFrame {
         this[26] = 1
     }
     fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02X".format(it.toInt() and 255) }
-    fun realAddress(mac: String): Boolean =
-        mac.matches(Regex("(?i)[a-f0-9]{2}(:[a-f0-9]{2}){5}")) &&
-            mac != "02:00:00:00:00:00" && mac != "00:00:00:00:00:00" &&
-            mac.take(2).toInt(16) and 1 == 0
+    fun realAddress(mac: String): Boolean = directOwnerMac(mac) != null
 }
 
 internal class PhoneInvitation(

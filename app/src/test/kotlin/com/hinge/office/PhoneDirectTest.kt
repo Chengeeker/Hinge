@@ -92,6 +92,25 @@ class PhoneDirectTest {
         assertTrue(request.matches(live))
     }
 
+    @Test fun clientBindsOnlyTheChosenGroupSourceForBothConnections() {
+        fun ip(value: String) = InetAddress.getByName(value) as Inet4Address
+        val first = PhoneLink(ip("192.168.1.20"), 24)
+        val second = PhoneLink(ip("192.168.49.20"), 24)
+        val path = DirectPath(listOf(first, second), null)
+        assertEquals(second, path.sourceFor(ip("192.168.49.1")))
+        assertNull(path.sourceFor(ip("192.168.49.255")))
+        assertNull(path.sourceFor(first.local))
+        assertNull(path.sourceFor(ip("192.168.2.1")))
+        val local = PhoneLink(ip("127.0.0.1"), 24)
+        repeat(2) {
+            local.directSocket().use { socket ->
+                assertTrue(socket.isBound)
+                assertFalse(socket.isConnected)
+                assertEquals(local.local, socket.localAddress)
+            }
+        }
+    }
+
     @Test fun hostAcceptsOnlyThisInterfacesClientsAndChecksTheLocalSocketAddress() {
         fun ip(value: String) = InetAddress.getByName(value) as Inet4Address
         val host = ip("192.168.49.1")

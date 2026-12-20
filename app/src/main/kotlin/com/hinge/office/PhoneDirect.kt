@@ -4,6 +4,9 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pInfo
@@ -15,7 +18,9 @@ import java.io.Closeable
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
@@ -80,6 +85,11 @@ internal class DirectPath(private val links: List<PhoneLink>, val mac: String?) 
         links.none { it.local == address } &&
             links.any { (local == null || it.local == local) && it.accepts(address) }
 
+    fun sourceFor(owner: Inet4Address): PhoneLink? {
+        if (links.any { it.local == owner }) return null
+        return links.filter { it.accepts(owner) }.maxByOrNull { it.prefix }
+    }
+
     companion object {
         fun read(iface: String, mac: String?): DirectPath? {
             val device = NetworkInterface.getByName(iface) ?: return null
@@ -91,6 +101,19 @@ internal class DirectPath(private val links: List<PhoneLink>, val mac: String?) 
             }
             return if (links.isEmpty()) null else DirectPath(links, directOwnerMac(mac))
         }
+    }
+}
+
+// Some Android builds expose a P2P Network, others only expose the group's
+// interface. Select the source of this socket only. A lost route must fail closed.
+internal fun PhoneLink.directSocket(): Socket {
+    val socket = network?.socketFactory?.createSocket() ?: Socket()
+    try {
+        socket.bind(InetSocketAddress(local, 0))
+        return socket
+    } catch (failure: Exception) {
+        runCatching { socket.close() }
+        throw failure
     }
 }
 
@@ -109,19 +132,52 @@ internal class PhoneDirect(context: Context) : Closeable {
 
     suspend fun host(): DirectGroup {
         val group = DirectGroup.fresh()
-        establish(DirectAttempt(group, true))
+        hostPath = establish(DirectAttempt(group, true)).first
         return group
     }
 
-    suspend fun join(group: DirectGroup): Inet4Address =
-        establish(DirectAttempt(group, false)) ?: throw IOException("未取得 Wi-Fi 直连地址")
+    suspend fun join(group: DirectGroup): Pair<Inet4Address, PhoneLink> {
+        val request = DirectAttempt(group, false)
+        val (path, host) = establish(request)
+        val owner = host ?: throw IOException("未取得 Wi-Fi 直连地址")
+        val source = path.sourceFor(owner) ?: throw IOException("未取得本次 Wi-Fi 直连的网络接口")
+        val network = withContext(Dispatchers.IO) { groupNetwork(request.established?.iface, source.local) }
+        return owner to PhoneLink(source.local, source.prefix, network)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun groupNetwork(iface: String?, local: Inet4Address): Network? {
+        if (iface.isNullOrEmpty()) return null
+        val manager = app.getSystemService(ConnectivityManager::class.java) ?: return null
+        return manager.allNetworks.firstOrNull { network ->
+            val properties = manager.getLinkProperties(network) ?: return@firstOrNull false
+            if (properties.interfaceName != iface || properties.linkAddresses.none { it.address == local })
+                return@firstOrNull false
+            val caps = manager.getNetworkCapabilities(network) ?: return@firstOrNull false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+    }
 
     fun ownerMac(): String? = if (closed.get()) null else hostPath?.mac
+
+    // The system can retire an idle group while a system prompt is visible.
+    @RequiresApi(29)
+    @SuppressLint("MissingPermission")
+    suspend fun requireCurrentHost() = withContext(Dispatchers.Main.immediate) {
+        val service = manager ?: throw IOException("本次直连已结束，请重新选择设备")
+        val ch = channel ?: throw IOException("本次直连已结束，请重新选择设备")
+        val current = withTimeoutOrNull(2500L) {
+            query<DirectIdentity?> { reply -> service.requestGroupInfo(ch) { reply(it?.identity()) } }
+        }
+        if (current?.hosting != true || attempt?.matches(current) != true || closed.get())
+            throw IOException("本次直连已结束，请重新选择设备")
+    }
 
     fun acceptsClient(address: InetAddress, localAddress: InetAddress? = null): Boolean =
         !closed.get() && hostPath?.accepts(address, localAddress) == true
 
-    private suspend fun establish(request: DirectAttempt): Inet4Address? {
+    private suspend fun establish(request: DirectAttempt): Pair<DirectPath, Inet4Address?> {
         if (Build.VERSION.SDK_INT < 29 || !app.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)) {
             throw IOException("此设备不支持自动直连，请连接同一 Wi-Fi")
         }
@@ -133,8 +189,7 @@ internal class PhoneDirect(context: Context) : Closeable {
                     connect(request)
                 } ?: throw IOException("Wi-Fi 直连超时，请让两部手机靠近后重试")
                 if (closed.get()) throw IOException("已停止直连")
-                if (request.hosting) hostPath = result.first
-                result.second
+                result
             }
         } catch (_: SecurityException) {
             close()

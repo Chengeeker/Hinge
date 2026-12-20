@@ -1,6 +1,5 @@
 package com.hinge.office
 
-import android.net.Network
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -123,7 +122,11 @@ internal object PhoneAllianceWire {
         val offer = AllianceOffer(sender, items.first(), items.size, items.sumOf { it.size })
         val id = UUID.randomUUID().toString().replace("-", "")
         fun selected(peer: Socket) = allowed(peer.inetAddress) && allowedRoute(peer.inetAddress, peer.localAddress)
-        val raw = accept(listener, ::selected)
+        val invitedAt = System.nanoTime()
+        val raw = accept(listener, ::selected) {
+            if (!wlan && System.nanoTime() - invitedAt >= 30_000_000_000L)
+                throw IOException("已发出邀请，但对方未能连上本机。请检查直连地址或改用 Hinge 接收。")
+        }
         val address = raw.inetAddress
         identity.accept(raw).use { tls ->
             tls.soTimeout = 20_000
@@ -213,15 +216,16 @@ internal object PhoneAllianceWire {
     }
 
     suspend fun receive(
-        host: InetAddress, port: Int, network: Network?,
+        host: InetAddress, port: Int, source: PhoneLink,
         decide: (sender: String, first: PhoneItem, count: Int, total: Long) -> Boolean,
         directory: (PhoneItem) -> File,
         phase: (Phase) -> Unit = {},
         progress: (index: Int, item: PhoneItem, bytes: Long, saved: File?) -> Unit,
     ): Boolean {
         if (host !is Inet4Address || !host.isSiteLocalAddress || port !in 1024..65535 ||
-            NetworkInterface.getByInetAddress(host) != null) throw IOException("无效的互传网络地址")
-        return receiveOnRoute(host, port, { network?.socketFactory?.createSocket() ?: Socket() }, decide, directory, phase, progress)
+            !source.accepts(host) || NetworkInterface.getByInetAddress(host) != null)
+            throw IOException("无效的互传网络地址")
+        return receiveOnRoute(host, port, source::directSocket, decide, directory, phase, progress)
     }
 
     // Only the caller's selected route is used. Tests supply connected loopback addresses.
@@ -233,7 +237,11 @@ internal object PhoneAllianceWire {
     ): Boolean = transfer {
         fun connect() = watch(newSocket()).apply { connect(InetSocketAddress(host, port), 8_000) }
         phase(Phase.Control)
-        val raw = connect()
+        val raw = try {
+            connect()
+        } catch (e: SocketTimeoutException) {
+            throw IOException("已加入直连，但未能连上发送手机。请检查 VPN 是否允许局域网连接，再让对方重发。", e)
+        }
         val probe = if (port < 65535) runCatching {
             watch(DatagramSocket(InetSocketAddress(raw.localAddress, port + 1)))
         }.getOrNull() else null

@@ -57,6 +57,19 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
     }
 }
 
+@Composable internal fun DirectAddressField(address: String, change: (String) -> Unit) {
+    OutlinedTextField(address, { value ->
+        directAddressInput(value).takeIf { it.length <= 17 }?.let(change)
+    }, label = { Text("本机 P2P MAC 地址") }, singleLine = true,
+        // Avoid predictive replacement of hex digits by the keyboard.
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        trailingIcon = {
+            if (address.isNotEmpty()) TextButton(onClick = { change("") }) { Text("清空") }
+        },
+        isError = address.isNotEmpty() && directOwnerMac(address) == null,
+        modifier = Modifier.fillMaxWidth())
+}
+
 @Composable internal fun PhoneSharingSettings(model: HingeModel) {
     val preferences = model.phone.preferences
     val trust = model.phone.trust
@@ -94,15 +107,7 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
                 if (showAddress) {
                     Text("仅当系统隐藏本机 Wi-Fi 直连地址时，才需要填写本机当前 P2P 地址。退出应用进程后清除。",
                         style = MaterialTheme.typography.bodyMedium)
-                    OutlinedTextField(preferences.mac, { value ->
-                        directAddressInput(value).takeIf { it.length <= 17 }?.let { preferences.mac = it }
-                    }, label = { Text("本机 P2P MAC 地址") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
-                        trailingIcon = {
-                            if (preferences.mac.isNotEmpty()) TextButton(onClick = { preferences.mac = "" }) { Text("清空") }
-                        },
-                        isError = preferences.mac.isNotEmpty() && !PhoneRadioFrame.realAddress(preferences.mac),
-                        modifier = Modifier.fillMaxWidth())
+                    DirectAddressField(preferences.mac) { preferences.mac = it }
                 }
             }
         }

@@ -155,11 +155,10 @@ internal class PhoneRadio(private val context: Context) {
     }
 
     /** Only the selected peer gets the credentials of this temporary group. */
-    suspend fun invite(peer: RadioPeer, group: DirectGroup, port: Int, mac: String?, senderId: String,
-                       onName: (String) -> Unit = {}): String {
+    suspend fun invite(peer: RadioPeer, group: DirectGroup, port: Int, senderId: String,
+                       resolveAddress: suspend () -> String, onName: (String) -> Unit = {}): String {
         require(context.radioGranted(false))
         val alliance = peer.kind == RadioKind.Alliance
-        if (alliance && mac == null) throw IOException("系统隐藏了 Wi-Fi 直连地址。请改用同网络互传，或在手机互传设置中填写本机直连地址")
         val events = Channel<Pair<String, ByteArray>>(12)
         val callback = object : BluetoothGattCallback() {
             fun finish(step: String, status: Int, value: ByteArray = byteArrayOf()) {
@@ -192,29 +191,56 @@ internal class PhoneRadio(private val context: Context) {
         val gatt = peer.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
             ?: throw IOException("无法连接蓝牙设备")
         try {
-            return withTimeoutOrNull(20_000) {
+            val (write, status) = withTimeoutOrNull(if (alliance) 45_000L else 20_000L) {
+                if (alliance) phase("send_connect")
                 await("open")
-                if (gatt.requestMtu(512)) await("mtu")
+                if (alliance) phase("send_connected")
+                // A shared GATT link can already have an MTU. Don't spend the whole
+                // invitation timeout waiting for a duplicate callback.
+                if (gatt.requestMtu(512)) {
+                    if (alliance) {
+                        val answer = withTimeoutOrNull(3_000L) { await("mtu") }
+                        phase(if (answer != null) "send_mtu" else "send_mtu_timeout")
+                    } else await("mtu")
+                }
                 check(gatt.discoverServices()) { "无法读取对方的蓝牙服务" }
                 await("services")
+                if (alliance) phase("send_services")
                 val service = gatt.getService(if (alliance) frame.legacy else frame.hinge)
                     ?: throw IOException("对方未开启对应的接收服务")
                 val read = service.getCharacteristic(if (alliance) frame.state else frame.status)
                 val write = service.getCharacteristic(if (alliance) frame.offer else frame.invite)
                 check(read != null && write != null && gatt.readCharacteristic(read)) { "对方不支持当前互传协议" }
                 val status = JSONObject(String(await("read"), Charsets.UTF_8))
-                if (!alliance) frame.clean(status.optString("name")).takeIf { it.isNotBlank() }?.let(onName)
-                val pin = if (alliance) "" else status.getString("pin").also {
-                    check(it.startsWith(peer.token)) { "设备码已变化，请重新选择" }
+                if (alliance) phase("send_status")
+                write to status
+            } ?: throw IOException(if (alliance) "蓝牙邀请超时。请确认对方已开启互传，并留意本机的系统访问提示。"
+                else "蓝牙连接超时，请重新选择手机")
+            if (!alliance) frame.clean(status.optString("name")).takeIf { it.isNotBlank() }?.let(onName)
+            val pin = if (alliance) "" else status.getString("pin").also {
+                check(it.startsWith(peer.token)) { "设备码已变化，请重新选择" }
+            }
+            // A local address cannot fix a busy or incompatible recipient. Only ask
+            // after this device has advertised the keyed invitation format.
+            val keyed = (status.opt("key") as? String)?.isNotBlank() == true
+            val mac = if (alliance) {
+                if (status.optInt("state", -1) != 0) throw IOException("对方尚未准备好接收，请稍后重试")
+                if (!keyed) {
+                    coroutineScope { phase(if (status.has("key")) "send_invalid_key" else "send_original") }
+                    throw IOException("对方暂不支持加密交换直连信息，请让对方使用 Hinge 接收")
                 }
-                check(status.optString("key").isNotBlank()) { "对方不支持加密交换直连信息" }
-                val data = PhoneRadioKey().write(status, pin, group, port, if (alliance) mac else null, senderId)
+                resolveAddress()
+            } else null
+            check(keyed) { "对方不支持加密交换直连信息" }
+            val data = PhoneRadioKey().write(status, pin, group, port, mac, senderId)
+            return withTimeoutOrNull(10_000L) {
                 write.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 write.value = data
-                check(gatt.writeCharacteristic(write)) { "无法发送直连邀请" }
+                check(gatt.writeCharacteristic(write)) { "无法发送直连邀请，请确认对方仍在接收" }
                 await("write")
+                if (alliance) phase("send_invited")
                 pin
-            } ?: throw IOException("蓝牙连接超时，请重新选择手机")
+            } ?: throw IOException("发送邀请超时，请重新选择手机")
         } finally {
             runCatching { gatt.disconnect() }
             runCatching { gatt.close() }

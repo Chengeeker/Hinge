@@ -272,6 +272,8 @@ import androidx.compose.ui.unit.dp
 ) {
     val stage = share.stage
     var restart by remember { mutableIntStateOf(0) }
+    val needsAddress = share.needsAddress
+    var address by remember(share, needsAddress) { mutableStateOf("") }
     var openError by remember(stage) { mutableStateOf("") }
     var trust by remember(share.offer) { mutableStateOf(false) }
     var receiveHelp by remember(share) { mutableStateOf(false) }
@@ -291,7 +293,7 @@ import androidx.compose.ui.unit.dp
         PhoneStage.Choose -> "发送到"
         PhoneStage.Visible -> "接收附近文件"
         PhoneStage.ConfirmLink -> "允许本次直连？"
-        PhoneStage.Connecting -> "正在连接"
+        PhoneStage.Connecting -> if (needsAddress) "需要本机直连地址" else "正在连接"
         PhoneStage.Confirm -> "收到分享请求"
         PhoneStage.Waiting -> "等待对方接收"
         PhoneStage.Sending -> "正在发送"
@@ -312,8 +314,9 @@ import androidx.compose.ui.unit.dp
             Text(heading, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             if (stage == PhoneStage.Confirm || stage == PhoneStage.ConfirmLink) TimeRemaining(share.confirmDeadline, "剩余确认时间")
+            if (needsAddress) TimeRemaining(share.confirmDeadline, "本次直连剩余时间")
             val scroll = rememberScrollState()
-            LaunchedEffect(stage) { scroll.scrollTo(0) }
+            LaunchedEffect(stage, needsAddress) { scroll.scrollTo(0) }
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!initialized && stage != PhoneStage.Failed) {
@@ -353,7 +356,12 @@ import androidx.compose.ui.unit.dp
                         Text("临时网络信息未经加密，附近的人可能看到。连接后仍需确认文件才会接收。",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    PhoneStage.Connecting -> {
+                    PhoneStage.Connecting -> if (needsAddress) {
+                        PhoneTitle(share.peer)
+                        Text("系统隐藏了本机的 Wi-Fi 直连地址。可以让对方打开 Hinge 接收，再点「重选设备」。")
+                        Text("也可填写本机当前的直连地址，仅用于这次发送。", style = MaterialTheme.typography.bodyMedium)
+                        DirectAddressField(address) { address = it }
+                    } else {
                         Text(share.connection)
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
                     }
@@ -457,7 +465,12 @@ import androidx.compose.ui.unit.dp
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                if (stage == PhoneStage.ConfirmLink) {
+                if (needsAddress) {
+                    TextButton(onClick = share::close) { Text("取消") }
+                    TextButton(onClick = share::reselect) { Text("重选设备") }
+                    HingeFilledButton(onClick = { share.continueWithAddress(address) },
+                        enabled = directOwnerMac(address) != null) { Text("继续发送") }
+                } else if (stage == PhoneStage.ConfirmLink) {
                     TextButton(onClick = { share.decideLink(false) }) { Text("拒绝") }
                     HingeFilledButton(onClick = { share.decideLink(true) }) { Text("仅本次连接") }
                 } else if (stage == PhoneStage.Confirm) {
@@ -467,10 +480,10 @@ import androidx.compose.ui.unit.dp
                     if (share.canReselect) TextButton(onClick = share::reselect) {
                         Text(if (share.partial) "补发未发送的 ${share.files.size} 项" else "重选设备")
                     }
-                    else if (share.received.isNotEmpty() && !share.fromTile) TextButton(onClick = {
+                    else if (share.canReceiveAgain) TextButton(onClick = {
                         share.close()
                         share.receive()
-                    }) { Text("继续接收") }
+                    }) { Text(if (stage == PhoneStage.Failed && share.received.isEmpty()) "重新接收" else "继续接收") }
                     else TextButton(onClick = { share.close(); history() }) { Text("传输记录") }
                     HingeFilledButton(onClick = share::close) { Text("关闭") }
                 } else if (stage == PhoneStage.Visible && share.fromTile) {

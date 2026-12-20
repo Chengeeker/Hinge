@@ -261,10 +261,7 @@ class PhoneShareUiTest {
             }
             assertTrue("stage=${phone.stage}", check())
         }
-        // Exercise the same suspend boundary as a GATT offer. Keep radios, AndroidKeyStore
-        // and physical Wi-Fi groups out of this renderer test without exposing a production entry point.
-        val prompt = PhoneShare::class.java.getDeclaredMethod("requestLinkConsent",
-            kotlinx.coroutines.Job::class.java, kotlin.coroutines.Continuation::class.java).apply { isAccessible = true }
+        // Exercise the real suspend boundary without a radio or a physical group.
         fun invite(): java.util.concurrent.CompletableFuture<Boolean> {
             compose.runOnIdle {
                 phone.close()
@@ -272,9 +269,7 @@ class PhoneShareUiTest {
             }
             return java.util.concurrent.CompletableFuture.supplyAsync {
                 kotlinx.coroutines.runBlocking {
-                    kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Boolean> { receiver ->
-                        prompt.invoke(phone, receiver.context[kotlinx.coroutines.Job]!!, receiver)
-                    }
+                    phone.requestLinkConsent(coroutineContext[kotlinx.coroutines.Job]!!)
                 }
             }
         }
@@ -339,6 +334,66 @@ class PhoneShareUiTest {
             assertFalse(fresh.get())
         } finally {
             lock.setIsDeviceLocked(false)
+            compose.runOnIdle { phone.close(); phone.preferences.enableAlliance(false); model.close() }
+        }
+    }
+
+    @Test fun temporaryVendorAddressStaysWithTheActiveGroupAndReselectionKeepsTheFiles() {
+        val model = HingeModel(org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
+        val phone = model.phone
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        fun awaitState(check: () -> Boolean) {
+            val end = System.nanoTime() + 5_000_000_000L
+            while (!check() && System.nanoTime() < end) {
+                main.idle()
+                Thread.sleep(5)
+            }
+            assertTrue("stage=${phone.stage}", check())
+        }
+        fun request(): java.util.concurrent.CompletableFuture<String> {
+            compose.runOnIdle { phone.prepareRadioTransfer(RadioKind.Alliance, "测试手机") }
+            return java.util.concurrent.CompletableFuture.supplyAsync {
+                kotlinx.coroutines.runBlocking {
+                    phone.requestDirectAddress(coroutineContext[kotlinx.coroutines.Job]!!)
+                }
+            }.also { awaitState { phone.needsAddress } }
+        }
+        try {
+            compose.runOnIdle {
+                model.initialized = true
+                model.foreground = true
+                phone.preferences.enableDirect(true)
+                phone.preferences.enableAlliance(true)
+                phone.prepare(emptyList(), "测试内容", external = false)
+            }
+            awaitState { phone.stage == PhoneStage.Choose }
+            val first = request()
+            compose.setContent {
+                MaterialTheme { if (phone.needsAddress) PhoneShareSheet(model) {} }
+            }
+            compose.onNodeWithText("需要本机直连地址").assertIsDisplayed()
+            compose.onNodeWithText("继续发送").assertIsNotEnabled()
+            compose.onNodeWithText("重选设备").assertIsDisplayed()
+            capture("vendor-address")
+            val editor = hasSetTextAction()
+            compose.onNode(editor).performTextReplacement("020000000000")
+            compose.onNodeWithText("继续发送").assertIsNotEnabled()
+            compose.onNode(editor).performTextReplacement("02abcdEF0011")
+            compose.onNodeWithText("继续发送").assertIsEnabled()
+            compose.onNodeWithText("重选设备").performClick()
+            awaitState { first.isDone }
+            assertTrue(first.isCompletedExceptionally)
+            assertEquals(PhoneStage.Choose, phone.stage)
+            assertEquals(1, phone.files.size)
+            assertEquals("", phone.preferences.mac)
+            val second = request()
+            compose.onNodeWithText("继续发送").assertIsNotEnabled()
+            compose.onNode(editor).performTextReplacement("02-AB-CD-EF-00-22")
+            compose.onNodeWithText("继续发送").performClick()
+            awaitState { second.isDone && !phone.needsAddress }
+            assertEquals("02:ab:cd:ef:00:22", second.get())
+            assertEquals("", phone.preferences.mac)
+        } finally {
             compose.runOnIdle { phone.close(); phone.preferences.enableAlliance(false); model.close() }
         }
     }

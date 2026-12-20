@@ -136,10 +136,12 @@ class PhoneAllianceWireTest {
     }
 
     @Test fun localAndPublicHostsCannotBeSuppliedInAnExchange() {
-        for (host in listOf(loopback, InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)))) {
+        val source = PhoneLink(InetAddress.getByName("192.168.49.2") as java.net.Inet4Address, 24)
+        for (host in listOf(loopback, InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)), source.local,
+            InetAddress.getByName("192.168.1.1"), InetAddress.getByName("192.168.49.255"))) {
             assertThrows(IOException::class.java) {
                 runBlocking {
-                    PhoneAllianceWire.receive(host, 12345, null, { _, _, _, _ -> error("Unexpected offer") },
+                    PhoneAllianceWire.receive(host, 12345, source, { _, _, _, _ -> error("Unexpected offer") },
                         { error("Unexpected download") }) { _, _, _, _ -> }
                 }
             }

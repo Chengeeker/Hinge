@@ -91,6 +91,8 @@ internal class PhoneShare(
     private var committingIndex: Int? = null
     private var receiverId: String? = null
     private var allianceSend = false
+    private var addressRequest by mutableStateOf<CompletableDeferred<String>?>(null)
+    val needsAddress get() = stage == PhoneStage.Connecting && addressRequest != null
     private var desktopSend = false
     var stopAfterCurrent by mutableStateOf(false)
         private set
@@ -366,13 +368,7 @@ internal class PhoneShare(
             (target.kind != RadioKind.Hinge && !preferences.alliance)) return
         if (!PhoneTileSession.makeRoom(model)) return
         val rows = files
-        allianceSend = target.kind != RadioKind.Hinge
-        peer = target.label
-        notice = ""
-        code = ""
-        batch = UUID.randomUUID().toString()
-        stage = PhoneStage.Connecting
-        connection = if (target.kind == RadioKind.Wlan) "正在协商同网络互传" else "正在建立 Wi-Fi 直连"
+        prepareRadioTransfer(target.kind, target.label)
         start {
             val job = coroutineContext.job
             withContext(Dispatchers.IO) {
@@ -397,11 +393,16 @@ internal class PhoneShare(
                         }
                     } else PhoneDirect(context).use { link ->
                         val group = link.host()
-                        onUi(job) { connection = "正在通过蓝牙邀请 $peer" }
-                        val mac = link.ownerMac() ?: preferences.mac.takeIf { PhoneRadioFrame.realAddress(it) }
-                        val expected = PhoneRadio(context).invite(target, group, server.localPort, mac, id) { title ->
-                            onUi(job) { peer = title }
+                        onUi(job) {
+                            connection = if (target.kind == RadioKind.Alliance)
+                                "正在邀请 $peer。如系统询问是否允许 Hinge 访问互传联盟服务，请核对设备后选择。"
+                            else "正在通过蓝牙邀请 $peer"
                         }
+                        val expected = PhoneRadio(context).invite(target, group, server.localPort, id, resolveAddress = {
+                            val mac = link.ownerMac() ?: directOwnerMac(preferences.mac) ?: requestDirectAddress(job)
+                            link.requireCurrentHost()
+                            mac
+                        }) { title -> onUi(job) { peer = title } }
                         onUi(job) { connection = "正在等待 $peer 加入直连" }
                         if (target.kind == RadioKind.Alliance) {
                             PhoneTls.create().use { identity ->
@@ -435,9 +436,55 @@ internal class PhoneShare(
         }
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun prepareRadioTransfer(kind: RadioKind, label: String) {
+        check(stage == PhoneStage.Choose && files.isNotEmpty())
+        allianceSend = kind != RadioKind.Hinge
+        peer = label
+        notice = ""
+        code = ""
+        batch = UUID.randomUUID().toString()
+        stage = PhoneStage.Connecting
+        connection = if (kind == RadioKind.Wlan) "正在协商同网络互传" else "正在建立 Wi-Fi 直连"
+    }
+
+    // An address entered on this sheet belongs to the group already created for
+    // this recipient. It never goes to preferences, diagnostics or saved UI state.
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun requestDirectAddress(job: Job): String {
+        val answer = CompletableDeferred<String>(job)
+        val until = SystemClock.elapsedRealtime() + 60_000L
+        try {
+            onUi(job) {
+                check(stage == PhoneStage.Connecting && allianceSend && preferences.alliance && addressRequest == null) {
+                    "本次直连已结束"
+                }
+                confirmDeadline = until
+                addressRequest = answer
+            }
+            HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to "send_needs_address"))
+            return withTimeoutOrNull(until - SystemClock.elapsedRealtime()) { answer.await() }
+                ?: throw IOException("临时直连已过期，请重新选择设备")
+        } finally {
+            answer.cancel()
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                if (addressRequest === answer) addressRequest = null
+            }
+        }
+    }
+
+    fun continueWithAddress(input: String) {
+        if (!needsAddress || !inForeground || !preferences.alliance ||
+            SystemClock.elapsedRealtime() >= confirmDeadline ||
+            context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != false) return
+        val current = directOwnerMac(directAddressInput(input)) ?: return
+        addressRequest?.complete(current)
+    }
+
     // This decision authorizes one temporary connection only. The actual file
     // manifest still goes through ask() with a separate decision, never trust.
-    private suspend fun requestLinkConsent(job: Job): Boolean {
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun requestLinkConsent(job: Job): Boolean {
         val answer = CompletableDeferred<Boolean>(job)
         val until = minOf(deadline, SystemClock.elapsedRealtime() + 30_000L)
         onUi(job) {
@@ -480,15 +527,17 @@ internal class PhoneShare(
             stage = PhoneStage.Connecting
         }
         PhoneDirect(context).use { link ->
-            val host = link.join(incoming.group)
+            val (host, source) = link.join(incoming.group)
             if (incoming.alliance) {
-                PhoneAllianceWire.receive(host, incoming.port, null, { sender, first, count, total ->
+                HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to
+                    if (source.network != null) "group_network" else "group_interface"))
+                PhoneAllianceWire.receive(host, incoming.port, source, { sender, first, count, total ->
                     ask(job, PhoneOffer(sender, listOf(first.copy(size = total))), "", count)
                 }, ::directory, phase = { phase ->
                     HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to "receive_${phase.name.lowercase()}"))
                 }) { i, item, count, saved -> progress(job, i, count, saved, true, item) }
             } else {
-                val socket = Socket()
+                val socket = source.directSocket()
                 connected(socket) {
                     socket.connect(InetSocketAddress(host, incoming.port), 8_000)
                     receiveHinge(socket, identity, job)
@@ -647,6 +696,8 @@ internal class PhoneShare(
     }
 
     val canReselect get() = stage == PhoneStage.Failed && files.isNotEmpty()
+    val canReceiveAgain get() = !fromTile && deadline > 0L &&
+        (stage == PhoneStage.Failed || stage == PhoneStage.Done)
 
     private fun describeInterruption() {
         if (desktopSend) {
@@ -681,6 +732,7 @@ internal class PhoneShare(
     }
 
     fun reselect() {
+        if (needsAddress) stopTransfer()
         if (!canReselect) return
         // A verified recipient stays pinned on a partial retry. Explicit
         // reselection is still available if the other phone has changed.
@@ -696,6 +748,7 @@ internal class PhoneShare(
         receiverId = null
         partial = false
         allianceSend = false
+        addressRequest = null
         desktopSend = false
         desktopResults = emptyList()
         resultTitle = ""
@@ -706,6 +759,8 @@ internal class PhoneShare(
         if (stage !in setOf(PhoneStage.Sending, PhoneStage.Receiving, PhoneStage.Waiting, PhoneStage.Connecting)) return
         ++epoch
         operation?.cancel()
+        addressRequest?.cancel()
+        addressRequest = null
         notice = "已停止传输"
         describeInterruption()
         failCurrent(notice)
@@ -786,8 +841,11 @@ internal class PhoneShare(
         ++epoch
         visibilityTimer?.cancel()
         visibilityTimer = null
+        deadline = 0L
+        confirmDeadline = 0L
         decision?.complete(false)
         decision = null
+        addressRequest?.cancel()
         operation?.cancel()
         operation = null
         failCurrent("已取消")
@@ -813,6 +871,7 @@ internal class PhoneShare(
         committingIndex = null
         receiverId = null
         allianceSend = false
+        addressRequest = null
         partial = false
         resultTitle = ""
         receivePaths = emptyList()

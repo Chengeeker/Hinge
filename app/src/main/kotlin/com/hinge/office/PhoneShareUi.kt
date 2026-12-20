@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.clip
@@ -307,6 +308,10 @@ import androidx.compose.ui.unit.dp
     var restart by remember { mutableIntStateOf(0) }
     val needsAddress = share.needsAddress
     var address by remember(share, needsAddress) { mutableStateOf("") }
+    val manager = share.addressManager
+    var manual by remember(share, needsAddress) { mutableStateOf(false) }
+    var resolving by remember(share, needsAddress) { mutableStateOf(false) }
+    var addressError by remember(share, needsAddress) { mutableStateOf<String?>(null) }
     var openError by remember(stage) { mutableStateOf("") }
     var trust by remember(share.offer) { mutableStateOf(false) }
     var receiveHelp by remember(share) { mutableStateOf(false) }
@@ -326,7 +331,11 @@ import androidx.compose.ui.unit.dp
         PhoneStage.Choose -> "发送到"
         PhoneStage.Visible -> "接收附近文件"
         PhoneStage.ConfirmLink -> "允许本次直连？"
-        PhoneStage.Connecting -> if (needsAddress) "需要本机直连地址" else "正在连接"
+        PhoneStage.Connecting -> when {
+            !needsAddress -> "正在连接"
+            manager != null && !manual -> "自动获取直连地址"
+            else -> "需要本机直连地址"
+        }
         PhoneStage.Confirm -> "收到分享请求"
         PhoneStage.Waiting -> "等待对方接收"
         PhoneStage.Sending -> "正在发送"
@@ -391,9 +400,21 @@ import androidx.compose.ui.unit.dp
                     }
                     PhoneStage.Connecting -> if (needsAddress) {
                         PhoneTitle(share.peer)
-                        Text("系统隐藏了直连地址。可以让对方打开 Hinge 接收，再点「重选设备」，已选文件会保留。")
-                        Text("知道本机当前的直连地址，也可以在下面填写，仅这次有效。", style = MaterialTheme.typography.bodyMedium)
-                        DirectAddressField(address) { address = it }
+                        if (manager != null && !manual) {
+                            Text(if (share.preferences.autoAddress) "未能自动获取地址。请确认 $manager 已启动，且已允许 Hinge 使用。"
+                                else "系统隐藏了直连地址。允许 $manager 获取后，授权有效时会自动完成这一步。")
+                            Text("这项授权可执行调试命令。Hinge 只读取本次直连地址，不会保存。",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            addressError?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                        } else {
+                            Text("系统隐藏了直连地址。可以让对方打开 Hinge 接收，再点「重选设备」，已选文件会保留。")
+                            Text("知道本机当前的直连地址，也可以在下面填写，仅这次有效。", style = MaterialTheme.typography.bodyMedium)
+                            DirectAddressField(address) { address = it }
+                        }
+                        if (manager != null) TextButton(onClick = { manual = !manual }, enabled = !resolving) {
+                            Text(if (manual) "改用 $manager" else "手动填写")
+                        }
                     } else {
                         Text(share.connection)
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
@@ -503,7 +524,23 @@ import androidx.compose.ui.unit.dp
                 if (needsAddress) {
                     TextButton(onClick = share::close) { Text("取消") }
                     TextButton(onClick = share::reselect) { Text("重选设备") }
-                    HingeFilledButton(onClick = { share.continueWithAddress(address) },
+                    if (manager != null && !manual) {
+                        val scope = rememberCoroutineScope()
+                        HingeFilledButton(onClick = {
+                            resolving = true
+                            addressError = null
+                            scope.launch {
+                                try { addressError = share.useAddressManager() }
+                                finally { resolving = false }
+                            }
+                        }, enabled = !resolving) {
+                            Text(when {
+                                resolving -> "正在获取…"
+                                share.preferences.autoAddress -> "重试"
+                                else -> "用 $manager 继续"
+                            })
+                        }
+                    } else HingeFilledButton(onClick = { share.continueWithAddress(address) },
                         enabled = directOwnerMac(address) != null) { Text("继续发送") }
                 } else if (stage == PhoneStage.ConfirmLink) {
                     TextButton(onClick = { share.decideLink(false) }) { Text("拒绝") }

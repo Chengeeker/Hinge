@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -94,7 +95,11 @@ internal class PhoneShare(
     private var receiverId: String? = null
     private var allianceSend = false
     val waitingForAlliance get() = stage == PhoneStage.Waiting && allianceSend
-    private var addressRequest by mutableStateOf<CompletableDeferred<String>?>(null)
+    private class AddressRequest(job: Job, val manager: String?, val read: suspend () -> String?) {
+        val answer = CompletableDeferred<String>(job)
+    }
+    private var addressRequest by mutableStateOf<AddressRequest?>(null)
+    val addressManager get() = addressRequest?.manager
     val needsAddress get() = stage == PhoneStage.Connecting && addressRequest != null
     private var desktopSend = false
     var stopAfterCurrent by mutableStateOf(false)
@@ -402,7 +407,10 @@ internal class PhoneShare(
                         }
                         val invitation = PhoneRadio(context).invite(target, group, server.localPort, id,
                             localName, rows.size, resolveAddress = {
-                                link.ownerMac() ?: directOwnerMac(preferences.mac) ?: requestDirectAddress(job)
+                                check(target.kind == RadioKind.Alliance)
+                                link.ownerMac() ?: directOwnerMac(preferences.mac) ?: requestDirectAddress(job,
+                                    if (link.supportsAddressLookup()) DirectAddressAccess.manager(context) else null,
+                                    link::authorizedOwnerMac)
                             }, currentFrequency = link::requireCurrentHost) { title -> onUi(job) { peer = title } }
                         onUi(job) { connection = "正在等待 $peer 加入直连" }
                         if (target.kind == RadioKind.Alliance) {
@@ -451,35 +459,66 @@ internal class PhoneShare(
         connection = if (kind == RadioKind.Wlan) "正在协商同网络互传" else "正在建立 Wi-Fi 直连"
     }
 
-    // An address entered on this sheet belongs to the group already created for
-    // this recipient. It never goes to preferences, diagnostics or saved UI state.
-    @androidx.annotation.VisibleForTesting
-    internal suspend fun requestDirectAddress(job: Job): String {
-        val answer = CompletableDeferred<String>(job)
+    // Called only for the selected vendor peer when Android masked the address.
+    // Never store the resolved address on the phone or reuse it for another group.
+    internal suspend fun requestDirectAddress(
+        job: Job, manager: String? = null, read: suspend () -> String? = { null },
+    ): String {
+        job.ensureActive()
+        fun active() = stage == PhoneStage.Connecting && allianceSend && preferences.alliance
+        if (manager != null && active() && preferences.autoAddress && inForeground && unlocked()) {
+            val current = directOwnerMac(read())
+            job.ensureActive()
+            if (current != null && active() && preferences.autoAddress && inForeground && unlocked()) {
+                HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to "send_auto_address"))
+                return current
+            }
+        }
+        val pending = AddressRequest(job, manager, read)
         val until = SystemClock.elapsedRealtime() + 60_000L
         try {
             onUi(job) {
-                check(stage == PhoneStage.Connecting && allianceSend && preferences.alliance && addressRequest == null) {
-                    "本次直连已结束"
-                }
+                check(active() && addressRequest == null) { "本次直连已结束" }
                 confirmDeadline = until
-                addressRequest = answer
+                addressRequest = pending
             }
             HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to "send_needs_address"))
-            return withTimeoutOrNull(until - SystemClock.elapsedRealtime()) { answer.await() }
+            return withTimeoutOrNull(until - SystemClock.elapsedRealtime()) { pending.answer.await() }
                 ?: throw IOException("临时直连已过期，请重新选择设备")
         } finally {
-            answer.cancel()
+            pending.answer.cancel()
             withContext(NonCancellable + Dispatchers.Main.immediate) {
-                if (addressRequest === answer) addressRequest = null
+                if (addressRequest === pending) addressRequest = null
             }
         }
+    }
+
+    suspend fun useAddressManager(
+        authorize: suspend (String) -> String? = DirectAddressAccess::authorize,
+    ): String? {
+        val pending = addressRequest ?: return null
+        val manager = pending.manager ?: return null
+        fun current() = addressRequest === pending && pending.answer.isActive &&
+            needsAddress && preferences.alliance && canConfirm()
+        if (!current()) return null
+        authorize(manager)?.let { return it }
+        // The permission callback can arrive just before the activity resumes.
+        withTimeoutOrNull(2500L) { snapshotFlow { inForeground }.first { it } }
+        if (!current()) return "请回到 Hinge 后重试。"
+        preferences.enableAutoAddress(true)
+        val resolved = try { directOwnerMac(pending.read()) }
+            catch (_: IOException) { null }
+            catch (_: SecurityException) { null }
+        if (resolved == null) return "无法取得当前直连地址，请检查 $manager 或重新选择设备。"
+        if (!current()) return null
+        pending.answer.complete(resolved)
+        return null
     }
 
     fun continueWithAddress(input: String) {
         if (!needsAddress || !preferences.alliance || !canConfirm()) return
         val current = directOwnerMac(directAddressInput(input)) ?: return
-        addressRequest?.complete(current)
+        addressRequest?.answer?.complete(current)
     }
 
     // This decision authorizes one temporary connection only. The actual file
@@ -766,7 +805,7 @@ internal class PhoneShare(
         if (stage !in setOf(PhoneStage.Sending, PhoneStage.Receiving, PhoneStage.Waiting, PhoneStage.Connecting)) return
         ++epoch
         operation?.cancel()
-        addressRequest?.cancel()
+        addressRequest?.answer?.cancel()
         addressRequest = null
         notice = "已停止传输"
         describeInterruption()
@@ -852,7 +891,7 @@ internal class PhoneShare(
         confirmDeadline = 0L
         decision?.complete(false)
         decision = null
-        addressRequest?.cancel()
+        addressRequest?.answer?.cancel()
         operation?.cancel()
         operation = null
         failCurrent("已取消")

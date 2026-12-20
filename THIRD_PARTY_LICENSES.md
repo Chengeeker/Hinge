@@ -16,6 +16,7 @@
 | [ZXing Core](https://github.com/zxing/zxing/tree/zxing-3.5.3) | Android | 运行时 | 3.5.3 | Apache-2.0 | 在本机生成临时热点二维码 | 仅使用编码器 |
 | [OkHttp TLS](https://github.com/square/okhttp/tree/parent-4.12.0/okhttp-tls) | JVM | 测试 | 4.12.0 | Apache-2.0 | 回环测试生成临时证书 | 不打入 APK |
 | [OkHttp](https://github.com/square/okhttp/tree/parent-4.12.0) 和 [Okio](https://github.com/square/okio) | Android | 运行时 | OkHttp 4.12.0 及其传递依赖 Okio | Apache-2.0 | 自建桌面中继 WSS 连接及二进制读写 | 随包许可见 `licenses/desktop-network.txt` |
+| [Shizuku API](https://github.com/RikkaApps/Shizuku-API) | Android | 运行时 | [13.1.5](https://central.sonatype.com/artifact/dev.rikka.shizuku/api/13.1.5)（api、provider 及传递依赖 aidl、shared） | MIT | 经用户授权，通过 Stellar 的 Shizuku 兼容层或 Shizuku 读取本次厂商互传所需的本机直连地址 | 随包许可见 `licenses/shizuku-api.txt`，管理器由用户另行安装 |
 | **.NET 8 BCL** | Windows | 运行时 | 8.0+ | MIT | 核心协议栈、Socket 网络、多线程、SHA-256、PDF 生成 | **已核验 (合规)** |
 | **Win32 Platform API** | Windows | 系统原生 | System | N/A (Windows OS) | user32/gdi32/shell32 模拟键鼠输入、托盘管理、系统通知 | **已核验 (合规)** |
 | **Microsoft.WindowsAppSDK** | Windows | 运行时 NuGet | 2.4.0 | Microsoft Software License Terms | WinUI 3、窗口、默认应用和 Windows App SDK 平台能力 | 客户端内提供 NuGet 包的 license.txt 和 NOTICE.txt |

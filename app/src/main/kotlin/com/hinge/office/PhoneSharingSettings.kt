@@ -32,7 +32,15 @@ internal class PhonePreferences(context: Context) {
         private set
     var alliance by mutableStateOf(direct && store.getBoolean("alliance", false))
         private set
+    var autoAddress by mutableStateOf(alliance && store.getBoolean("auto_address", false))
+        private set
     var mac by mutableStateOf("")
+
+    fun enableAutoAddress(enabled: Boolean) {
+        autoAddress = alliance && enabled
+        if (autoAddress) mac = ""
+        store.edit().putBoolean("auto_address", autoAddress).apply()
+    }
     fun enableDirect(enabled: Boolean) {
         if (enabled != direct) PhoneTileSession.stopWaiting()
         direct = enabled
@@ -42,7 +50,10 @@ internal class PhonePreferences(context: Context) {
     fun enableAlliance(enabled: Boolean) {
         if (enabled != alliance) PhoneTileSession.stopWaiting()
         alliance = direct && enabled
-        if (!alliance) mac = ""
+        if (!alliance) {
+            mac = ""
+            enableAutoAddress(false)
+        }
         store.edit().putBoolean("alliance", alliance).apply()
     }
 }
@@ -125,13 +136,38 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
             }
         }
         if (preferences.alliance && capable) AppearanceSection("互传联盟 · 实验功能") {
+            val manager = remember(model.foreground) { DirectAddressAccess.manager(model.activity) }
+            var busy by remember { mutableStateOf(false) }
+            var problem by remember { mutableStateOf<String?>(null) }
+            if (manager != null || preferences.autoAddress) {
+                val owner = manager ?: "Stellar 或 Shizuku"
+                AppearanceToggle("自动获取直连地址", "wifi", preferences.autoAddress,
+                    if (busy) "正在等待 $owner 授权…"
+                    else if (preferences.autoAddress) "发送给需要地址的系统互传设备时，优先使用系统提供的地址。授权可在 $owner 中撤销。"
+                    else "系统隐藏直连地址时，使用 $owner 获取。授权可执行调试命令，Hinge 只读取本次地址，不保存。",
+                    enabled = !busy) { enable ->
+                    problem = null
+                    if (!enable) preferences.enableAutoAddress(false)
+                    else if (manager != null) {
+                        busy = true
+                        scope.launch {
+                            try {
+                                problem = DirectAddressAccess.authorize(manager)
+                                if (problem == null) preferences.enableAutoAddress(true)
+                            } finally { busy = false }
+                        }
+                    }
+                }
+                problem?.let { Text(it, Modifier.padding(horizontal = 16.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+            }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("对方使用系统互传时，请找名称以 Hinge 开头的设备。部分机型仅支持接收，或需要同一 Wi-Fi。")
                 TextButton(onClick = { showAddress = !showAddress }) {
-                    Text(if (showAddress) "收起" else "旧版互传发送设置")
+                    Text(if (showAddress) "收起" else "手动填写直连地址")
                 }
                 if (showAddress) {
-                    Text("仅当系统隐藏本机 Wi-Fi 直连地址时，才需要填写本机当前 P2P 地址。退出应用进程后清除。",
+                    Text("仅在自动获取不可用时填写本机当前的 P2P 地址。手动填写优先，退出应用进程后清除。",
                         style = MaterialTheme.typography.bodyMedium)
                     DirectAddressField(preferences.mac) { preferences.mac = it }
                 }

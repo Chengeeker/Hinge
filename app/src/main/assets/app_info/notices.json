@@ -25,6 +25,11 @@
     "path": "licenses/desktop-network.txt"
   },
   {
+    "name": "Shizuku API 13.1.5",
+    "license": "MIT",
+    "path": "licenses/shizuku-api.txt"
+  },
+  {
     "name": "Backdrop · AndroidLiquidGlass",
     "license": "Apache-2.0",
     "path": "licenses/android-liquid-glass.txt"

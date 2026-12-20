@@ -163,6 +163,16 @@ internal class PhoneDirect(context: Context) : Closeable {
 
     fun ownerMac(): String? = if (closed.get()) null else hostPath?.mac
 
+    fun supportsAddressLookup() = !closed.get() && hostPath != null &&
+        attempt?.let { it.hosting && it.vendor && directDeviceAvailable(it.established?.iface) } == true
+
+    @RequiresApi(29)
+    suspend fun authorizedOwnerMac(): String? {
+        if (!supportsAddressLookup()) return null
+        requireCurrentHost()
+        return DirectAddressAccess.read()
+    }
+
     // The system can retire an idle group while a system prompt is visible.
     @RequiresApi(29)
     @SuppressLint("MissingPermission")

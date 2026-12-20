@@ -58,16 +58,22 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
 }
 
 @Composable internal fun DirectAddressField(address: String, change: (String) -> Unit) {
+    val complete = address.count { it != ':' } >= 12
+    val invalid = complete && directOwnerMac(address) == null
     OutlinedTextField(address, { value ->
         directAddressInput(value).takeIf { it.length <= 17 && it.all { c -> c in "0123456789abcdefABCDEF:" } }
             ?.let(change)
     }, label = { Text("本机 P2P MAC 地址") }, singleLine = true,
-        // URI mode supports the colon without launching a password manager.
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+        // Some OPPO IMEs compose or drop hex digits in URI mode. Disable predictions
+        // while leaving the displayed value visible for a final check.
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        supportingText = {
+            Text(if (invalid) "请核对本机当前的直连地址" else "输入 12 位数字或字母 A–F，可省略冒号")
+        },
         trailingIcon = {
             if (address.isNotEmpty()) TextButton(onClick = { change("") }) { Text("清空") }
         },
-        isError = address.isNotEmpty() && directOwnerMac(address) == null,
+        isError = invalid,
         modifier = Modifier.fillMaxWidth())
 }
 

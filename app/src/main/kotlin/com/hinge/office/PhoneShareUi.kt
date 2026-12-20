@@ -391,8 +391,8 @@ import androidx.compose.ui.unit.dp
                     }
                     PhoneStage.Connecting -> if (needsAddress) {
                         PhoneTitle(share.peer)
-                        Text("系统隐藏了本机的 Wi-Fi 直连地址。可以让对方打开 Hinge 接收，再点「重选设备」。")
-                        Text("也可填写本机当前的直连地址，仅用于这次发送。", style = MaterialTheme.typography.bodyMedium)
+                        Text("系统隐藏了直连地址。可以让对方打开 Hinge 接收，再点「重选设备」，已选文件会保留。")
+                        Text("知道本机当前的直连地址，也可以在下面填写，仅这次有效。", style = MaterialTheme.typography.bodyMedium)
                         DirectAddressField(address) { address = it }
                     } else {
                         Text(share.connection)

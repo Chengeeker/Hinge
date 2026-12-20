@@ -2070,6 +2070,7 @@ class HingeNativeConnectionBroker(
         private var lastHeartbeatWasBackground = false
         private val writeLock = Any()
         private val queuedFrames = ArrayDeque<ByteArray>()
+        private val socketLock = Any()
         private var socket: Socket? = acceptedSocket
         private var output: OutputStream? = null
         private var heartbeatFuture: ScheduledFuture<*>? = null
@@ -2095,6 +2096,7 @@ class HingeNativeConnectionBroker(
 
         fun runOutbound() {
             try {
+                if (closed) return
                 val target = InetSocketAddress(address, port)
                 val manager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
                 val tether = appContext.desktopTethers(target.address).desktopTetherFor(target.address)
@@ -2120,10 +2122,7 @@ class HingeNativeConnectionBroker(
                         }
                     }
                 }
-                socket = client
-                tuneSocket(client)
-                client.connect(target, 5000)
-                runSession(client)
+                connectAndRun(client, target)
             } catch (error: Exception) {
                 diagnostics.log(
                     "socket_connect_failed",
@@ -2132,6 +2131,19 @@ class HingeNativeConnectionBroker(
                 close(false, "connect_failed")
             } finally {
                 finishInterruptedIncomingTransfers()
+            }
+        }
+
+        private fun connectAndRun(client: Socket, target: InetSocketAddress) {
+            client.use {
+                // A network change may have closed this session during route selection.
+                synchronized(socketLock) {
+                    if (closed) return
+                    socket = client
+                }
+                tuneSocket(client)
+                client.connect(target, 5000)
+                runSession(client)
             }
         }
 
@@ -2307,15 +2319,17 @@ class HingeNativeConnectionBroker(
             reconnect: Boolean = true,
         ) {
             if (manual) manualClosed = true
-            if (closed) return
-            closed = true
-            reconnectSuppressed = !reconnect
+            val client = synchronized(socketLock) {
+                if (closed) return
+                closed = true
+                reconnectSuppressed = !reconnect
+                socket.also { socket = null }
+            }
             heartbeatFuture?.cancel(false)
             authFuture?.cancel(false)
             heartbeatFuture = null
             authFuture = null
-            runCatching { socket?.close() }
-            socket = null
+            runCatching { client?.close() }
             output = null
             isReady = false
             diagnostics.log(

@@ -15,8 +15,10 @@ import java.io.File
 import java.io.InputStream
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketAddress
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.UUID
@@ -510,6 +512,27 @@ class BackgroundConnectionTest {
         assertSame(probe, get<Any>(connection, "foregroundProbe"))
         expireProbe(connection, probe)
         assertNull(broker.connectionState("test-0"))
+    }
+
+    @Test fun networkLossDuringRouteSelectionClosesLateSocketWithoutConnecting() {
+        val pending = connection()
+        set(pending, "isReady", false)
+        set(pending, "state", "connecting")
+        broker.onPhysicalNetworkLost(null)
+        assertTrue(get<Boolean>(pending, "closed"))
+
+        // Deliver the newly created socket only after the network callback has won the race.
+        val client = object : Socket() {
+            override fun connect(endpoint: SocketAddress, timeout: Int) {
+                fail("A cancelled session must not start a connection")
+            }
+        }
+        ReflectionHelpers.callInstanceMethod<Any?>(pending, "connectAndRun",
+            ReflectionHelpers.ClassParameter.from(Socket::class.java, client),
+            ReflectionHelpers.ClassParameter.from(InetSocketAddress::class.java, InetSocketAddress("127.0.0.1", 52831)))
+        assertTrue(client.isClosed)
+        assertNull(get<Socket?>(pending, "socket"))
+        assertEquals("disconnected", get<String>(pending, "state"))
     }
 
     @Test fun hotspotFallbackRequiresOneUnambiguousLocalSubnetWithoutANetwork() {

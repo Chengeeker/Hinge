@@ -59,10 +59,11 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
 
 @Composable internal fun DirectAddressField(address: String, change: (String) -> Unit) {
     OutlinedTextField(address, { value ->
-        directAddressInput(value).takeIf { it.length <= 17 }?.let(change)
+        directAddressInput(value).takeIf { it.length <= 17 && it.all { c -> c in "0123456789abcdefABCDEF:" } }
+            ?.let(change)
     }, label = { Text("本机 P2P MAC 地址") }, singleLine = true,
-        // Avoid predictive replacement of hex digits by the keyboard.
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        // URI mode supports the colon without launching a password manager.
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
         trailingIcon = {
             if (address.isNotEmpty()) TextButton(onClick = { change("") }) { Text("清空") }
         },

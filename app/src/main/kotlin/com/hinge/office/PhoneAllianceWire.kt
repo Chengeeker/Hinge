@@ -110,6 +110,7 @@ internal object PhoneAllianceWire {
         files: List<ShareRow>, openStream: (ShareRow) -> InputStream, allowed: (InetAddress) -> Boolean,
         wlan: Boolean = false, beforeOffer: suspend () -> Unit = {},
         allowedRoute: (InetAddress, InetAddress) -> Boolean = { _, _ -> true },
+        nativeVivo: Boolean = false, phase: (String) -> Unit = {},
         progress: (index: Int, bytes: Long, saved: File?) -> Unit,
     ) = transfer {
         watch(listener)
@@ -122,12 +123,15 @@ internal object PhoneAllianceWire {
         val offer = AllianceOffer(sender, items.first(), items.size, items.sumOf { it.size })
         val id = UUID.randomUUID().toString().replace("-", "")
         fun selected(peer: Socket) = allowed(peer.inetAddress) && allowedRoute(peer.inetAddress, peer.localAddress)
+        val optionalVersionAck = nativeVivo && !wlan
+        phase("send_control")
         val invitedAt = System.nanoTime()
         val raw = accept(listener, ::selected) {
             if (!wlan && System.nanoTime() - invitedAt >= 30_000_000_000L)
                 throw IOException("已发出邀请，但对方未能连上本机。请检查直连地址或改用 Hinge 接收。")
         }
         val address = raw.inetAddress
+        phase("send_secure")
         identity.accept(raw).use { tls ->
             tls.soTimeout = 20_000
             val control = AllianceHttp(tls, false)
@@ -144,9 +148,14 @@ internal object PhoneAllianceWire {
                 }
                 control.awaitAck("wlanBandwidth")
             }
+            phase("send_version")
             control.send("action", if (wlan) 1 else 0, "versionNegotiation",
                 JSONObject().put("version", 1).put("versions", JSONArray().put(1)))
-            control.awaitAck("versionNegotiation")
+            // Native vivo can wait for sendRequest without replying to v1. Only silence
+            // is optional. A refusal, partial frame or explicit disagreement still fails.
+            if (optionalVersionAck) {
+                control.receiveBefore(System.nanoTime() + 1_500_000_000L)?.checkVivoVersion()
+            } else control.awaitAck("versionNegotiation")
             beforeOffer()
             if (!selected(raw)) throw IOException("对方网络地址已变化")
             pulse()
@@ -157,9 +166,10 @@ internal object PhoneAllianceWire {
                 .put("mimeType", mime).put("fileCount", offer.count).put("totalSize", offer.total)
             if (wlan) request.put("wlan", true).put("number", offer.count.toString())
             tls.soTimeout = 0
+            phase("send_manifest")
             control.send("action", if (wlan) 2 else 1, "sendRequest", request)
             coroutineScope {
-                val result = async(Dispatchers.IO) { control.awaitStatus(id) }
+                val result = async(Dispatchers.IO) { control.awaitStatus(id, optionalVersionAck) }
                 // A refused/cancelled batch must also interrupt an accept or a blocked ZIP write.
                 result.invokeOnCompletion { cause -> if (cause != null) stop() }
                 try {
@@ -169,9 +179,11 @@ internal object PhoneAllianceWire {
                         // Refusal can arrive without the receiver ever opening the ZIP socket.
                         if (result.isCompleted) throw IOException("对方未接收本次分享")
                     }
+                    phase("send_download")
                     identity.accept(data).use { download ->
                         val body = AllianceHttp(download, false).upload(id)
                         pulse()
+                        phase("send_archive")
                         AllianceArchive.write(body, items, { openStream(files[it]) }) { i, n ->
                             pulse()
                             progress(i, n, null)
@@ -199,9 +211,20 @@ internal object PhoneAllianceWire {
         incompatible()
     }
 
-    private fun AllianceHttp.awaitStatus(id: String) {
+    private fun AllianceHttp.Message.checkVivoVersion() {
+        if (isAction("status")) throw IOException("对方未接收本次分享")
+        if (kind != "ack" || index != 0 || !action.equals("versionNegotiation", true)) incompatible()
+        if (body.has("version") && body.optString("version") != "1") incompatible()
+        if (body.has("versions")) {
+            val versions = body.optJSONArray("versions") ?: incompatible()
+            if ((0 until versions.length()).none { versions.optString(it) == "1" }) incompatible()
+        }
+    }
+
+    private fun AllianceHttp.awaitStatus(id: String, nativeVivo: Boolean) {
         repeat(16) {
             val message = receive()
+            if (nativeVivo && message.action.equals("versionNegotiation", true)) message.checkVivoVersion()
             if (message.kind == "action") {
                 send("ack", message.index, message.action)
                 if (message.isAction("status")) {
@@ -220,12 +243,14 @@ internal object PhoneAllianceWire {
         decide: (sender: String, first: PhoneItem, count: Int, total: Long) -> Boolean,
         directory: (PhoneItem) -> File,
         phase: (Phase) -> Unit = {},
+        vpnActive: Boolean = false,
         progress: (index: Int, item: PhoneItem, bytes: Long, saved: File?) -> Unit,
     ): Boolean {
         if (host !is Inet4Address || !host.isSiteLocalAddress || port !in 1024..65535 ||
             !source.accepts(host) || NetworkInterface.getByInetAddress(host) != null)
             throw IOException("无效的互传网络地址")
-        return receiveOnRoute(host, port, source::directSocket, decide, directory, phase, progress)
+        return receiveOnRoute(host, port, source::directSocket, decide, directory, phase,
+            vpnActive = vpnActive, progress = progress)
     }
 
     // Only the caller's selected route is used. Tests supply connected loopback addresses.
@@ -233,6 +258,7 @@ internal object PhoneAllianceWire {
         host: InetAddress, port: Int, newSocket: () -> Socket,
         decide: (String, PhoneItem, Int, Long) -> Boolean, directory: (PhoneItem) -> File,
         phase: (Phase) -> Unit = {},
+        vpnActive: Boolean = false,
         progress: (Int, PhoneItem, Long, File?) -> Unit,
     ): Boolean = transfer {
         fun connect() = watch(newSocket()).apply { connect(InetSocketAddress(host, port), 8_000) }
@@ -240,7 +266,9 @@ internal object PhoneAllianceWire {
         val raw = try {
             connect()
         } catch (e: SocketTimeoutException) {
-            throw IOException("已加入直连，但未能连上发送手机。请检查 VPN 是否允许局域网连接，再让对方重发。", e)
+            val hint = if (vpnActive) "请检查 VPN 是否允许局域网连接，再让对方重发。"
+                else "请将两部手机靠近，再让对方重发。"
+            throw IOException("已加入直连，但未能连上发送手机。$hint", e)
         }
         val probe = if (port < 65535) runCatching {
             watch(DatagramSocket(InetSocketAddress(raw.localAddress, port + 1)))

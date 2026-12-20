@@ -8,6 +8,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetwork
 
 class PhoneDiscoveryTest {
     private fun ipv4(text: String) = InetAddress.getByName(text) as Inet4Address
@@ -16,7 +20,7 @@ class PhoneDiscoveryTest {
     private val lan = PhoneLink(local, 24)
     private val nonce = UUID.randomUUID().toString()
     private val pin = "1234567890ABCDEF".repeat(4)
-    private val target = PhoneTarget("手机", pin, hotspot, 56321)
+    private val target = PhoneTarget("手机", pin, hotspot, 56321, local = local)
 
     @Test fun shortcutHintsRotateAndOnlyMatchTheSelectedKey() {
         val key = "A".repeat(64)
@@ -77,6 +81,19 @@ class PhoneDiscoveryTest {
         assertFalse(client.accepts(ipv4("192.168.43.0")))
     }
 
+    @Test fun hotspotKeepsTheProbeSourceEvenWithoutAnAndroidNetwork() {
+        val host = PhoneLink(hotspot, 24)
+        val other = PhoneLink(ipv4("192.168.43.2"), 24)
+        val reply = PhoneProbe.response(nonce, "手机", pin, target.port).decodeToString()
+        val found = checkNotNull(PhoneProbe.target(reply, nonce, local, host))
+        assertNull(found.network)
+        assertEquals(host, found.currentLink(listOf(other, host)))
+        assertNull(found.currentLink(listOf(other)))
+        assertNull(found.currentLink(listOf(host, lan)))
+        assertNull(found.currentLink(listOf(PhoneLink(hotspot, 26))))
+        assertNull(found.copy(local = null).currentLink(listOf(host)))
+    }
+
     @Test fun subnetMaskConstrainsNeighboursAndBroadcasts() {
         val link = PhoneLink(ipv4("10.0.1.65"), 26)
         assertEquals(listOf(ipv4("10.0.1.127")), link.destinations)
@@ -96,8 +113,9 @@ class PhoneDiscoveryTest {
         val other = target.copy(pin = "A".repeat(64), address = ipv4("192.168.43.88"))
         assertEquals(listOf(target), targets.update(0, target))
         assertEquals(listOf(target, other), targets.update(0, other))
-        assertEquals(listOf(target, other), targets.update(1400, target))
-        assertEquals(listOf(target), targets.update(5000))
+        val refreshed = target.copy(local = ipv4("192.168.43.118"))
+        assertEquals(listOf(refreshed, other), targets.update(1400, refreshed))
+        assertEquals(listOf(refreshed), targets.update(5000))
         assertTrue(targets.update(6400).isEmpty())
         repeat(60) { targets.update(6500, target.copy(pin = it.toString().padStart(64, '0'))) }
         assertEquals(32, targets.update(6500).size)
@@ -110,5 +128,22 @@ class PhoneDiscoveryTest {
         for (host in 2..16) assertTrue(limiter.allow(ipv4("192.168.43.$host"), 900))
         assertFalse(limiter.allow(local, 950))
         assertTrue(limiter.allow(hotspot, 1400))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = android.app.Application::class)
+class PhoneDiscoveryNetworkTest {
+    @Test fun sameAddressesOnANewNetworkRequireFreshDiscovery() {
+        val local = InetAddress.getByName("192.168.1.20") as Inet4Address
+        val peer = InetAddress.getByName("192.168.1.21")
+        val nonce = UUID.randomUUID().toString()
+        val reply = PhoneProbe.response(nonce, "手机", "A".repeat(64), 56321).decodeToString()
+        val first = PhoneLink(local, 24, ShadowNetwork.newInstance(100))
+        val found = checkNotNull(PhoneProbe.target(reply, nonce, peer, first))
+        val current = PhoneLink(local, 24, ShadowNetwork.newInstance(100))
+        assertEquals(current, found.currentLink(listOf(current)))
+        assertNull(found.currentLink(listOf(PhoneLink(local, 24, ShadowNetwork.newInstance(101)))))
+        assertNull(found.currentLink(listOf(PhoneLink(local, 24))))
     }
 }

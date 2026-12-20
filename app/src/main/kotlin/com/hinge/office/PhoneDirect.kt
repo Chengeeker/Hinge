@@ -43,12 +43,12 @@ internal data class DirectGroup(val name: String, val password: String) {
     override fun toString() = "DirectGroup(redacted)"
 
     companion object {
-        fun fresh(): DirectGroup {
+        fun fresh(vivo: Boolean = false): DirectGroup {
             val random = SecureRandom()
             fun hex(size: Int) = buildString(size) {
                 repeat(size) { append("0123456789abcdef"[random.nextInt(16)]) }
             }
-            return DirectGroup("DIRECT-" + hex(16), hex(32))
+            return DirectGroup("DIRECT-" + hex(if (vivo) 9 else 16), hex(32))
         }
     }
 }
@@ -130,8 +130,8 @@ internal class PhoneDirect(context: Context) : Closeable {
     private var attempt: DirectAttempt? = null
     @Volatile private var hostPath: DirectPath? = null
 
-    suspend fun host(): DirectGroup {
-        val group = DirectGroup.fresh()
+    suspend fun host(vivo: Boolean = false): DirectGroup {
+        val group = DirectGroup.fresh(vivo)
         hostPath = establish(DirectAttempt(group, true)).first
         return group
     }
@@ -164,14 +164,15 @@ internal class PhoneDirect(context: Context) : Closeable {
     // The system can retire an idle group while a system prompt is visible.
     @RequiresApi(29)
     @SuppressLint("MissingPermission")
-    suspend fun requireCurrentHost() = withContext(Dispatchers.Main.immediate) {
+    suspend fun requireCurrentHost(): Int = withContext(Dispatchers.Main.immediate) {
         val service = manager ?: throw IOException("本次直连已结束，请重新选择设备")
         val ch = channel ?: throw IOException("本次直连已结束，请重新选择设备")
         val current = withTimeoutOrNull(2500L) {
-            query<DirectIdentity?> { reply -> service.requestGroupInfo(ch) { reply(it?.identity()) } }
+            query<WifiP2pGroup?> { reply -> service.requestGroupInfo(ch) { reply(it) } }
         }
-        if (current?.hosting != true || attempt?.matches(current) != true || closed.get())
+        if (current == null || !current.isGroupOwner || attempt?.matches(current.identity()) != true || closed.get())
             throw IOException("本次直连已结束，请重新选择设备")
+        current.frequency
     }
 
     fun acceptsClient(address: InetAddress, localAddress: InetAddress? = null): Boolean =

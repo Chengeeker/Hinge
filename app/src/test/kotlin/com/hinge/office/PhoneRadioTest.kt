@@ -230,6 +230,56 @@ class PhoneRadioTest {
         assertEquals("vivo X", parser.parse(listOf(frame.alliance), legacy, null)?.label)
     }
 
+    @Test fun vivoUsesTheMtaVendorFieldAndDoesNotOverrideAnExplicitDifferentBrand() {
+        fun classify(code: String?, label: String): Boolean {
+            val payload = ByteArray(27)
+            label.toByteArray().copyInto(payload, 10)
+            val fields = mutableMapOf(frame.name to payload)
+            if (code != null) fields[frame.shortUuid(code)] = ByteArray(6)
+            return requireNotNull(PhoneAllianceBeacon.parse(listOf(frame.alliance), fields, null)).vivo
+        }
+        assertTrue(classify("0014", "Phone"))
+        assertTrue(classify("011d", "Phone"))
+        assertTrue(classify(null, "iQOO 12"))
+        assertTrue(classify("01ff", "vivo X"))
+        assertFalse(classify("000a", "vivo X"))
+        assertFalse(classify(null, "Hinge vivo X"))
+        assertFalse(frame.nativeVivo(false, JSONObject()))
+        assertTrue(frame.nativeVivo(true, JSONObject()))
+        for (field in listOf("catShare", "catShareCrypto", "easyShare", "cryptoVersion"))
+            assertFalse(frame.nativeVivo(true, JSONObject().put(field, 1)))
+    }
+
+    @Test fun nativeVivoMetadataKeepsItsSessionIdAndProtectedGroupDetails() {
+        val id = frame.senderId(true)
+        assertTrue(id.matches(Regex("[0-9a-f]{16}")))
+        assertEquals(4, frame.senderId(false).length)
+        val direct = DirectGroup.fresh(vivo = true)
+        assertEquals(16, direct.name.length)
+        assertEquals(32, direct.password.length)
+        val receiver = PhoneRadioKey()
+        val sender = PhoneRadioKey()
+        val status = json(receiver.status("", true))
+        fun encode(frequency: Int, count: Int = 3, session: String = id) =
+            sender.write(status, "", direct, port, mac, session, VivoOffer("OPPO Find", count, frequency))
+        val bytes = encode(5180)
+        val data = json(bytes)
+        assertEquals(id, data.getString("id"))
+        assertEquals("OPPO Find", data.getString("name"))
+        assertEquals(5180, data.getInt("freq"))
+        assertEquals(3, data.getInt("count"))
+        assertFalse(json(encode(0)).has("freq"))
+        assertNotEquals(mac, data.getString("mac"))
+        assertNotEquals(direct.password, data.getString("psk"))
+        assertEquals(direct, receiver.readVendorOffer(bytes).group)
+        assertFalse(json(sender.write(status, "", group, port, mac, "ab01")).has("name"))
+        assertThrows(IllegalArgumentException::class.java) { encode(2412, count = 0) }
+        assertThrows(IllegalArgumentException::class.java) { encode(2412, session = "ab01") }
+        assertThrows(IllegalArgumentException::class.java) {
+            sender.write(json(receiver.status(pin, false)), pin, direct, port, vivo = VivoOffer("OPPO", 1, 2412))
+        }
+    }
+
     @Test fun modernReceiveRoleAndNameAreCheckedSeparatelyFromLegacyFrames() {
         val parser = PhoneAllianceBeacon
         for (role in listOf("r", "sr", "s", "x")) {

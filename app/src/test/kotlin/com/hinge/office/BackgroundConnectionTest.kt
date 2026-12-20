@@ -13,6 +13,8 @@ import java.io.ByteArrayOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -508,6 +510,50 @@ class BackgroundConnectionTest {
         assertSame(probe, get<Any>(connection, "foregroundProbe"))
         expireProbe(connection, probe)
         assertNull(broker.connectionState("test-0"))
+    }
+
+    @Test fun hotspotFallbackRequiresOneUnambiguousLocalSubnetWithoutANetwork() {
+        fun ip(value: String) = InetAddress.getByName(value) as Inet4Address
+        val hotspot = PhoneLink(ip("192.168.43.1"), 24)
+        val peer = ip("192.168.43.9")
+        assertSame(hotspot, listOf(hotspot).desktopTetherFor(peer))
+        assertNull(listOf(hotspot).desktopTetherFor(hotspot.local))
+        assertNull(listOf(hotspot).desktopTetherFor(ip("192.168.44.9")))
+        assertNull(listOf(hotspot, PhoneLink(ip("192.168.43.2"), 24)).desktopTetherFor(peer))
+        assertNull(listOf(PhoneLink(hotspot.local, 24, ShadowNetwork.newInstance(200))).desktopTetherFor(peer))
+    }
+
+    @Test fun vpnUsingWifiNeverBecomesADesktopRouteOrBindsTheProcess() {
+        val manager = checkNotNull(service.getSystemService(ConnectivityManager::class.java))
+        val connectivity = shadowOf(manager)
+        connectivity.clearAllNetworks()
+        val wifi = ShadowNetwork.newInstance(201)
+        val vpn = ShadowNetwork.newInstance(202)
+        val wifiCaps = ShadowNetworkCapabilities.newInstance()
+        val vpnCaps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(wifiCaps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(vpnCaps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(vpnCaps).addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+        connectivity.addNetwork(vpn, ShadowNetworkInfo.newInstance(
+            NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_VPN, 0, true, true))
+        connectivity.setNetworkCapabilities(vpn, vpnCaps)
+        assertTrue(manager.desktopNetworks().isEmpty())
+        connectivity.addNetwork(wifi, ShadowNetworkInfo.newInstance(
+            NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_WIFI, 0, true, true))
+        connectivity.setNetworkCapabilities(wifi, wifiCaps)
+        set(service, "lowPowerStandby", true)
+        call(service, "registerPhysicalNetworkCallback")
+        assertEquals(listOf(wifi), manager.desktopNetworks())
+        assertEquals(wifi, get<Network>(service, "boundNetwork"))
+        assertNull(manager.boundNetworkForProcess)
+        val session = connection()
+        val callback = get<ConnectivityManager.NetworkCallback>(service, "networkCallback")
+        callback.onCapabilitiesChanged(vpn, vpnCaps)
+        callback.onLost(vpn)
+        callback.onCapabilitiesChanged(wifi, wifiCaps)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(get<Boolean>(session, "closed"))
+        assertNull(manager.boundNetworkForProcess)
     }
 
     @Test fun additionalPhysicalNetworkDoesNotDisconnectTheActiveLanSession() {

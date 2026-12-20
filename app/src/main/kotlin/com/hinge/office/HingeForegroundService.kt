@@ -35,7 +35,6 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.NetworkInterface
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -55,13 +54,8 @@ class HingeForegroundService : Service() {
     private var smsContentObserver: SmsContentObserver? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    private var vpnNetworkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile
     private var boundNetwork: Network? = null
-    @Volatile
-    private var processBoundNetwork: Network? = null
-    @Volatile
-    private var vpnCompatibilityPresent = false
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var cpuWakeLockTimed = false
     private val discoveryHandler = Handler(Looper.getMainLooper())
@@ -147,10 +141,7 @@ class HingeForegroundService : Service() {
         refreshSmsContentObserver()
 
         publishForegroundNotification()
-        // The native beacon is deliberately independent from the Flutter
-        // isolate. If an OEM suspends or reclaims Dart while the foreground
-        // notification remains visible, a Windows client that starts later
-        // must still be able to discover this phone.
+        // Keep desktop discovery available even when the activity is gone.
         broadcastDiscoveryBeacon()
         return START_STICKY
     }
@@ -557,19 +548,7 @@ class HingeForegroundService : Service() {
         }
     }
 
-    /**
-     * Track the current physical LAN without binding the whole Android
-     * process in the normal case. The native broker binds each new outbound
-     * TCP socket to this Network, so unrelated app traffic and Flutter sockets
-     * are not trapped on a stale Wi-Fi handle after a roam or DHCP renewal.
-     *
-     * A third-party full-device VPN is the deliberate compatibility exception:
-     * Dart's RawDatagramSocket has no Android Network.bindSocket bridge, so its
-     * discovery listener cannot be forced onto Wi-Fi by the scoped-socket path.
-     * While a VPN transport is present, temporarily binding this process to the
-     * physical LAN keeps Hinge's local discovery/reconnect traffic on Wi-Fi.
-     * The binding is released as soon as the VPN disappears or the LAN is lost.
-     */
+    // Only desktop sockets select a LAN. A process default would also capture phone Direct sockets.
     private fun registerPhysicalNetworkCallback() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
@@ -605,44 +584,16 @@ class HingeForegroundService : Service() {
                 refresh("physical_network_lost", network)
             }
         }
-        val vpnRequest = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
-            .build()
-        val vpnCallback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                refresh("vpn_available")
-            }
-
-            override fun onCapabilitiesChanged(
-                network: Network,
-                capabilities: NetworkCapabilities,
-            ) {
-                refresh("vpn_capabilities_changed")
-            }
-
-            override fun onLost(network: Network) {
-                refresh("vpn_lost")
-            }
-        }
-
         try {
             manager.registerNetworkCallback(request, callback)
-            try {
-                manager.registerNetworkCallback(vpnRequest, vpnCallback)
-            } catch (error: Exception) {
-                runCatching { manager.unregisterNetworkCallback(callback) }
-                throw error
-            }
             connectivityManager = manager
             networkCallback = callback
-            vpnNetworkCallback = vpnCallback
             findPhysicalNetwork(manager)?.let { bindToPhysicalNetwork(manager, it) }
                 ?: schedulePhysicalNetworkRefresh(manager, "service_network_unavailable")
         } catch (error: Exception) {
-            releaseVpnCompatibilityBinding(manager)
+            if (networkCallback === callback) runCatching { manager.unregisterNetworkCallback(callback) }
             connectivityManager = null
             networkCallback = null
-            vpnNetworkCallback = null
             HingeDiagnostics.from(this).log(
                 "network_callback_register_failed",
                 mapOf("reason" to error.javaClass.simpleName),
@@ -653,25 +604,17 @@ class HingeForegroundService : Service() {
     private fun unregisterPhysicalNetworkCallback() {
         val manager = connectivityManager
         val callback = networkCallback
-        val vpnCallback = vpnNetworkCallback
         try {
             if (manager != null && callback != null) {
                 manager.unregisterNetworkCallback(callback)
             }
-            if (manager != null && vpnCallback != null) {
-                manager.unregisterNetworkCallback(vpnCallback)
-            }
-            if (manager != null) releaseVpnCompatibilityBinding(manager)
             nativeConnectionBroker.onPhysicalNetworkLost(boundNetwork)
         } catch (_: Exception) {
             // The network service may already be unavailable during teardown.
         } finally {
             connectivityManager = null
             networkCallback = null
-            vpnNetworkCallback = null
             boundNetwork = null
-            processBoundNetwork = null
-            vpnCompatibilityPresent = false
         }
     }
 
@@ -679,20 +622,10 @@ class HingeForegroundService : Service() {
         manager: ConnectivityManager,
         network: Network,
     ) {
-        val capabilities = try {
-            manager.getNetworkCapabilities(network)
-        } catch (_: Exception) {
-            null
-        } ?: return
-        if (!isPhysicalLan(capabilities)) return
-        val networkChanged = boundNetwork != network
-        val routingPolicyChanged = updateVpnCompatibilityBinding(manager, network)
-        if (networkChanged) {
-            boundNetwork = network
-            nativeConnectionBroker.onPhysicalNetworkAvailable(network)
-        } else if (routingPolicyChanged) {
-            nativeConnectionBroker.onPhysicalNetworkPolicyChanged()
-        }
+        if (boundNetwork == network) return
+        if (manager.getNetworkCapabilities(network)?.let(::isPhysicalLan) != true) return
+        boundNetwork = network
+        nativeConnectionBroker.onPhysicalNetworkAvailable(network)
     }
 
     private fun refreshPhysicalNetwork(
@@ -702,7 +635,6 @@ class HingeForegroundService : Service() {
     ) {
         val network = findPhysicalNetwork(manager, lost)
         if (network == null) {
-            releaseVpnCompatibilityBinding(manager)
             val previous = boundNetwork
             boundNetwork = null
             if (previous != null) {
@@ -711,8 +643,10 @@ class HingeForegroundService : Service() {
             schedulePhysicalNetworkRefresh(manager, reason)
             return
         }
-        bindToPhysicalNetwork(manager, network)
-        broadcastDiscoveryBeacon()
+        if (network != boundNetwork) {
+            bindToPhysicalNetwork(manager, network)
+            broadcastDiscoveryBeacon()
+        }
     }
 
     private fun schedulePhysicalNetworkRefresh(
@@ -726,7 +660,7 @@ class HingeForegroundService : Service() {
         listOf(250L, 1_000L, 3_000L).forEach { delayMs ->
             discoveryHandler.postDelayed({
                 if (current === this) {
-                    findPhysicalNetwork(manager)?.let {
+                    findPhysicalNetwork(manager)?.takeIf { it != boundNetwork }?.let {
                         bindToPhysicalNetwork(manager, it)
                         broadcastDiscoveryBeacon()
                     }
@@ -742,90 +676,6 @@ class HingeForegroundService : Service() {
                 val capabilities = runCatching { manager.getNetworkCapabilities(candidate) }.getOrNull()
                 capabilities != null && isPhysicalLan(capabilities)
             }
-
-    private fun hasActiveVpn(manager: ConnectivityManager): Boolean =
-        manager.allNetworks.any { candidate ->
-            runCatching { manager.getNetworkCapabilities(candidate) }
-                .getOrNull()
-                ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-        }
-
-    /**
-     * Returns true when the local routing policy changed and existing Hinge
-     * sessions should be rebuilt. The process binding is only owned by this
-     * service, so teardown cannot accidentally clear another component's
-     * network selection.
-     */
-    private fun updateVpnCompatibilityBinding(
-        manager: ConnectivityManager,
-        network: Network,
-    ): Boolean {
-        val vpnPresent = hasActiveVpn(manager)
-        val vpnStateChanged = vpnPresent != vpnCompatibilityPresent
-        vpnCompatibilityPresent = vpnPresent
-        var processBindingChanged = false
-
-        if (vpnPresent) {
-            if (processBoundNetwork != network) {
-                if (processBoundNetwork != null) {
-                    runCatching { manager.bindProcessToNetwork(null) }
-                    processBoundNetwork = null
-                    processBindingChanged = true
-                }
-                try {
-                    if (manager.bindProcessToNetwork(network)) {
-                        processBoundNetwork = network
-                        processBindingChanged = true
-                        HingeDiagnostics.from(this).log(
-                            "vpn_compat_process_network_bound",
-                            mapOf("network" to network.toString()),
-                        )
-                    } else {
-                        HingeDiagnostics.from(this).log(
-                            "vpn_compat_process_network_bind_failed",
-                        )
-                    }
-                } catch (error: Exception) {
-                    HingeDiagnostics.from(this).log(
-                        "vpn_compat_process_network_bind_failed",
-                        mapOf("reason" to error.javaClass.simpleName),
-                    )
-                }
-            }
-        } else if (processBoundNetwork != null) {
-            runCatching { manager.bindProcessToNetwork(null) }
-                .onFailure {
-                    HingeDiagnostics.from(this).log(
-                        "vpn_compat_process_network_unbind_failed",
-                        mapOf("reason" to it.javaClass.simpleName),
-                    )
-                }
-            processBoundNetwork = null
-            processBindingChanged = true
-            HingeDiagnostics.from(this).log("vpn_compat_process_network_unbound")
-        }
-        return vpnStateChanged || processBindingChanged
-    }
-
-    private fun releaseVpnCompatibilityBinding(manager: ConnectivityManager) {
-        if (processBoundNetwork != null) {
-            runCatching { manager.bindProcessToNetwork(null) }
-                .onFailure {
-                    HingeDiagnostics.from(this).log(
-                        "vpn_compat_process_network_unbind_failed",
-                        mapOf("reason" to it.javaClass.simpleName),
-                    )
-                }
-            processBoundNetwork = null
-            HingeDiagnostics.from(this).log("vpn_compat_process_network_unbound")
-        }
-        vpnCompatibilityPresent = false
-    }
-
-    private fun isPhysicalLan(capabilities: NetworkCapabilities): Boolean =
-        !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-            (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
 
     private fun startDiscoveryBeaconLoop() {
         if (lowPowerStandby) return
@@ -845,72 +695,59 @@ class HingeForegroundService : Service() {
         discoveryBeaconRunnable = null
     }
 
-    /**
-     * Sends a small discovery announcement from the foreground service itself.
-     * Flutter's DiscoveryService still consumes the same discovery payload,
-     * while this fallback keeps device discovery alive when Android pauses the
-     * Flutter isolate or its UDP socket while the foreground notification is
-     * present.
-     */
+    /** Announce only on the physical LAN that owns each source address. */
     private fun broadcastDiscoveryBeacon() {
         if (lowPowerStandby) return
         if (!discoveryBeaconInFlight.compareAndSet(false, true)) return
         discoveryExecutor.execute {
             try {
-                val payload = discoveryPayload() ?: return@execute
+                val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val networks = manager.desktopNetworks()
+                val tethers = desktopTethers()
+                if (networks.isEmpty() && tethers.isEmpty()) return@execute
+                val endpoints = networks.associateWith { network ->
+                    manager.getLinkProperties(network)?.linkAddresses.orEmpty().filter { link ->
+                        link.address is Inet4Address && !link.address.isLoopbackAddress &&
+                            !link.address.isLinkLocalAddress
+                    }
+                }
+                val locals = endpoints.values.flatten().map { it.address } + tethers.map { it.local }
+                val payload = discoveryPayload(locals) ?: return@execute
                 val bytes = payload.toString().toByteArray(Charsets.UTF_8)
-                val endpoints = physicalDiscoveryEndpoints()
-                var sent = false
-
-                for ((address, broadcast) in endpoints) {
-                    try {
-                        DatagramSocket(null).use { socket ->
-                            socket.reuseAddress = true
+                val all = InetAddress.getByName("255.255.255.255")
+                for (link in tethers) {
+                    runCatching {
+                        DatagramSocket(InetSocketAddress(link.local, 0)).use { socket ->
                             socket.broadcast = true
-                            socket.bind(InetSocketAddress(address, 0))
-                            bindDatagramToPhysicalNetwork(socket)
-                            sendDiscoveryPacket(socket, bytes, InetAddress.getByName("255.255.255.255"))
-                            if (broadcast != null && broadcast != InetAddress.getByName("255.255.255.255")) {
-                                sendDiscoveryPacket(socket, bytes, broadcast)
+                            for (target in link.destinations) sendDiscoveryPacket(socket, bytes, target)
+                        }
+                    }
+                }
+                for ((network, links) in endpoints) {
+                    // Keep the limited broadcast even if the interface address is not available yet.
+                    val sources = if (links.isEmpty()) listOf(null) else links
+                    for (link in sources) {
+                        try {
+                            DatagramSocket(null).use { socket ->
+                                socket.reuseAddress = true
+                                socket.broadcast = true
+                                socket.bind(if (link == null) InetSocketAddress(0) else InetSocketAddress(link.address, 0))
+                                network.bindSocket(socket)
+                                sendDiscoveryPacket(socket, bytes, all)
+                                val broadcast = link?.desktopBroadcast()
+                                if (broadcast != null && broadcast != all) sendDiscoveryPacket(socket, bytes, broadcast)
                             }
-                            sent = true
+                        } catch (_: Exception) {
+                            // Never retry on the default network if this LAN has gone away.
                         }
-                    } catch (_: Exception) {
-                        // Continue with another physical interface or fallback.
                     }
                 }
-
-                if (!sent) {
-                    try {
-                        DatagramSocket().use { socket ->
-                            socket.broadcast = true
-                            bindDatagramToPhysicalNetwork(socket)
-                            sendDiscoveryPacket(
-                                socket,
-                                bytes,
-                                InetAddress.getByName("255.255.255.255"),
-                            )
-                        }
-                    } catch (_: Exception) {
-                        // Flutter's discovery loop remains an additional path.
-                    }
-                }
+            } catch (error: Exception) {
+                HingeDiagnostics.from(this).log("discovery_network_failed", mapOf("reason" to error.javaClass.simpleName))
             } finally {
                 discoveryBeaconInFlight.set(false)
             }
         }
-    }
-
-    private fun bindDatagramToPhysicalNetwork(socket: DatagramSocket) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        val network = boundNetwork ?: return
-        runCatching { network.bindSocket(socket) }
-            .onFailure {
-                HingeDiagnostics.from(this).log(
-                    "discovery_socket_network_bind_failed",
-                    mapOf("reason" to it.javaClass.simpleName),
-                )
-            }
     }
 
     private fun sendDiscoveryPacket(
@@ -921,7 +758,7 @@ class HingeForegroundService : Service() {
         socket.send(DatagramPacket(bytes, bytes.size, target, DISCOVERY_PORT))
     }
 
-    private fun discoveryPayload(): JSONObject? {
+    private fun discoveryPayload(locals: List<InetAddress>): JSONObject? {
         val identityFile = File(filesDir, "identity.json")
         val identity = try {
             if (!identityFile.isFile) return null
@@ -939,9 +776,7 @@ class HingeForegroundService : Service() {
             put("backup")
         }
         val addresses = JSONArray().apply {
-            physicalDiscoveryEndpoints().forEach { (address, _) ->
-                put(address.hostAddress)
-            }
+            locals.distinct().forEach { put(it.hostAddress) }
         }
         val appVersion = try {
             packageManager.getPackageInfo(packageName, 0).versionName
@@ -966,42 +801,6 @@ class HingeForegroundService : Service() {
             put("automaticReconnect", false)
             put("addresses", addresses)
         }
-    }
-
-    private fun physicalDiscoveryEndpoints(): List<Pair<Inet4Address, Inet4Address?>> {
-        val endpoints = mutableListOf<Pair<Inet4Address, Inet4Address?>>()
-        val interfaces = try {
-            NetworkInterface.getNetworkInterfaces()
-        } catch (_: Exception) {
-            null
-        } ?: return endpoints
-
-        while (interfaces.hasMoreElements()) {
-            val networkInterface = interfaces.nextElement()
-            val name = networkInterface.name.lowercase()
-            if (!runCatching { networkInterface.isUp }.getOrDefault(false) ||
-                networkInterface.isLoopback ||
-                networkInterface.isPointToPoint ||
-                name.contains("tun") ||
-                name.contains("tap") ||
-                name.contains("vpn") ||
-                name.contains("rmnet") ||
-                name.contains("dummy")) {
-                continue
-            }
-
-            for (interfaceAddress in networkInterface.interfaceAddresses) {
-                val address = interfaceAddress.address
-                if (address !is Inet4Address ||
-                    address.isLoopbackAddress ||
-                    address.isLinkLocalAddress) {
-                    continue
-                }
-                val broadcast = interfaceAddress.broadcast as? Inet4Address
-                if (broadcast != null) endpoints += address to broadcast
-            }
-        }
-        return endpoints.distinctBy { "${it.first.hostAddress}/${it.second?.hostAddress}" }
     }
 
     private fun persistentNotificationEnabled(): Boolean = HingeStandby.persistentNotificationEnabled(this)

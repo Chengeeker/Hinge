@@ -21,7 +21,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class RadioKind { Hinge, Alliance, Wlan }
 internal data class RadioPeer(val device: BluetoothDevice, val kind: RadioKind, val label: String, val token: String,
-                              val hint: String = "")
+                              val hint: String = "", val vivo: Boolean = false)
+
+internal class RadioInviteResult(val pin: String, val nativeVivo: Boolean)
 
 internal fun radioPermissions(api: Int, receiving: Boolean): Array<String> = buildList {
     if (api >= 31) {
@@ -101,8 +103,12 @@ internal class PhoneRadio(private val context: Context) {
         }
         fields[PhoneAllianceBeacon.identity]?.let { phase("wlan_beacon", it.size) }
         val found = PhoneAllianceBeacon.parse(services, fields, record.deviceName) ?: return null
-        phase(if (found.kind == RadioKind.Wlan) "found_wlan" else "found_direct")
-        return RadioPeer(result.device, found.kind, found.label, found.token)
+        phase(when {
+            found.kind == RadioKind.Wlan -> "found_wlan"
+            found.vivo -> "found_vivo"
+            else -> "found_direct"
+        })
+        return RadioPeer(result.device, found.kind, found.label, found.token, vivo = found.vivo)
     }
 
     suspend fun scan(alliance: Boolean, balanced: Boolean = false, show: (List<RadioPeer>) -> Unit) = coroutineScope {
@@ -156,9 +162,14 @@ internal class PhoneRadio(private val context: Context) {
 
     /** Only the selected peer gets the credentials of this temporary group. */
     suspend fun invite(peer: RadioPeer, group: DirectGroup, port: Int, senderId: String,
-                       resolveAddress: suspend () -> String, onName: (String) -> Unit = {}): String {
+                       senderName: String, fileCount: Int, resolveAddress: suspend () -> String,
+                       currentFrequency: suspend () -> Int, onName: (String) -> Unit = {}): RadioInviteResult {
         require(context.radioGranted(false))
         val alliance = peer.kind == RadioKind.Alliance
+        // Do not leave a native receiver waiting on a GATT read while the sender
+        // answers the optional address prompt. Revalidate the group before writing.
+        val vivo = alliance && peer.vivo
+        val preparedAddress = if (vivo) resolveAddress() else null
         val events = Channel<Pair<String, ByteArray>>(12)
         val callback = object : BluetoothGattCallback() {
             fun finish(step: String, status: Int, value: ByteArray = byteArrayOf()) {
@@ -195,6 +206,7 @@ internal class PhoneRadio(private val context: Context) {
                 if (alliance) phase("send_connect")
                 await("open")
                 if (alliance) phase("send_connected")
+                if (vivo) delay(350)
                 // A shared GATT link can already have an MTU. Don't spend the whole
                 // invitation timeout waiting for a duplicate callback.
                 if (gatt.requestMtu(512)) {
@@ -220,8 +232,7 @@ internal class PhoneRadio(private val context: Context) {
             val pin = if (alliance) "" else status.getString("pin").also {
                 check(it.startsWith(peer.token)) { "设备码已变化，请重新选择" }
             }
-            // A local address cannot fix a busy or incompatible recipient. Only ask
-            // after this device has advertised the keyed invitation format.
+            // Never send the group details to a busy or keyless receiver.
             val keyed = (status.opt("key") as? String)?.isNotBlank() == true
             val mac = if (alliance) {
                 if (status.optInt("state", -1) != 0) throw IOException("对方尚未准备好接收，请稍后重试")
@@ -229,17 +240,25 @@ internal class PhoneRadio(private val context: Context) {
                     coroutineScope { phase(if (status.has("key")) "send_invalid_key" else "send_original") }
                     throw IOException("对方暂不支持加密交换直连信息，请让对方使用 Hinge 接收")
                 }
-                resolveAddress()
+                preparedAddress ?: resolveAddress()
             } else null
             check(keyed) { "对方不支持加密交换直连信息" }
-            val data = PhoneRadioKey().write(status, pin, group, port, mac, senderId)
+            val nativeVivo = frame.nativeVivo(vivo, status)
+            if (nativeVivo) delay(600)
+            val frequency = if (alliance) currentFrequency() else 0
+            val details = if (nativeVivo) VivoOffer(senderName, fileCount, frequency) else null
+            val data = PhoneRadioKey().write(status, pin, group, port, mac, senderId, details)
             return withTimeoutOrNull(10_000L) {
+                if (nativeVivo) phase("send_native_vivo", data.size)
                 write.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 write.value = data
                 check(gatt.writeCharacteristic(write)) { "无法发送直连邀请，请确认对方仍在接收" }
                 await("write")
                 if (alliance) phase("send_invited")
-                pin
+                // The native receiver processes group setup asynchronously after
+                // acknowledging the BLE write. Closing immediately loses the invite.
+                if (nativeVivo) delay(750)
+                RadioInviteResult(pin, nativeVivo)
             } ?: throw IOException("发送邀请超时，请重新选择手机")
         } finally {
             runCatching { gatt.disconnect() }

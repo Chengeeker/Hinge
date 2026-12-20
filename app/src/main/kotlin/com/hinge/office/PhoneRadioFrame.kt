@@ -49,6 +49,20 @@ internal object PhoneRadioFrame {
     }
     fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02X".format(it.toInt() and 255) }
     fun realAddress(mac: String): Boolean = directOwnerMac(mac) != null
+    fun nativeVivo(candidate: Boolean, status: JSONObject): Boolean = candidate &&
+        listOf("catShare", "catShareCrypto", "easyShare", "cryptoVersion").none { !status.isNull(it) }
+
+    fun senderId(vivo: Boolean) = hex(ByteArray(if (vivo) 8 else 2).also { SecureRandom().nextBytes(it) }).lowercase()
+}
+
+/** Metadata required by native vivo. No address, secret or persistent device ID. */
+internal class VivoOffer(val sender: String, val count: Int, val frequency: Int) {
+    fun appendTo(output: JSONObject, senderId: String) {
+        require(count in 1..256 && senderId.matches(Regex("[0-9a-f]{16}")))
+        output.put("name", PhoneRadioFrame.clean(sender).ifBlank { "Hinge" })
+            .put("count", count)
+        if (frequency > 0) output.put("freq", frequency)
+    }
 }
 
 internal class PhoneInvitation(
@@ -110,7 +124,8 @@ internal class PhoneRadioKey {
         }
 
     fun write(status: JSONObject, pin: String, group: DirectGroup, port: Int,
-              legacyMac: String? = null, senderId: String = ""): ByteArray {
+              legacyMac: String? = null, senderId: String = "", vivo: VivoOffer? = null): ByteArray {
+        require(vivo == null || legacyMac != null)
         require(status.getInt("state") == 0 && port in 1024..65535)
         val secret = shared(status.getString("key").let { if (legacyMac == null) it else wrapped(it) })
         val output = JSONObject().put("key", publicKey)
@@ -125,6 +140,7 @@ internal class PhoneRadioKey {
             fun field(text: String) = encode(legacy(secret, text.toByteArray(), Cipher.ENCRYPT_MODE))
             output.put("id", senderId).put("ssid", field(group.name)).put("psk", field(group.password))
                 .put("mac", field(legacyMac)).put("port", port)
+            vivo?.appendTo(output, senderId)
         }
         return output.toString().toByteArray().also { require(it.size <= 512) }
     }

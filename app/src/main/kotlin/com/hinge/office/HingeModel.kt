@@ -891,12 +891,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             withContext(Dispatchers.IO) {
                 val manager = activity.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
                     as android.net.ConnectivityManager
-                val networks = manager.allNetworks.filter { network ->
-                    manager.getNetworkCapabilities(network)?.let {
-                        it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
-                            it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
-                    } == true
-                }
+                val networks = runCatching { manager.desktopNetworks() }.getOrElse { return@withContext }
                 for (network in networks) {
                     ensureActive()
                     try {
@@ -911,12 +906,8 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                                 ensureActive()
                                 if (link.address !is java.net.Inet4Address) continue
                                 val address = link.address.address
-                                val broadcast = address.copyOf()
                                 val prefix = link.prefixLength
-                                for (bit in prefix until 32) {
-                                    broadcast[bit / 8] = (broadcast[bit / 8].toInt() or (1 shl (7 - bit % 8))).toByte()
-                                }
-                                send(InetAddress.getByAddress(broadcast))
+                                link.desktopBroadcast()?.let { send(it) }
                                 val probePrefix = maxOf(prefix, 24)
                                 if (!sweep || probePrefix > 30) continue
                                 val base = address.fold(0L) { value, byte ->
@@ -940,12 +931,33 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         }
     }
     private fun discoveryMessage(reverse:Boolean=false,automatic:Boolean=false,targetDeviceId:String="")=JSONObject(identity+mapOf("connectionRequested" to reverse,"targetDeviceId" to targetDeviceId,"automaticReconnect" to automatic,"version" to BuildConfig.VERSION_NAME,"platform" to "android","port" to 52831,"discoveryPort" to (discoverySocket?.localPort?:52830),"protocolVersion" to "1.0","timestamp" to System.currentTimeMillis()/1000,"capabilities" to listOf("file_transfer","remote_control","backup"),"pairingRequired" to settings.text("localPairingCode").isNotEmpty())).toString().toByteArray()
-    private fun probePeer(address:InetAddress,port:Int,reverse:Boolean=false,automatic:Boolean=false,targetDeviceId:String="")=scope.launch(Dispatchers.IO){
-        runCatching{
-            val data=discoveryMessage(reverse,automatic,targetDeviceId);val manager=activity.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            val networks=manager.allNetworks.filter{manager.getNetworkCapabilities(it)?.let{c->c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)||c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)}==true}
-            if(networks.isEmpty())discoverySocket?.send(DatagramPacket(data,data.size,address,port))
-            else networks.forEach{network->DatagramSocket().use{socket->network.bindSocket(socket);socket.send(DatagramPacket(data,data.size,address,port))}}
+    private fun probePeer(
+        address: InetAddress, port: Int, reverse: Boolean = false,
+        automatic: Boolean = false, targetDeviceId: String = "",
+    ) = scope.launch(Dispatchers.IO) {
+        val data = discoveryMessage(reverse, automatic, targetDeviceId)
+        val manager = activity.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+        val tether = activity.desktopTethers(address).desktopTetherFor(address)
+        if (tether != null) {
+            runCatching {
+                DatagramSocket(java.net.InetSocketAddress(tether.local, 0)).use { socket ->
+                    socket.send(DatagramPacket(data, data.size, address, port))
+                }
+            }
+            return@launch
+        }
+        val networks = runCatching { manager.desktopNetworks(address) }.getOrElse { return@launch }
+        for (network in networks) {
+            ensureActive()
+            try {
+                DatagramSocket().use { socket ->
+                    network.bindSocket(socket)
+                    socket.send(DatagramPacket(data, data.size, address, port))
+                }
+            } catch (_: Exception) {
+                // A disappearing LAN must not prevent a probe on another matching interface.
+            }
         }
     }
     private fun readList(name: String): List<Map<String, Any?>> {

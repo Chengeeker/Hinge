@@ -1,5 +1,7 @@
 package com.hinge.office
 
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.*
@@ -316,8 +318,7 @@ internal class PhoneShare(
         start {
             val job = coroutineContext.job
             withContext(Dispatchers.IO) {
-                check(discovery.isLocalPeer(target.address)) { "网络已切换，请重新选择设备" }
-                val socket = target.network?.socketFactory?.createSocket() ?: Socket()
+                val socket = target.openSocket(discovery)
                 connected(socket) {
                     socket.connect(InetSocketAddress(target.address, target.port), 6_000)
                     sendHinge(socket, target.pin, job, rows)
@@ -372,7 +373,7 @@ internal class PhoneShare(
         start {
             val job = coroutineContext.job
             withContext(Dispatchers.IO) {
-                val id = PhoneRadioFrame.hex(ByteArray(2).also { java.security.SecureRandom().nextBytes(it) }).lowercase()
+                val id = PhoneRadioFrame.senderId(target.vivo)
                 ServerSocket(0, 6).use { server ->
                     if (target.kind == RadioKind.Wlan) {
                         PhoneTls.create().use { identity ->
@@ -392,23 +393,24 @@ internal class PhoneShare(
                                 }) { i, count, saved -> progress(job, i, count, saved, false) }
                         }
                     } else PhoneDirect(context).use { link ->
-                        val group = link.host()
+                        val group = link.host(target.vivo)
                         onUi(job) {
                             connection = if (target.kind == RadioKind.Alliance)
                                 "正在邀请 $peer。如系统询问是否允许 Hinge 访问互传联盟服务，请核对设备后选择。"
                             else "正在通过蓝牙邀请 $peer"
                         }
-                        val expected = PhoneRadio(context).invite(target, group, server.localPort, id, resolveAddress = {
-                            val mac = link.ownerMac() ?: directOwnerMac(preferences.mac) ?: requestDirectAddress(job)
-                            link.requireCurrentHost()
-                            mac
-                        }) { title -> onUi(job) { peer = title } }
+                        val invitation = PhoneRadio(context).invite(target, group, server.localPort, id,
+                            localName, rows.size, resolveAddress = {
+                                link.ownerMac() ?: directOwnerMac(preferences.mac) ?: requestDirectAddress(job)
+                            }, currentFrequency = link::requireCurrentHost) { title -> onUi(job) { peer = title } }
                         onUi(job) { connection = "正在等待 $peer 加入直连" }
                         if (target.kind == RadioKind.Alliance) {
                             PhoneTls.create().use { identity ->
                                 PhoneAllianceWire.send(server, identity, localName, id, rows, sources::open,
                                     { link.acceptsClient(it) }, beforeOffer = { onUi(job) { stage = PhoneStage.Waiting } },
-                                    allowedRoute = { remote, local -> link.acceptsClient(remote, local) }
+                                    allowedRoute = { remote, local -> link.acceptsClient(remote, local) },
+                                    nativeVivo = invitation.nativeVivo,
+                                    phase = { step -> HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to step)) }
                                 ) { i, count, saved -> progress(job, i, count, saved, false) }
                             }
                         } else {
@@ -422,7 +424,7 @@ internal class PhoneShare(
                                     incoming.close()
                                     continue
                                 }
-                                connected(incoming) { sendHinge(incoming, expected, job, rows) }
+                                connected(incoming) { sendHinge(incoming, invitation.pin, job, rows) }
                                 break
                             }
                         }
@@ -474,9 +476,7 @@ internal class PhoneShare(
     }
 
     fun continueWithAddress(input: String) {
-        if (!needsAddress || !inForeground || !preferences.alliance ||
-            SystemClock.elapsedRealtime() >= confirmDeadline ||
-            context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != false) return
+        if (!needsAddress || !preferences.alliance || !canConfirm()) return
         val current = directOwnerMac(directAddressInput(input)) ?: return
         addressRequest?.complete(current)
     }
@@ -502,9 +502,11 @@ internal class PhoneShare(
         return accepted
     }
 
-    private fun canAcceptLink() = stage == PhoneStage.ConfirmLink && inForeground &&
-        SystemClock.elapsedRealtime() < confirmDeadline &&
-        context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false
+    private fun unlocked() = context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false
+
+    private fun canConfirm() = inForeground && SystemClock.elapsedRealtime() < confirmDeadline && unlocked()
+
+    private fun canAcceptLink() = stage == PhoneStage.ConfirmLink && canConfirm()
 
     fun decideLink(allow: Boolean) {
         if (stage != PhoneStage.ConfirmLink) return
@@ -529,13 +531,17 @@ internal class PhoneShare(
         PhoneDirect(context).use { link ->
             val (host, source) = link.join(incoming.group)
             if (incoming.alliance) {
-                HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to
-                    if (source.network != null) "group_network" else "group_interface"))
+                val vpnActive = runCatching {
+                    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
+                    manager.getNetworkCapabilities(manager.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                }.getOrDefault(false)
+                HingeDiagnostics.from(context).log("phone_alliance", mapOf(
+                    "step" to if (source.network != null) "group_network" else "group_interface", "vpn" to vpnActive))
                 PhoneAllianceWire.receive(host, incoming.port, source, { sender, first, count, total ->
                     ask(job, PhoneOffer(sender, listOf(first.copy(size = total))), "", count)
                 }, ::directory, phase = { phase ->
                     HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to "receive_${phase.name.lowercase()}"))
-                }) { i, item, count, saved -> progress(job, i, count, saved, true, item) }
+                }, vpnActive = vpnActive) { i, item, count, saved -> progress(job, i, count, saved, true, item) }
             } else {
                 val socket = source.directSocket()
                 connected(socket) {
@@ -665,7 +671,7 @@ internal class PhoneShare(
                 batch = UUID.randomUUID().toString()
                 peer = request.sender
                 code = verification
-                if (trusted && (!fromTile || context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false)) {
+                if (trusted && unlocked()) {
                     automatic = true
                     stage = PhoneStage.Receiving
                     answer.complete(true)
@@ -689,7 +695,7 @@ internal class PhoneShare(
     }
 
     fun decide(accept: Boolean, remember: Boolean = false) {
-        if (stage == PhoneStage.Confirm && (!accept || inForeground) && decision?.isActive == true) {
+        if (stage == PhoneStage.Confirm && (!accept || canConfirm()) && decision?.isActive == true) {
             trustAfterAccept = accept && remember && allianceCount == 0 && code.isNotEmpty()
             decision?.complete(accept)
         }

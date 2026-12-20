@@ -253,6 +253,39 @@ import androidx.compose.ui.unit.dp
     Verification(code, trusting)
 }
 
+@Composable internal fun AllianceConfirmation(request: PhoneOffer, count: Int) {
+    val first = request.items.first()
+    PhoneTitle(request.sender)
+    Text("厂商互传 · 实验兼容", style = MaterialTheme.typography.labelLarge)
+    Text("请当面确认来源，陌生设备无法验证身份。")
+    if (count > 1) Text("仅显示第一个文件名，点「接收」将收下全部 $count 个文件。")
+    Text(first.name, style = MaterialTheme.typography.titleMedium)
+    Text("共 $count 个文件 · ${formatBytes(first.size)}")
+    Text("保存到手机设置的分类接收目录")
+}
+
+@Composable internal fun AllianceReceiveProgress(
+    first: PhoneItem, count: Int, item: PhoneItem?, index: Int, bytes: Long, saved: Int,
+) {
+    // The offer contains the first name and the batch size. Byte callbacks start only during extraction.
+    if (item == null) {
+        Text(if (count == 1) first.name else "首个文件 · ${first.name}", maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+        HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+        Text("正在接收压缩包")
+        Text("共 $count 个文件 · ${formatBytes(first.size)}", style = MaterialTheme.typography.bodyMedium)
+    } else if (count > 1 && saved > 0) {
+        HingeLinearProgressIndicator(progress = { saved.toFloat() / count }, modifier = Modifier.fillMaxWidth())
+        Text("已保存 $saved / $count 个文件")
+    } else {
+        Text(item.name, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+        val progress = (bytes.toFloat() / item.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+        HingeLinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        val percent = (progress * 100).toInt()
+        Text(if (count == 1) "第 1 / 1 项 · 共 $percent%" else "正在校验第 ${index + 1} / $count 项 · 本项 $percent%")
+        Text("${formatBytes(bytes)} / ${formatBytes(item.size)}", style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 @Composable private fun Verification(code: String, trusting: Boolean = false) {
     if (code.isBlank()) return
     var expanded by remember(code) { mutableStateOf(false) }
@@ -367,12 +400,7 @@ import androidx.compose.ui.unit.dp
                     }
                     PhoneStage.Confirm -> share.offer?.let { request ->
                         if (share.allianceCount > 0) {
-                            PhoneTitle(request.sender)
-                            Text("厂商互传 · 实验兼容", style = MaterialTheme.typography.labelLarge)
-                            Text("请当面确认来源，陌生设备无法验证身份。")
-                            Text(request.items.first().name, style = MaterialTheme.typography.titleMedium)
-                            Text("共 ${share.allianceCount} 个文件 · ${formatBytes(request.items.first().size)}")
-                            Text("保存到手机设置的分类接收目录")
+                            AllianceConfirmation(request, share.allianceCount)
                         } else {
                             PhoneConfirmation(request, share.code, share.receivePaths, trust)
                             if (request.verifiedId != null) Row(Modifier.fillMaxWidth()
@@ -415,20 +443,25 @@ import androidx.compose.ui.unit.dp
                         }
                     }
                     PhoneStage.Receiving, PhoneStage.Sending -> {
-                        val item = share.allianceItem ?: share.offer?.items?.getOrNull(share.index)
-                        val row = share.files.getOrNull(share.index).orEmpty()
-                        val total = item?.size ?: row.number("sizeBytes")
                         PhoneTitle(share.peer)
-                        Text(item?.name ?: row.text("name"), maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
-                        val sizes = share.offer?.items?.map { it.size } ?: share.files.map { it.number("sizeBytes") }
-                        val batchSize = sizes.sum()
-                        val sent = sizes.take(share.index).sum() + share.bytes
-                        val progress = if (share.allianceCount > 0 || batchSize == 0L) share.bytes.toFloat() / total.coerceAtLeast(1)
-                            else sent.toFloat() / batchSize
-                        HingeLinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                        val count = share.allianceCount.takeIf { it > 0 } ?: share.offer?.items?.size ?: share.files.size
-                        Text("第 ${share.index + 1} / $count 项 · 共 ${(progress * 100).toInt().coerceIn(0, 100)}%")
-                        Text("${formatBytes(share.bytes)} / ${formatBytes(total)}", style = MaterialTheme.typography.bodyMedium)
+                        val offer = share.offer
+                        if (stage == PhoneStage.Receiving && share.allianceCount > 0 && offer != null) {
+                            AllianceReceiveProgress(offer.items.first(), share.allianceCount, share.allianceItem,
+                                share.index, share.bytes, share.received.size)
+                        } else {
+                            val item = offer?.items?.getOrNull(share.index)
+                            val row = share.files.getOrNull(share.index).orEmpty()
+                            val total = item?.size ?: row.number("sizeBytes")
+                            Text(item?.name ?: row.text("name"), maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+                            val sizes = offer?.items?.map { it.size } ?: share.files.map { it.number("sizeBytes") }
+                            val batchSize = sizes.sum()
+                            val sent = sizes.take(share.index).sum() + share.bytes
+                            val progress = if (batchSize == 0L) share.bytes.toFloat() / total.coerceAtLeast(1)
+                                else sent.toFloat() / batchSize
+                            HingeLinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                            Text("第 ${share.index + 1} / ${sizes.size} 项 · 共 ${(progress * 100).toInt().coerceIn(0, 100)}%")
+                            Text("${formatBytes(share.bytes)} / ${formatBytes(total)}", style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                     PhoneStage.Done, PhoneStage.Failed -> {
                         val description = if (stage == PhoneStage.Done && dispatches.isNotEmpty()) {

@@ -6,6 +6,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -30,8 +31,25 @@ class PhoneAllianceWireTest {
     @Test(timeout = 25_000) fun legacyP2pTransportConfirmsOneBatchAndPreservesDuplicates() = batch(false, true)
     @Test(timeout = 25_000) fun wlanBandwidthNegotiationAndGatedOfferUseTheSameFileTransport() = batch(true, true)
     @Test(timeout = 25_000) fun declinedOfferNeverOpensTheSourceOrWritesAFile() = batch(false, false)
+    @Test(timeout = 25_000) fun downloadTimeoutDoesNotSuggestVpnChanges() =
+        batch(false, true, timeoutDownload = true)
 
-    private fun batch(wlan: Boolean, accept: Boolean) = runBlocking<Unit> {
+    @Test fun controlTimeoutMentionsVpnOnlyWhenActive() {
+        for (active in listOf(false, true)) {
+            val failure = assertThrows(IOException::class.java) {
+                runBlocking {
+                    PhoneAllianceWire.receiveOnRoute(loopback, 12345, { throw SocketTimeoutException() },
+                        { _, _, _, _ -> error("Unexpected offer") }, { error("Unexpected download") },
+                        vpnActive = active) { _, _, _, _ -> }
+                }
+            }
+            assertFalse(failure is SocketTimeoutException)
+            assertTrue(failure.message.orEmpty().contains("已加入直连"))
+            assertEquals(active, failure.message.orEmpty().contains("VPN"))
+        }
+    }
+
+    private fun batch(wlan: Boolean, accept: Boolean, timeoutDownload: Boolean = false) = runBlocking<Unit> {
         val destination = folder.newFolder()
         val bytes = ByteArray(450_513) { (it * 57).toByte() }
         val files = listOf(
@@ -57,7 +75,11 @@ class PhoneAllianceWireTest {
                     }
                 }
             }
-            val accepted = PhoneAllianceWire.receiveOnRoute(loopback, listener.localPort, { Socket() },
+            suspend fun receive() = PhoneAllianceWire.receiveOnRoute(loopback, listener.localPort,
+                {
+                    if (timeoutDownload && approved.get()) throw SocketTimeoutException("download")
+                    Socket()
+                },
                 { senderName, first, count, size ->
                     assertTrue(before.get())
                     assertEquals("设备 A", senderName)
@@ -67,10 +89,14 @@ class PhoneAllianceWireTest {
                     assertFalse(opened.get())
                     approved.set(accept)
                     accept
-                }, { destination }) { _, _, _, file -> if (file != null) saved += file }
-            assertEquals(accept, accepted)
+                }, { destination }, vpnActive = timeoutDownload) { _, _, _, file -> if (file != null) saved += file }
+            if (timeoutDownload) {
+                val failure = runCatching { receive() }.exceptionOrNull()
+                assertTrue(failure is SocketTimeoutException)
+                assertEquals("download", failure?.message)
+            } else assertEquals(accept, receive())
             val sent = withTimeout(6000) { sender.await() }
-            if (accept) {
+            if (accept && !timeoutDownload) {
                 sent.getOrThrow()
                 assertEquals(listOf(0, 1), confirmed)
                 assertEquals(listOf("文档.bin", "文档 (1).bin"), saved.map { it.name })

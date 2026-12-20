@@ -9,13 +9,14 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import org.json.JSONObject
 
 /** Strict, one-request HTTP subset for the MTA WebSocket and ZIP endpoints. No redirects or proxies. */
-internal class AllianceHttp(socket: Socket, private val client: Boolean) {
+internal class AllianceHttp(private val socket: Socket, private val client: Boolean) {
     private val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 64 * 1024))
     private val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 64 * 1024))
     private val authority = "${socket.inetAddress.hostAddress}:${socket.port}"
@@ -118,9 +119,25 @@ internal class AllianceHttp(socket: Socket, private val client: Boolean) {
         fun isAction(name: String) = kind == "action" && action.equals(name, true)
     }
 
-    fun receive(): Message {
+    fun receive(): Message = receiveBefore(null) ?: reject()
+
+    // The optional deadline applies only while waiting for a new frame. Once its first
+    // byte arrives, every remaining byte is mandatory, using the normal socket timeout.
+    fun receiveBefore(deadlineNanos: Long?): Message? {
         repeat(16) {
-            val first = input.readUnsignedByte()
+            val first = if (deadlineNanos == null) input.readUnsignedByte() else {
+                val timeout = socket.soTimeout
+                val left = (deadlineNanos - System.nanoTime()) / 1_000_000L
+                socket.soTimeout = left.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+                try {
+                    input.readUnsignedByte()
+                } catch (e: SocketTimeoutException) {
+                    if (e.bytesTransferred != 0) throw e
+                    return null
+                } finally {
+                    socket.soTimeout = timeout
+                }
+            }
             val second = input.readUnsignedByte()
             if (first and 0xf0 != 0x80 || (second and 128 != 0) == client) reject()
             val size = when (val length = second and 127) {

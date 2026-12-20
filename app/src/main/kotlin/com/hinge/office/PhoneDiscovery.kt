@@ -11,6 +11,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.UUID
@@ -25,7 +26,17 @@ internal data class PhoneTarget(
     val port: Int,
     val network: Network? = null,
     val hint: String = "",
-)
+    val local: Inet4Address? = null,
+) {
+    // A tethering interface may have no Android Network. Keep the probe's source IP in either case.
+    fun currentLink(links: List<PhoneLink>): PhoneLink? {
+        if (links.any { it.local == address }) return null
+        return links.singleOrNull { it.local == local && it.network == network && it.accepts(address) }
+    }
+
+    fun openSocket(discovery: PhoneDiscovery): Socket =
+        checkNotNull(currentLink(discovery.links())) { "网络已切换，请重新选择设备" }.directSocket()
+}
 
 /** Only a discovery hint. PhoneWire must independently verify the complete signed receiver key. */
 internal fun receiverHint(id: String, token: String): String {
@@ -104,7 +115,7 @@ internal object PhoneProbe {
         val port = fields[2].toIntOrNull()?.takeIf { it in 1024..65535 } ?: return null
         if (fields[3] != label(fields[3])) return null
         // The peer cannot redirect a connection by putting another host in the payload.
-        return PhoneTarget(fields[3], fields[1], source, port, link.network, if (modern) fields[4] else "")
+        return PhoneTarget(fields[3], fields[1], source, port, link.network, if (modern) fields[4] else "", link.local)
     }
 }
 
@@ -270,7 +281,7 @@ internal class PhoneDiscovery(context: Context) {
         if (any { it.local == source }) null else firstOrNull { it.accepts(source) }
 
     @Suppress("DEPRECATION")
-    private fun links(): List<PhoneLink> {
+    fun links(): List<PhoneLink> {
         val links = mutableListOf<PhoneLink>()
         manager?.let { cm ->
             for (network in cm.allNetworks) {

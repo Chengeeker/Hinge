@@ -46,22 +46,46 @@ internal object AllianceArchive {
 
     fun write(out: OutputStream, items: List<PhoneItem>, open: (Int) -> InputStream, progress: (Int, Long) -> Unit) {
         val buffer = ByteArray(BUFFER)
-        ZipOutputStream(out).use { zip ->
-            zip.setLevel(Deflater.NO_COMPRESSION)
-            items.forEachIndexed { i, item ->
-                progress(i, 0)
-                zip.putNextEntry(ZipEntry("$i/${item.name}"))
-                val size = open(i).use { transfer(it, zip, item.size, buffer, { n -> progress(i, n) }) }
-                if (size != item.size) throw EOFException("分享文件大小已变化")
-                zip.closeEntry()
-                progress(i, size)
+        // ZipOutputStream.close() finishes even on failure. Discard that cleanup output and
+        // leave the HTTP body unfinished on error. The caller owns the enclosing TLS socket.
+        val sink = object : OutputStream() {
+            var active = true
+            override fun write(b: Int) { if (active) out.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { if (active) out.write(b, off, len) }
+        }
+        ZipOutputStream(sink).use { zip ->
+            try {
+                zip.setLevel(Deflater.NO_COMPRESSION)
+                items.forEachIndexed { i, item ->
+                    open(i).use { input ->
+                        progress(i, 0)
+                        zip.putNextEntry(ZipEntry("$i/${item.name}"))
+                        val size = transfer(input, zip, item.size, buffer, { n -> progress(i, n) })
+                        if (size != item.size) throw EOFException("分享文件大小已变化")
+                    }
+                    zip.closeEntry()
+                    progress(i, item.size)
+                }
+                zip.finish()
+            } finally {
+                sink.active = false
             }
         }
+        out.close() // Only a complete ZIP may send the final HTTP chunk.
+    }
+
+    private fun invalid(): Nothing = throw IOException("互传文件内容与请求不符")
+
+    private fun leaf(path: String): String {
+        val prefix = path.substringBeforeLast('/', "")
+        if (path.startsWith('/') || (prefix.isNotEmpty() && !prefix.matches(Regex("[0-9]{1,8}")))) invalid()
+        return path.substringAfterLast('/')
     }
 
     // Bound the non-Zip64 directory before ZipFile can allocate its index for an untrusted archive.
-    private fun checkDirectory(file: File, count: Int) {
-        RandomAccessFile(file, "r").use { input ->
+    private fun checkDirectory(file: File, offer: AllianceOffer): Boolean {
+        val count = offer.count
+        RandomAccessFile(file, "rw").use { input ->
             val end = input.length() - 22
             if (end < 0) throw IOException("互传文件不完整")
             input.seek(end)
@@ -71,9 +95,45 @@ internal object AllianceArchive {
                 throw IOException("互传文件清单与请求不符")
             }
             val directorySize = uint()
-            if (directorySize !in (46L * count)..(4096L * count) || uint() + directorySize != end || ushort() != 0) {
+            val start = uint()
+            if (directorySize !in (46L * count)..(4096L * count) || start + directorySize != end || ushort() != 0) {
                 throw IOException("不支持的互传文件目录")
             }
+            // Android 14+ rejects leading slashes before ZipFile exposes the entries.
+            // Some vivo archives mark every entry this way. Validate both headers, then
+            // replace only that byte in this temporary copy, keeping all offsets intact.
+            input.seek(start + 46)
+            if (input.read() != '/'.code) return false
+            var pos = start
+            repeat(count) { i ->
+                if (pos + 46 > end) invalid()
+                input.seek(pos)
+                if (uint() != 0x02014b50L) invalid()
+                input.seek(pos + 28)
+                val length = ushort()
+                val next = pos + 46 + length + ushort() + ushort()
+                if (length !in 2..4096 || next > end) invalid()
+                input.seek(pos + 42)
+                val local = uint()
+                val bytes = ByteArray(length).also { input.readFully(it) }
+                if (bytes[0] != '/'.code.toByte()) invalid()
+                val name = leaf(bytes.decodeToString(1, length, throwOnInvalidSequence = true))
+                if (i == 0 && name != offer.first.name) invalid()
+                PhoneWire.validate(PhoneOffer(offer.sender, listOf(offer.first.copy(name = name))))
+                if (local + 30 + length > start) invalid()
+                input.seek(local)
+                if (uint() != 0x04034b50L) invalid()
+                input.seek(local + 26)
+                if (ushort() != length || local + 30 + length + ushort() > start) invalid()
+                if (!bytes.contentEquals(ByteArray(length).also { input.readFully(it) })) invalid()
+                input.seek(local + 30)
+                input.write('_'.code)
+                input.seek(pos + 46)
+                input.write('_'.code)
+                pos = next
+            }
+            if (pos != end) invalid()
+            return true
         }
     }
 
@@ -94,7 +154,7 @@ internal object AllianceArchive {
         try {
             val overhead = offer.total / 100 + offer.count * 2048L + 65536
             FileOutputStream(archive).use { transfer(input, it, offer.total + overhead, buffer, { pulse() }) }
-            checkDirectory(archive, offer.count)
+            val rootMarker = checkDirectory(archive, offer)
             ZipFile(archive).use { zip ->
                 val entries = zip.entries()
                 var left = offer.total
@@ -102,13 +162,11 @@ internal object AllianceArchive {
                 repeat(offer.count) { i ->
                     if (!entries.hasMoreElements()) throw IOException("互传文件数量不符")
                     val entry = entries.nextElement()
-                    val path = entry.name
-                    val name = path.substringAfterLast('/')
-                    val prefix = path.substringBeforeLast('/', "")
-                    if (entry.isDirectory || !paths.add(path) || path.startsWith('/') ||
-                        (prefix.isNotEmpty() && !prefix.matches(Regex("[0-9]{1,8}"))) ||
+                    val path = if (rootMarker) entry.name.drop(1) else entry.name
+                    val name = leaf(path)
+                    if (entry.isDirectory || !paths.add(path) ||
                         entry.size !in 0L..left || entry.crc < 0 || (i == 0 && name != offer.first.name)
-                    ) throw IOException("互传文件内容与请求不符")
+                    ) invalid()
                     // Do not let a remote MIME claim choose the destination for unrelated entries.
                     val item = PhoneItem(name, entry.size, "application/octet-stream")
                     PhoneWire.validate(PhoneOffer(offer.sender, listOf(item)))

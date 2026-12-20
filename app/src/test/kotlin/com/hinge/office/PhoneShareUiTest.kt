@@ -11,7 +11,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -245,6 +247,47 @@ class PhoneShareUiTest {
                 assertEquals(listOf("unconfirmed", "queued"), model.history.map { it.text("status") })
             }
         } finally { model.close() }
+    }
+
+    @Test fun vendorConfirmationExplainsTheFirstNameOnlyForABatch() {
+        val offer = PhoneOffer("附近手机", listOf(PhoneItem("行程.pdf", 300L, "application/pdf")))
+        var count by mutableIntStateOf(2)
+        compose.setContent { MaterialTheme { Column { AllianceConfirmation(offer, count) } } }
+        compose.onNodeWithText("行程.pdf").assertIsDisplayed()
+        compose.onNodeWithText("共 2 个文件 · 300 B").assertIsDisplayed()
+        compose.onNodeWithText("仅显示第一个文件名，点「接收」将收下全部 2 个文件。").assertIsDisplayed()
+        compose.runOnIdle { count = 1 }
+        compose.onNodeWithText("共 1 个文件 · 300 B").assertIsDisplayed()
+        compose.onNodeWithText("第一个文件名", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun vendorProgressSeparatesDownloadFromEntryChecksAndSaving() {
+        val first = PhoneItem("行程.pdf", 300L, "application/pdf")
+        val second = PhoneItem("照片.jpg", 100L, "image/jpeg")
+        var step by mutableIntStateOf(0)
+        compose.setContent {
+            MaterialTheme {
+                Column {
+                    when (step) {
+                        0 -> AllianceReceiveProgress(first, 2, null, 0, 0L, 0)
+                        1 -> AllianceReceiveProgress(first, 2, second, 1, 50L, 0)
+                        2 -> AllianceReceiveProgress(first, 2, first.copy(size = 200L), 0, 200L, 1)
+                        else -> AllianceReceiveProgress(first, 1, first, 0, 150L, 0)
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("正在接收压缩包").assertIsDisplayed()
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo,
+            ProgressBarRangeInfo.Indeterminate)).assertExists()
+        compose.onNodeWithText("%", substring = true).assertDoesNotExist()
+        compose.runOnIdle { step = 1 }
+        compose.onNodeWithText("正在校验第 2 / 2 项 · 本项 50%").assertIsDisplayed()
+        compose.runOnIdle { step = 2 }
+        compose.onNodeWithText("已保存 1 / 2 个文件").assertIsDisplayed()
+        compose.onNodeWithText("本项", substring = true).assertDoesNotExist()
+        compose.runOnIdle { step = 3 }
+        compose.onNodeWithText("第 1 / 1 项 · 共 50%").assertIsDisplayed()
     }
 
     @Test fun originalVendorLinksAlwaysNeedTheirOwnUnlockedForegroundChoice() {

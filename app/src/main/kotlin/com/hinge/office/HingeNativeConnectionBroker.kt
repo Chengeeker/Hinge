@@ -1,6 +1,7 @@
 package com.hinge.office
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Environment
 import android.os.PowerManager
@@ -439,11 +440,7 @@ class HingeNativeConnectionBroker(
         physicalNetwork = network
         if (previous == null || previous != network) {
             diagnostics.log("lan_network_changed", mapOf("previous" to previous, "network" to network))
-            // The listener may have been created before Android's process
-            // network policy changed (for example while a VPN was starting).
-            // Recreate it after the service has selected the physical LAN so
-            // reverse TCP connections do not keep replying through the old
-            // default route.
+            // Recreate the listener when the selected LAN changes.
             restartListener()
             connections.values.toList().forEach {
                 it.close(false, "network_changed", reconnect = true)
@@ -471,28 +468,6 @@ class HingeNativeConnectionBroker(
         connections.values.toList().forEach {
             it.close(false, "network_lost", reconnect = true)
         }
-    }
-
-    /**
-     * A VPN was enabled or disabled while the underlying physical LAN stayed
-     * available. Rebuild existing sessions so the next socket uses the new
-     * local routing policy instead of waiting for a long heartbeat timeout.
-     */
-    fun onPhysicalNetworkPolicyChanged() {
-        if (!physicalNetworkAvailable) return
-        diagnostics.log("lan_network_policy_changed")
-        // bindProcessToNetwork only affects sockets created afterwards. The
-        // native listener was usually created before VPN detection, so it
-        // must be recreated on the newly selected route as well.
-        restartListener()
-        HingeNativeConnectionEvents.emit(
-            mapOf("event" to "network_policy_changed", "reason" to "vpn_transition"),
-        )
-        connections.values.toList().forEach {
-            it.close(false, "network_policy_changed", reconnect = true)
-        }
-        scheduleHistoricalReconnects(500L)
-        dispatchPendingTasks()
     }
 
     private fun automaticCode(id: String, required: Boolean): String? =
@@ -2120,41 +2095,34 @@ class HingeNativeConnectionBroker(
 
         fun runOutbound() {
             try {
-                if (physicalNetworkStateKnown && !physicalNetworkAvailable) {
-                    close(false, "network_unavailable")
-                    return
-                }
-                val network = physicalNetwork
-                val client = if (network != null) {
-                    runCatching {
-                        // Android recommends sockets created by the selected
-                        // Network's SocketFactory. This is more reliable than
-                        // creating a default socket first when a VPN owns the
-                        // process default route.
-                        network.socketFactory.createSocket().also {
-                            diagnostics.log("tcp_socket_factory_bound_to_lan")
-                        }
-                    }.getOrElse { error ->
-                        diagnostics.log(
-                            "tcp_socket_factory_create_failed",
-                            mapOf("reason" to error.javaClass.simpleName),
-                        )
-                        Socket().also {
-                            runCatching { network.bindSocket(it) }
-                                .onFailure { bindError ->
-                                    diagnostics.log(
-                                        "tcp_socket_network_bind_failed",
-                                        mapOf("reason" to bindError.javaClass.simpleName),
-                                    )
-                                }
+                val target = InetSocketAddress(address, port)
+                val manager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val tether = appContext.desktopTethers(target.address).desktopTetherFor(target.address)
+                val networks = if (tether != null || (physicalNetworkStateKnown && !physicalNetworkAvailable)) emptyList()
+                    else manager.desktopNetworks(target.address)
+                val network = physicalNetwork?.takeIf { it in networks } ?: networks.firstOrNull()
+                val client = if (network == null) {
+                    if (tether == null) {
+                        close(false, "network_unavailable")
+                        return
+                    }
+                    tether.directSocket()
+                } else try {
+                    network.socketFactory.createSocket()
+                } catch (error: Exception) {
+                    diagnostics.log("tcp_socket_factory_create_failed", mapOf("reason" to error.javaClass.simpleName))
+                    Socket().also { fallback ->
+                        try {
+                            network.bindSocket(fallback)
+                        } catch (bindError: Exception) {
+                            fallback.close()
+                            throw bindError
                         }
                     }
-                } else {
-                    Socket()
                 }
-                tuneSocket(client)
-                client.connect(InetSocketAddress(address, port), 5000)
                 socket = client
+                tuneSocket(client)
+                client.connect(target, 5000)
                 runSession(client)
             } catch (error: Exception) {
                 diagnostics.log(

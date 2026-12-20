@@ -655,7 +655,7 @@ class PhoneShareUiTest {
         val model = settingsModel()
         try {
             compose.setContent { SettingsPage(model, dark = true) }
-            val rows = listOf("添加互传磁贴" to "开启后最多可见 10 分钟", "互传显示名和品牌" to "OPPO Find X9s Pro",
+            val rows = listOf("添加互传磁贴" to "开启后最多可见 10 分钟", "互传名称与品牌" to "OPPO Find X9s Pro",
                 "附近直连" to "无需连接同一 Wi-Fi", "兼容系统互传" to "每批文件都需确认",
                 "仅接收增强互传" to "拒绝无会话校验的邀请")
             for ((title, summary) in rows) {
@@ -695,16 +695,21 @@ class PhoneShareUiTest {
             compose.setContent { SettingsPage(model, dark = false, scale = scale) }
             compose.onNodeWithText("添加互传磁贴").assertHasClickAction()
             compose.onNodeWithText("允许通知").assertHasClickAction()
-            capture("settings-large")
             for (size in listOf(1.5f, 2f)) {
                 compose.runOnIdle { scale = size }
-                for (title in listOf("添加互传磁贴", "允许通知", "互传显示名和品牌", "附近直连", "兼容系统互传", "仅接收增强互传")) {
+                compose.onNodeWithText("添加互传磁贴").performScrollTo().assertIsDisplayed()
+                capture(if (size == 1.5f) "settings-large" else "settings-extra-large")
+                for (title in listOf("添加互传磁贴", "允许通知", "互传名称与品牌", "附近直连", "兼容系统互传", "仅接收增强互传")) {
                     compose.onNodeWithText(title).performScrollTo().assertIsDisplayed()
                     val layouts = mutableListOf<TextLayoutResult>()
                     compose.onNodeWithText(title, useUnmergedTree = true)
                         .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
-                    assertFalse(title, layouts.single().hasVisualOverflow)
-                    assertEquals(title, size, layouts.single().layoutInput.density.fontScale, .01f)
+                    val layout = layouts.single()
+                    val detail = "$title at $size, ${layout.size} within ${layout.layoutInput.constraints}, " +
+                        "paragraph ${layout.multiParagraph.width} × ${layout.multiParagraph.height}, " +
+                        "width overflow=${layout.didOverflowWidth}, height overflow=${layout.didOverflowHeight}"
+                    assertFalse(detail, layout.hasVisualOverflow)
+                    assertEquals(detail, size, layout.layoutInput.density.fontScale, .01f)
                 }
             }
             compose.runOnIdle {

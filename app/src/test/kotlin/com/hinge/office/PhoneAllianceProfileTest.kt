@@ -136,7 +136,7 @@ class PhoneAllianceProfileDialogTest {
         val profile = PhoneAllianceProfile(compose.activity)
         profile.save("客厅的手机", 42)
         compose.setContent { MaterialTheme { PhoneAllianceProfileSettings(profile, "系统名称") } }
-        compose.onNodeWithText("互传显示名和品牌").performClick()
+        compose.onNodeWithText("互传名称与品牌").performClick()
         compose.onNodeWithText("厂商互传简称为「Hinge 客厅的」").assertExists()
         compose.onNodeWithText("恢复默认").performClick()
         compose.onNodeWithText("取消").performClick()
@@ -144,7 +144,7 @@ class PhoneAllianceProfileDialogTest {
             assertEquals("客厅的手机", profile.alias)
             assertEquals(42, profile.selectedBrand)
         }
-        compose.onNodeWithText("互传显示名和品牌").performClick()
+        compose.onNodeWithText("互传名称与品牌").performClick()
         compose.onNodeWithText("恢复默认").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("汉".repeat(22))
         compose.onNodeWithText("保存").assertIsNotEnabled()

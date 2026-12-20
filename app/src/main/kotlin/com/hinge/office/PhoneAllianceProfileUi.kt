@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 internal fun PhoneAllianceProfileSettings(profile: PhoneAllianceProfile, defaultName: String) {
     var editing by rememberSaveable { mutableStateOf(false) }
     val auto = allianceBrandName(profile.detectedBrand)?.let { "自动识别（$it）" } ?: "自动识别"
-    val title = "互传显示名和品牌"
+    val title = "互传名称与品牌"
     val displayed = profile.displayName(defaultName)
     val selected = allianceBrandName(profile.selectedBrand)
     PhoneSettingsRow(title, "phone_android", if (selected == null) displayed else "$displayed · $selected") { editing = true }

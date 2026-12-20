@@ -62,9 +62,11 @@ internal fun AppearanceRow(title: String, modifier: Modifier, summary: String = 
         leading()
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 21.6.sp),
+            Text(title, Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 21.6.sp),
                 color = if (muted) colors.onSurface.copy(alpha = 0.5f) else colors.onSurface)
-            if (summary.isNotEmpty()) Text(summary, fontSize = 14.sp, lineHeight = 19.6.sp, color = colors.onSurfaceVariant)
+            if (summary.isNotEmpty()) Text(summary, Modifier.fillMaxWidth(),
+                fontSize = 14.sp, lineHeight = 19.6.sp, color = colors.onSurfaceVariant)
         }
         if (trailing != null) { Spacer(Modifier.width(16.dp)); trailing() }
     }

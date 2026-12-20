@@ -104,6 +104,59 @@ function Assert-PreservedTransfers([bool]$cleaned) {
     }
 }
 
+function Find-HingeControl([string]$id) {
+    $condition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+    for ($i = 0; $i -lt 35; $i++) {
+        $item = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+        if ($item -and $item.Current.ProcessId -eq $app.Id) { return $item }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Missing Hinge control $id"
+}
+
+function Test-PairingSettings {
+    $settings = Find-HingeControl 'Navigation.settings'
+    $pattern = $null
+    if ($settings.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+        $pattern.Select()
+    } else {
+        $settings.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+    Invoke-TransferButton '^传输与连接设置$'
+    $box = Find-HingeControl 'TransferSettingsPage.PairingCodeTextBox'
+    $save = Find-HingeControl 'TransferSettingsPage.SavePairingCodeButton'
+    $key = 'HKEY_CURRENT_USER\Software\Hinge'
+    if (!$box.Current.IsPassword -or $save.Current.Name -ne '开启' -or $save.Current.IsEnabled -or
+        [Microsoft.Win32.Registry]::GetValue($key, 'PairingCode', '')) { throw 'Pairing should start disabled' }
+    Save-TransferView 'pairing-off'
+
+    # Send only a dummy value to this app's own masked field on the disposable runner.
+    $box.SetFocus()
+    foreach ($digits in @('13579','2')) {
+        Start-Sleep -Milliseconds 300
+        if ([TestWindow]::GetForegroundWindow() -ne $handle -or !$box.Current.HasKeyboardFocus) {
+            throw 'Lost focus before pairing input'
+        }
+        [Windows.Forms.SendKeys]::SendWait($digits)
+        Start-Sleep -Milliseconds 300
+        if ($save.Current.IsEnabled -ne ($digits.Length -eq 1)) { throw 'Incorrect six digit validation' }
+    }
+    $save.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $clear = Find-HingeControl 'TransferSettingsPage.ClearPairingCodeButton'
+    if ($save.Current.Name -ne '更改' -or $save.Current.IsEnabled -or !$clear.Current.IsEnabled -or
+        [Microsoft.Win32.Registry]::GetValue($key, 'PairingCode', '') -ne '135792') {
+        throw 'Pairing was not applied or identical input can be resubmitted'
+    }
+    Save-TransferView 'pairing-on'
+    Invoke-TransferButton '^关闭配对码$'
+    if ($save.Current.Name -ne '开启' -or $save.Current.IsEnabled -or
+        [Microsoft.Win32.Registry]::GetValue($key, 'PairingCode', '')) { throw 'Pairing was not disabled' }
+    Save-TransferView 'pairing-disabled'
+    Assert-PreservedTransfers $true
+    Write-Output 'Verified optional pairing, masking, six digits, unchanged code, explicit removal and retained transfers.'
+}
+
 $app = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -PassThru
 try {
     for ($i = 0; $i -lt 100; $i++) {
@@ -149,6 +202,7 @@ try {
     Assert-PreservedTransfers $true
     if ((Find-TransferButton '^清理已结束$').Current.IsEnabled) { throw 'Still offering to clear protected records' }
     Save-TransferView 'protected'
+    Test-PairingSettings
     Write-Output 'Verified phone discovery controls, per-file cancellation, batch confirmation, history cleanup, queued files and pending receipt.'
 } finally {
     if (!$app.HasExited) { $app.Kill() }

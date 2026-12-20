@@ -6,6 +6,26 @@ namespace Hinge.Tests;
 public class DesktopReleasesTests
 {
     [Fact]
+    public void MissingWindowsFilesUseOnlyMatchingSharedReleaseTitles()
+    {
+        using var page = JsonDocument.Parse("""
+          [
+            {"tag_name":"v3.11.2","name":"Hinge 3.11.2","draft":false,"prerelease":false,"assets":[]},
+            {"tag_name":"v3.14.0","name":"Hinge 3.14.0","draft":false,"prerelease":false,"assets":[
+              {"state":"uploaded","size":10,"name":"Hinge-3.14.0-Android-arm64.apk"}]},
+            {"tag_name":"v3.14.1","name":"Hinge 3.14.1","draft":false,"prerelease":false,"assets":[]},
+            {"tag_name":"v3.15.0","name":"Hinge 3.14.1","draft":false,"prerelease":false,"assets":[]},
+            {"tag_name":"v3.16.0","name":"Hinge Android 3.16.0","draft":false,"prerelease":false,"assets":[]}
+          ]
+          """);
+        var results = DesktopReleases.Extract(page.RootElement).ToList();
+        Assert.Equal(new[] { "3.14.0", "3.14.1" }, results.Select(item => item.Version));
+        Assert.Null(results[1].Download(true));
+        Assert.Null(results[1].Download(false));
+        Assert.Equal("https://github.com/Chengeeker/Hinge/releases/tag/v3.14.1", results[1].ReleasePage.AbsoluteUri);
+    }
+
+    [Fact]
     public void UsesWindowsAssetVersionAndExcludesDraftsAndOtherPlatforms()
     {
         using var page = JsonDocument.Parse("""

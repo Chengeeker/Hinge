@@ -1,5 +1,6 @@
 package dev.chengeeker.appinfo
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -128,8 +129,8 @@ internal fun UpdateDialog(
     installed: String,
     code: Long,
     pulse: () -> Unit,
+    activity: Activity,
     load: suspend (Boolean) -> Candidate? = { feed.check(it, installed, code) },
-    open: ((Uri) -> Unit)? = null,
     close: () -> Unit
 ) {
     val context = LocalContext.current
@@ -202,7 +203,9 @@ internal fun UpdateDialog(
                             pulse()
                             val link = feed.link(update)
                             openFailed = runCatching {
-                                if (open != null) open(link) else context.startActivity(browserIntent(link))
+                                // Hinge uses a localized configuration context for resources.
+                                // Only the host activity can open a browser in this task.
+                                activity.startActivity(browserIntent(link))
                             }.isFailure
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)

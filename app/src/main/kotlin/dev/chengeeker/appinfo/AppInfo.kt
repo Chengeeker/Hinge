@@ -1,5 +1,6 @@
 package dev.chengeeker.appinfo
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -43,10 +44,10 @@ internal class AppInfoActions(
 )
 
 @Composable
-internal fun rememberAppInfo(pulse: () -> Unit): AppInfoActions {
+internal fun rememberAppInfo(activity: Activity, pulse: () -> Unit): AppInfoActions {
     var checking by remember { mutableStateOf(false) }
     var document by rememberSaveable { mutableStateOf<String?>(null) }
-    if (checking) UpdateDialog(releaseFeed, appVersion, buildNumber, pulse) { checking = false }
+    if (checking) UpdateDialog(releaseFeed, appVersion, buildNumber, pulse, activity) { checking = false }
     document?.let { page ->
         if (page == "about") {
             AlertDialog(

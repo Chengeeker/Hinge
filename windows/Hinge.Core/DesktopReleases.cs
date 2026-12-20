@@ -53,7 +53,7 @@ public static class DesktopReleases
         return p.Count.CompareTo(q.Count);
     }
 
-    // Android and Windows packages in one release can have different versions.
+    // Earlier releases can have different Android and Windows versions.
     internal static IEnumerable<DesktopRelease> Extract(JsonElement page)
     {
         foreach (var row in page.EnumerateArray())
@@ -82,6 +82,14 @@ public static class DesktopReleases
             string fallback = tag.StartsWith("windows-", StringComparison.OrdinalIgnoreCase) ?
                 tag["windows-".Length..].TrimStart('v', 'V').Split('+')[0] :
                 WindowsTitle.Match(title ?? "").Groups["version"].Value;
+            if (fallback.Length == 0)
+            {
+                // Shared releases use the short title "Hinge x.y.z" starting at 3.14.0.
+                string shared = tag.TrimStart('v', 'V').Split('+')[0];
+                if (title == $"Hinge {shared}" && Version.TryParse(shared.Split('-', 2)[0], out var version)
+                    && version >= new Version(3, 14, 0))
+                    fallback = shared;
+            }
             if (Version.TryParse(fallback.Split('-', 2)[0], out _))
                 yield return new DesktopRelease(tag, fallback, preview);
         }

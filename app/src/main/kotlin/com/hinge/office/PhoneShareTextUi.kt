@@ -39,9 +39,11 @@ internal fun PhoneTextComposer(busy: Boolean, send: (String) -> Unit) {
             HingeTextField(draft, { draft = it }, Modifier.fillMaxWidth(), autofocus = true,
                 minLines = 3, maxLines = 8, label = { Text("文字内容") },
                 supportingText = { Text(if (busy) "请先完成当前传输" else "下一步选择接收设备") },
-                trailingIcon = if (draft.isEmpty()) null else ({
-                    IconButton(onClick = { draft = "" }) { HIcon("Symbols.close_rounded", "清空文字") }
-                }))
+                trailingIcon = {
+                    if (draft.isNotEmpty()) {
+                        IconButton(onClick = { draft = "" }) { HIcon("Symbols.close_rounded", "清空文字") }
+                    }
+                })
         },
         confirmButton = {
             HingeFilledButton(onClick = {
@@ -59,8 +61,8 @@ private const val COPY_LIMIT = 32 * 1024
 internal fun phoneTextSize(file: File): Int {
     if (!file.extension.equals("txt", ignoreCase = true)) return 0
     return try {
-        if (!file.isFile) return 0
-        file.length().takeIf { it in 1L..COPY_LIMIT.toLong() }?.toInt() ?: 0
+        val length = if (file.isFile) file.length() else 0L
+        if (length in 1L..COPY_LIMIT.toLong()) length.toInt() else 0
     } catch (_: SecurityException) { 0 }
 }
 
@@ -80,30 +82,35 @@ internal fun readPhoneText(file: File, size: Int): String {
 @Composable
 internal fun PhoneCopyTextButton(file: File) {
     if (!file.extension.equals("txt", ignoreCase = true)) return
-    key(file) {
-        val size by produceState(0, file) { value = withContext(Dispatchers.IO) { phoneTextSize(file) } }
-        if (size == 0) return@key
-        val context = LocalContext.current
-        val scope = rememberCoroutineScope()
-        var copying by remember { mutableStateOf(false) }
-        TextButton(enabled = !copying, modifier = Modifier.semantics {
-            contentDescription = "复制「" + file.name + "」的文字"
-        }, onClick = {
-            if (!copying) scope.launch {
-                copying = true
-                try {
-                    val value = withContext(Dispatchers.IO) { readPhoneText(file, size) }
-                    val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Hinge", value))
-                    if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    Toast.makeText(context, "无法复制文字，请打开文件查看", Toast.LENGTH_LONG).show()
-                } finally {
-                    copying = false
-                }
+    // Do not return from a Compose key block. Some Kotlin/D8 versions
+    // otherwise leave a non-local return marker in the generated class.
+    key(file) { CopyReceivedText(file) }
+}
+
+@Composable
+private fun CopyReceivedText(file: File) {
+    val size by produceState(0, file) { value = withContext(Dispatchers.IO) { phoneTextSize(file) } }
+    if (size == 0) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var copying by remember { mutableStateOf(false) }
+    TextButton(enabled = !copying, modifier = Modifier.semantics {
+        contentDescription = "复制「" + file.name + "」的文字"
+    }, onClick = {
+        if (!copying) scope.launch {
+            copying = true
+            try {
+                val value = withContext(Dispatchers.IO) { readPhoneText(file, size) }
+                val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                clipboard.setPrimaryClip(ClipData.newPlainText("Hinge", value))
+                if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(context, "无法复制文字，请打开文件查看", Toast.LENGTH_LONG).show()
+            } finally {
+                copying = false
             }
-        }) { Text(if (copying) "正在复制…" else "复制文字") }
-    }
+        }
+    }) { Text(if (copying) "正在复制…" else "复制文字") }
 }

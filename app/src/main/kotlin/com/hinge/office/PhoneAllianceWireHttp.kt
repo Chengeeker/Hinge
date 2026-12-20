@@ -13,10 +13,13 @@ import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import org.json.JSONException
 import org.json.JSONObject
 
 /** Strict, one-request HTTP subset for the MTA WebSocket and ZIP endpoints. No redirects or proxies. */
-internal class AllianceHttp(private val socket: Socket, private val client: Boolean) {
+internal class AllianceHttp(
+    private val socket: Socket, private val client: Boolean, private val session: EasyShareSession? = null,
+) {
     private val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 64 * 1024))
     private val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 64 * 1024))
     private val authority = "${socket.inetAddress.hostAddress}:${socket.port}"
@@ -39,9 +42,30 @@ internal class AllianceHttp(private val socket: Socket, private val client: Bool
         reject()
     }
 
-    private fun headers(expected: String): Map<String, String> {
+    // Both values are URL-safe ASCII. Match only the two canonical query orders, without
+    // decoding, merging duplicate parameters or allowing path aliases and extra fields.
+    private fun request(id: String? = null, tokenFirst: Boolean = false): String {
+        if (id != null && !id.matches(Regex("[a-zA-Z0-9._-]{1,128}"))) reject()
+        val token = session?.let { "token=" + it.token }
+        val target = when {
+            id == null -> if (token == null) "/websocket" else "/websocket?$token"
+            token == null -> "/download?taskId=$id"
+            tokenFirst -> "/download?$token&taskId=$id"
+            else -> "/download?taskId=$id&$token"
+        }
+        return "GET $target HTTP/1.1"
+    }
+
+    private fun headers(expected: String, alternate: String? = null): Map<String, String> {
         val first = line()
-        if (if (client) first != expected && !first.startsWith("$expected ") else first != expected) reject()
+        if (client) {
+            if (first != expected && !first.startsWith("$expected ")) reject()
+        } else {
+            val actual = first.toByteArray(Charsets.US_ASCII)
+            val matches = MessageDigest.isEqual(expected.toByteArray(Charsets.US_ASCII), actual)
+            val reversed = alternate != null && MessageDigest.isEqual(alternate.toByteArray(Charsets.US_ASCII), actual)
+            if (!matches && !reversed) reject()
+        }
         val result = hashMapOf<String, String>()
         var size = 0
         repeat(64) {
@@ -73,16 +97,17 @@ internal class AllianceHttp(private val socket: Socket, private val client: Bool
         val common = "Connection: Upgrade\r\nUpgrade: websocket\r\n"
         val key = Base64.getEncoder().encodeToString(ByteArray(16).also(random::nextBytes))
         if (client) {
-            http("GET /websocket HTTP/1.1\r\nHost: $authority\r\n" + common +
+            http(request() + "\r\nHost: $authority\r\n" + common +
                 "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key")
         }
-        val h = headers(if (client) "HTTP/1.1 101" else "GET /websocket HTTP/1.1")
+        val h = headers(if (client) "HTTP/1.1 101" else request())
         if (!h["upgrade"].equals("websocket", true) ||
             h["connection"]?.split(',')?.none { it.trim().equals("upgrade", true) } != false ||
             h.containsKey("sec-websocket-extensions") && client) reject()
         if (client) {
             if (h["sec-websocket-accept"] != acceptKey(key)) reject()
         } else {
+            if (session != null) checkEmptyRequest(h)
             val supplied = h["sec-websocket-key"] ?: reject()
             if (!supplied.matches(Regex("[a-zA-Z0-9+/]{22}==")) || h["sec-websocket-version"] != "13") reject()
             http("HTTP/1.1 101 Switching Protocols\r\n" + common + "Sec-WebSocket-Accept: ${acceptKey(supplied)}")
@@ -120,6 +145,33 @@ internal class AllianceHttp(private val socket: Socket, private val client: Bool
     }
 
     fun receive(): Message = receiveBefore(null) ?: reject()
+
+    // Text shares can legitimately contain source code or JSON. Bound parser recursion
+    // before JSONObject runs, counting only nesting outside double-quoted strings.
+    private fun body(json: String): JSONObject {
+        if (json.isEmpty()) return JSONObject()
+        var quoted = false
+        var escaped = false
+        var depth = 0
+        for (c in json) {
+            if (quoted) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> quoted = false
+                }
+            } else when (c) {
+                '"' -> quoted = true
+                '[', '{' -> if (++depth > 16) reject()
+                ']', '}' -> if (--depth < 0) reject()
+                // Android's lenient parser also understands comments and single quotes.
+                // Do not let these change what the scanner treats as a string.
+                '\'', '/', '#', '\\' -> reject()
+            }
+        }
+        if (quoted || depth != 0) reject()
+        return try { JSONObject(json) } catch (_: JSONException) { reject() }
+    }
 
     // The optional deadline applies only while waiting for a new frame. Once its first
     // byte arrives, every remaining byte is mandatory, using the normal socket timeout.
@@ -160,10 +212,7 @@ internal class AllianceHttp(private val socket: Socket, private val client: Bool
                     if (parts.size != 3 || parts[0] !in listOf("ack", "action") ||
                         !parts[2].matches(Regex("[A-Za-z0-9_]{1,64}"))) reject()
                     val id = parts[1].toIntOrNull()?.takeIf { it >= 0 } ?: reject()
-                    val json = raw.substringAfter('?', "")
-                    // These are flat records with at most one short versions array.
-                    if (json.count { it == '[' || it == '{' } > 16) reject()
-                    return Message(parts[0], id, parts[2], if (json.isEmpty()) JSONObject() else JSONObject(json))
+                    return Message(parts[0], id, parts[2], body(raw.substringAfter('?', "")))
                 }
                 else -> reject()
             }
@@ -172,7 +221,7 @@ internal class AllianceHttp(private val socket: Socket, private val client: Bool
     }
 
     fun download(id: String): InputStream {
-        http("GET /download?taskId=$id HTTP/1.1\r\nHost: $authority\r\nConnection: close\r\nAccept-Encoding: identity")
+        http(request(id) + "\r\nHost: $authority\r\nConnection: close\r\nAccept-Encoding: identity")
         val h = headers("HTTP/1.1 200")
         val encoding = h["transfer-encoding"]
         val length = h["content-length"]
@@ -211,9 +260,13 @@ internal class AllianceHttp(private val socket: Socket, private val client: Bool
         }
     }
 
-    fun upload(id: String): OutputStream {
-        val h = headers("GET /download?taskId=$id HTTP/1.1")
+    private fun checkEmptyRequest(h: Map<String, String>) {
         if (h.containsKey("transfer-encoding") || h["content-length"]?.let { it != "0" } == true) reject()
+    }
+
+    fun upload(id: String): OutputStream {
+        val h = headers(request(id), session?.let { request(id, tokenFirst = true) })
+        checkEmptyRequest(h)
         http("HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nTransfer-Encoding: chunked\r\n" +
             "Cache-Control: no-store\r\nConnection: close")
         return BufferedOutputStream(object : OutputStream() {

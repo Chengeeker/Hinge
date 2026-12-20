@@ -23,6 +23,7 @@ import java.net.NetworkInterface
 import java.net.Socket
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,13 +56,34 @@ internal data class DirectGroup(val name: String, val password: String) {
 
 // A group can be replaced while our Activity is in the background. Never unconditionally
 // remove the device's current group or cancel another application's negotiation.
-internal data class DirectIdentity(val name: String?, val hosting: Boolean, val iface: String?)
+internal data class DirectIdentity(val name: String?, val hosting: Boolean, val iface: String?) {
+    // A partially redacted snapshot is neither permission to remove nor proof of release.
+    fun gone(current: DirectIdentity?) = current == null || hosting != current.hosting ||
+        !current.name.isNullOrBlank() && name != current.name ||
+        !iface.isNullOrBlank() && !current.iface.isNullOrBlank() && iface != current.iface
+}
 
 internal class DirectAttempt(val group: DirectGroup, val hosting: Boolean, val vendor: Boolean = false) {
     fun canUseCompatibleGroup(supported: () -> Boolean) = hosting && vendor && supported()
 
     var accepted = false
     var established: DirectIdentity? = null
+    val expected get() = established ?: DirectIdentity(group.name, hosting, null)
+    private var submitted: CompletableDeferred<Boolean>? = null
+
+    // Cancelling the caller of createGroup does not withdraw its request from Android.
+    // Cleanup must see its result even if the connecting coroutine has already exited.
+    fun track(reply: (Int?) -> Unit): (Int?) -> Unit {
+        val result = CompletableDeferred<Boolean>()
+        submitted = result
+        return { reason ->
+            if (submitted === result && !result.isCompleted) {
+                accepted = reason == null
+                result.complete(accepted)
+                reply(reason)
+            }
+        }
+    }
 
     fun matches(current: DirectIdentity?): Boolean =
         accepted && current != null && current.name == group.name && current.hosting == hosting &&
@@ -69,6 +91,30 @@ internal class DirectAttempt(val group: DirectGroup, val hosting: Boolean, val v
 
     fun canCancel(current: DirectIdentity?) =
         accepted && !hosting && established == null && current == null
+
+    // Called on the channel's looper with a single deadline for the entire cleanup.
+    suspend fun release(current: suspend () -> DirectIdentity?, remove: suspend () -> Unit,
+                        cancel: suspend () -> Boolean): Boolean {
+        if (!(submitted?.await() ?: accepted)) return true
+        var live = current()
+        // onSuccess only acknowledges initiation. The host may not be visible yet.
+        while (hosting && established == null && live == null) {
+            delay(100)
+            live = current()
+        }
+        if (canCancel(live)) {
+            val cancelled = cancel()
+            live = current()
+            if (live == null) return cancelled
+        }
+        if (!matches(live) || live?.iface.isNullOrBlank()) return expected.gone(live)
+        established = live
+        remove()
+        // Likewise, removeGroup's callback does not prove the interface disappeared.
+        // Never send a second removal, particularly if another group replaced ours.
+        while (!expected.gone(current())) delay(100)
+        return true
+    }
 }
 
 internal fun directHostMac(owner: String?, groupBssid: String?) =
@@ -127,6 +173,8 @@ internal class PhoneDirect(context: Context) : Closeable {
     private val used = AtomicBoolean()
     private val closed = AtomicBoolean()
     private val disconnected = CompletableDeferred<Unit>()
+    private val released = CompletableDeferred<Boolean>()
+    private var unresolved: DirectIdentity? = null
     private var manager: WifiP2pManager? = null
     private var channel: WifiP2pManager.Channel? = null
     private var attempt: DirectAttempt? = null
@@ -253,12 +301,10 @@ internal class PhoneDirect(context: Context) : Closeable {
             }.build()
         attempt = request
         suspend fun submit(config: WifiP2pConfig) = query<Int?> { reply ->
+            val done = request.track(reply)
             val callback = object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    request.accepted = true
-                    reply(null)
-                }
-                override fun onFailure(reason: Int) = reply(reason)
+                override fun onSuccess() = done(null)
+                override fun onFailure(reason: Int) = done(reason)
             }
             if (request.hosting) service.createGroup(ch, config, callback) else service.connect(ch, config, callback)
         }
@@ -287,6 +333,7 @@ internal class PhoneDirect(context: Context) : Closeable {
                     }
                     val owner = status.groupOwnerAddress as? Inet4Address
                     val path = identity.iface?.takeIf { it.isNotBlank() }?.let { iface ->
+                        request.established = identity
                         // Wi-Fi Direct R2 can expose a session-scoped group address even
                         // when the system redacts this phone's device address.
                         val bssid = if (request.hosting && Build.VERSION.SDK_INT >= 36)
@@ -296,7 +343,6 @@ internal class PhoneDirect(context: Context) : Closeable {
                     }
                     // On the host the framework may redact the owner IP and MAC.
                     if (path != null && (request.hosting || (owner != null && path.accepts(owner)))) {
-                        request.established = identity
                         return path to owner
                     }
                 }
@@ -317,34 +363,87 @@ internal class PhoneDirect(context: Context) : Closeable {
 
     private fun WifiP2pGroup.identity() = DirectIdentity(networkName, isGroupOwner, getInterface())
 
+    @SuppressLint("MissingPermission")
+    private suspend fun snapshot(service: WifiP2pManager, ch: WifiP2pManager.Channel): DirectIdentity? {
+        while (true) {
+            val group = CompletableDeferred<WifiP2pGroup?>()
+            service.requestGroupInfo(ch) { group.complete(it) }
+            group.await()?.let { return it.identity() }
+            val info = CompletableDeferred<WifiP2pInfo?>()
+            service.requestConnectionInfo(ch) { info.complete(it) }
+            if (info.await()?.groupFormed == false) return null
+            delay(100)
+        }
+    }
+
+    private suspend fun action(start: (WifiP2pManager.ActionListener) -> Unit): Boolean {
+        val done = CompletableDeferred<Boolean>()
+        start(object : WifiP2pManager.ActionListener {
+            override fun onSuccess() { done.complete(true) }
+            override fun onFailure(reason: Int) { done.complete(false) }
+        })
+        return done.await()
+    }
+
+    /** Wait outside the transfer job before handing the radio to a system sharing activity. */
+    suspend fun awaitRelease(): Boolean {
+        if (!released.isCompleted) return withTimeoutOrNull(4_000L) { released.await() } == true
+        if (released.await() || Build.VERSION.SDK_INT < 29) return true
+        // A prior cleanup timed out or lost the channel. Retry by observing only.
+        return withTimeoutOrNull(2_000L) {
+            withContext(Dispatchers.Main.immediate) {
+                val old = unresolved ?: return@withContext true
+                try {
+                    val service = app.getSystemService(WifiP2pManager::class.java) ?: return@withContext false
+                    val ch = service.initialize(app, Looper.getMainLooper(), null) ?: return@withContext false
+                    try {
+                        if (old.gone(snapshot(service, ch))) unresolved = null
+                        unresolved == null
+                    } finally {
+                        runCatching { ch.close() }
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: RuntimeException) {
+                    false
+                }
+            }
+        } == true
+    }
+
     @SuppressLint("MissingPermission") // Recheck membership. Revocation falls back to closing our channel.
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         hostPath = null
         disconnected.complete(Unit)
-        if (Build.VERSION.SDK_INT < 29 || !used.get()) return
+        if (Build.VERSION.SDK_INT < 29 || !used.get()) {
+            released.complete(true)
+            return
+        }
         CoroutineScope(Dispatchers.Main.immediate).launch {
-            val service = manager ?: return@launch
-            val ch = channel ?: return@launch
+            val service = manager
+            val ch = channel
             val request = attempt
+            var clear = request == null
             try {
-                if (request != null) withTimeoutOrNull(1_500L) {
-                    val response = CompletableDeferred<WifiP2pGroup?>()
-                    service.requestGroupInfo(ch) { response.complete(it) }
-                    val current = response.await()?.identity()
-                    when {
-                        request.matches(current) -> service.removeGroup(ch, null)
-                        request.canCancel(current) -> service.cancelConnect(ch, null)
-                        else -> Unit
-                    }
+                if (request != null && service != null && ch != null) {
+                    clear = withTimeoutOrNull(2_500L) {
+                        request.release(
+                            current = { snapshot(service, ch) },
+                            remove = { action { service.removeGroup(ch, it) } },
+                            cancel = { action { service.cancelConnect(ch, it) } },
+                        )
+                    } == true
                 }
             } catch (_: RuntimeException) {
                 // Channel closed or permission revoked during cleanup.
             } finally {
-                runCatching { ch.close() }
+                if (!clear) unresolved = request?.expected
+                runCatching { ch?.close() }
                 channel = null
                 manager = null
                 attempt = null
+                released.complete(clear)
             }
         }
     }

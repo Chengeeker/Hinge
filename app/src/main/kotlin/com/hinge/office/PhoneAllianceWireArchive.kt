@@ -14,7 +14,8 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 /** The compatibility channel offers only a first name, count and total, not an authenticated manifest. */
-internal data class AllianceOffer(val sender: String, val first: PhoneItem, val count: Int, val total: Long) {
+internal data class AllianceOffer(val sender: String, val first: PhoneItem, val count: Int, val total: Long,
+                                  val allowRootPrefix: Boolean = true) {
     init {
         if (count !in 1..256 || total !in 0L..4_000_000_000L) throw IOException("互传联盟每批最多 256 项、4 GB")
         PhoneWire.validate(PhoneOffer(sender, listOf(first)))
@@ -104,6 +105,7 @@ internal object AllianceArchive {
             // replace only that byte in this temporary copy, keeping all offsets intact.
             input.seek(start + 46)
             if (input.read() != '/'.code) return false
+            if (!offer.allowRootPrefix) invalid()
             var pos = start
             repeat(count) { i ->
                 if (pos + 46 > end) invalid()

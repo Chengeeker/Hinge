@@ -34,6 +34,12 @@ class PhoneAllianceWireTest {
     @Test(timeout = 25_000) fun downloadTimeoutDoesNotSuggestVpnChanges() =
         batch(false, true, timeoutDownload = true)
 
+    @Test(timeout = 25_000) fun easySharePinsBothConnectionsAndRequiresApprovalBeforeOpeningFiles() =
+        batch(false, true, enhanced = true)
+
+    @Test(timeout = 25_000) fun enhancedRefusalDoesNotOpenDownload() =
+        batch(false, false, enhanced = true)
+
     @Test fun controlTimeoutMentionsVpnOnlyWhenActive() {
         for (active in listOf(false, true)) {
             val failure = assertThrows(IOException::class.java) {
@@ -49,7 +55,8 @@ class PhoneAllianceWireTest {
         }
     }
 
-    private fun batch(wlan: Boolean, accept: Boolean, timeoutDownload: Boolean = false) = runBlocking<Unit> {
+    private fun batch(wlan: Boolean, accept: Boolean, timeoutDownload: Boolean = false,
+                      enhanced: Boolean = false) = runBlocking<Unit> {
         val destination = folder.newFolder()
         val bytes = ByteArray(450_513) { (it * 57).toByte() }
         val files = listOf(
@@ -63,6 +70,8 @@ class PhoneAllianceWireTest {
         val confirmed = mutableListOf<Int>()
         val cert = HeldCertificate.Builder().commonName("MTA test").ecdsa256().build()
         val identity = PhoneTls(cert.keyPair.private, cert.certificate)
+        val session = if (enhanced) EasyShareSession.fresh(identity.pin) else null
+        var brand: String? = null
         ServerSocket(0, 2, loopback).use { listener ->
             val sender = async(Dispatchers.IO) {
                 runCatching {
@@ -70,7 +79,8 @@ class PhoneAllianceWireTest {
                         check(approved.get())
                         opened.set(true)
                         if (row == files.first()) bytes.inputStream() else byteArrayOf().inputStream()
-                    }, { it == loopback }, wlan, { before.set(true) }) { i, _, file ->
+                    }, { it == loopback }, wlan, { before.set(true) },
+                        easy = session, byNetworkName = enhanced, brandId = 10) { i, _, file ->
                         if (file != null) confirmed += i
                     }
                 }
@@ -83,13 +93,15 @@ class PhoneAllianceWireTest {
                 { senderName, first, count, size ->
                     assertTrue(before.get())
                     assertEquals("设备 A", senderName)
+                    assertEquals(if (enhanced) "OPPO" else null, brand)
                     assertEquals(2, count)
                     assertEquals(bytes.size.toLong(), size)
                     assertEquals("文档.bin", first.name)
                     assertFalse(opened.get())
                     approved.set(accept)
                     accept
-                }, { destination }, vpnActive = timeoutDownload) { _, _, _, file -> if (file != null) saved += file }
+                }, { destination }, vpnActive = timeoutDownload, easy = session,
+                onBrand = { brand = it }) { _, _, _, file -> if (file != null) saved += file }
             if (timeoutDownload) {
                 val failure = runCatching { receive() }.exceptionOrNull()
                 assertTrue(failure is SocketTimeoutException)

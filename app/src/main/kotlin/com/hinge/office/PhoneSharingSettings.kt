@@ -32,9 +32,18 @@ internal class PhonePreferences(context: Context) {
         private set
     var alliance by mutableStateOf(direct && store.getBoolean("alliance", false))
         private set
+    var enhancedOnly by mutableStateOf(alliance && store.getBoolean("enhanced_only", false))
+        private set
     var autoAddress by mutableStateOf(alliance && store.getBoolean("auto_address", false))
         private set
     var mac by mutableStateOf("")
+
+    fun enableEnhancedOnly(enabled: Boolean) {
+        val next = alliance && enabled
+        if (next != enhancedOnly) PhoneTileSession.stopWaiting()
+        enhancedOnly = next
+        store.edit().putBoolean("enhanced_only", next).apply()
+    }
 
     fun enableAutoAddress(enabled: Boolean) {
         autoAddress = alliance && enabled
@@ -53,6 +62,7 @@ internal class PhonePreferences(context: Context) {
         if (!alliance) {
             mac = ""
             enableAutoAddress(false)
+            enableEnhancedOnly(false)
         }
         store.edit().putBoolean("alliance", alliance).apply()
     }
@@ -125,6 +135,7 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
         verticalArrangement = Arrangement.spacedBy(24.dp)) {
         PhoneTileSettings(model)
         AppearanceSection("附近的手机") {
+            PhoneAllianceProfileSettings(model.phone.profile, model.phone.defaultName)
             AppearanceToggle("蓝牙发现与 Wi-Fi 直连", "bluetooth", capable && preferences.direct,
                 if (capable) "在发送、接收或开启互传磁贴时查找附近手机。无需连接同一 Wi-Fi。"
                 else "需要 Android 10 及以上、低功耗蓝牙和 Wi-Fi 直连。仍可使用同一 Wi-Fi 传输。",
@@ -136,6 +147,9 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
             }
         }
         if (preferences.alliance && capable) AppearanceSection("互传联盟 · 实验功能") {
+            AppearanceToggle("仅接收增强互传", "lock", preferences.enhancedOnly,
+                "只接受支持会话校验的 Easy Share 等设备。部分手机自带互传将无法发来文件，Hinge 间收发不受影响。",
+                change = preferences::enableEnhancedOnly)
             val manager = remember(model.foreground) { DirectAddressAccess.manager(model.activity) }
             var busy by remember { mutableStateOf(false) }
             var problem by remember { mutableStateOf<String?>(null) }
@@ -144,7 +158,7 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
                 AppearanceToggle("自动获取直连地址", "wifi", preferences.autoAddress,
                     if (busy) "正在等待 $owner 授权…"
                     else if (preferences.autoAddress) "发送给需要地址的系统互传设备时，优先使用系统提供的地址。授权可在 $owner 中撤销。"
-                    else "系统隐藏直连地址时，使用 $owner 获取。授权可执行调试命令，Hinge 只读取本次地址，不保存。",
+                    else "可选。部分系统互传需要真实直连地址。$owner 授权可执行调试命令，Hinge 只读取本次地址，不保存。",
                     enabled = !busy) { enable ->
                     problem = null
                     if (!enable) preferences.enableAutoAddress(false)
@@ -162,7 +176,7 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
             }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("对方使用系统互传时，请找名称以 Hinge 开头的设备。部分机型仅支持接收，或需要同一 Wi-Fi。")
+                Text("在对方的系统互传里找 Hinge 开头的设备。发送时会尝试按网络名连接，不支持时可用系统分享。")
                 TextButton(onClick = { showAddress = !showAddress }) {
                     Text(if (showAddress) "收起" else "手动填写直连地址")
                 }
@@ -234,7 +248,7 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
     var error by remember { mutableStateOf("") }
     val foreground = model.foreground
     val pin = share.pin
-    LaunchedEffect(foreground, pin, allowed, revision, options.alliance) {
+    LaunchedEffect(foreground, pin, allowed, revision, options.alliance, options.enhancedOnly) {
         rows = emptyList()
         error = ""
         if (!foreground) return@LaunchedEffect
@@ -289,15 +303,23 @@ internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedP
             it.kind == RadioKind.Hinge && direct.matches(it.token, it.hint)
         } else null
         LaunchedEffect(match) { picked?.invoke(match) }
-    } else if (allowed && nearby.isNotEmpty()) OriginalCard {
-        nearby.forEach { row ->
-            val hint = when (row.kind) {
-                RadioKind.Hinge -> "Wi-Fi 直连 · 设备码 " + row.token
-                RadioKind.Alliance -> "互传联盟 · 直连"
-                RadioKind.Wlan -> "互传联盟 · 同一 Wi-Fi"
+    } else if (allowed && nearby.isNotEmpty()) {
+        if (nearby.any { it.kind == RadioKind.Alliance } &&
+            share.files.singleOrNull()?.let { PhoneSources.originalText(it) } != null) {
+            Text("发给 Easy Share 时，短文字会随邀请交给对方应用，请先核对设备。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        OriginalCard {
+            nearby.forEach { row ->
+                val hint = when (row.kind) {
+                    RadioKind.Hinge -> "Wi-Fi 直连 · 设备码 " + row.token
+                    RadioKind.Alliance -> "互传联盟 · 直连"
+                    RadioKind.Wlan -> "互传联盟 · 同一 Wi-Fi"
+                }
+                val brand = allianceBrandName(row.brandId)?.takeUnless { row.label.contains(it, ignoreCase = true) }
+                OriginalRow(row.label, if (brand == null) hint else "$hint · $brand", leading = { PhoneIcon() },
+                    singleLineTitle = true, action = { if (row in rows) share.sendRadio(row) })
             }
-            OriginalRow(row.label, hint, leading = { PhoneIcon() },
-                singleLineTitle = true, action = { if (row in rows) share.sendRadio(row) })
         }
     }
     return direct == null && allowed && nearby.isNotEmpty()

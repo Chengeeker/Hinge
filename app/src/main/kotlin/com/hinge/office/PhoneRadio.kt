@@ -21,9 +21,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class RadioKind { Hinge, Alliance, Wlan }
 internal data class RadioPeer(val device: BluetoothDevice, val kind: RadioKind, val label: String, val token: String,
-                              val hint: String = "", val vivo: Boolean = false)
+                              val hint: String = "", val vivo: Boolean = false, val brandId: Int? = null)
 
-internal class RadioInviteResult(val pin: String, val nativeVivo: Boolean)
+internal class RadioInviteResult(val pin: String, val nativeVivo: Boolean, val easy: EasyShareSession?,
+                                 val byNetworkName: Boolean)
 
 internal fun radioPermissions(api: Int, receiving: Boolean): Array<String> = buildList {
     if (api >= 31) {
@@ -108,7 +109,7 @@ internal class PhoneRadio(private val context: Context) {
             found.vivo -> "found_vivo"
             else -> "found_direct"
         })
-        return RadioPeer(result.device, found.kind, found.label, found.token, vivo = found.vivo)
+        return RadioPeer(result.device, found.kind, found.label, found.token, vivo = found.vivo, brandId = found.brandId)
     }
 
     suspend fun scan(alliance: Boolean, balanced: Boolean = false, show: (List<RadioPeer>) -> Unit) = coroutineScope {
@@ -162,14 +163,12 @@ internal class PhoneRadio(private val context: Context) {
 
     /** Only the selected peer gets the credentials of this temporary group. */
     suspend fun invite(peer: RadioPeer, group: DirectGroup, port: Int, senderId: String,
-                       senderName: String, fileCount: Int, resolveAddress: suspend () -> String,
-                       currentFrequency: suspend () -> Int, onName: (String) -> Unit = {}): RadioInviteResult {
+                       senderName: String, fileCount: Int, resolveAddress: suspend () -> String?,
+                       currentFrequency: suspend () -> Int, serverPin: String?,
+                       onName: (String) -> Unit = {}): RadioInviteResult {
         require(context.radioGranted(false))
         val alliance = peer.kind == RadioKind.Alliance
-        // Do not leave a native receiver waiting on a GATT read while the sender
-        // answers the optional address prompt. Revalidate the group before writing.
         val vivo = alliance && peer.vivo
-        val preparedAddress = if (vivo) resolveAddress() else null
         val events = Channel<Pair<String, ByteArray>>(12)
         val callback = object : BluetoothGattCallback() {
             fun finish(step: String, status: Int, value: ByteArray = byteArrayOf()) {
@@ -234,31 +233,40 @@ internal class PhoneRadio(private val context: Context) {
             }
             // Never send the group details to a busy or keyless receiver.
             val keyed = (status.opt("key") as? String)?.isNotBlank() == true
-            val mac = if (alliance) {
-                if (status.optInt("state", -1) != 0) throw IOException("对方尚未准备好接收，请稍后重试")
-                if (!keyed) {
-                    coroutineScope { phase(if (status.has("key")) "send_invalid_key" else "send_original") }
-                    throw IOException("对方暂不支持加密交换直连信息，请让对方使用 Hinge 接收")
-                }
-                preparedAddress ?: resolveAddress()
-            } else null
-            check(keyed) { "对方不支持加密交换直连信息" }
+            if (alliance && status.optInt("state", -1) != 0)
+                throw IOException("对方尚未准备好接收，请稍后重试")
+            if (!keyed) {
+                if (alliance) coroutineScope { phase(if (status.has("key")) "send_invalid_key" else "send_original") }
+                throw IOException("对方不支持加密交换直连信息，请让对方使用 Hinge 接收")
+            }
+            val easy = if (alliance && EasyShareFrame.enhanced(status))
+                EasyShareSession.fresh(requireNotNull(serverPin)) else null
+            // A known SSID-based client never needs the local device address.
+            // No user-facing prompt is allowed inside this narrow GATT window.
+            val mac = if (alliance && easy == null) resolveAddress() else null
+            val byName = alliance && mac == null
             val nativeVivo = frame.nativeVivo(vivo, status)
             if (nativeVivo) delay(600)
             val frequency = if (alliance) currentFrequency() else 0
             val details = if (nativeVivo) VivoOffer(senderName, fileCount, frequency) else null
-            val data = PhoneRadioKey().write(status, pin, group, port, mac, senderId, details)
+            val keys = PhoneRadioKey()
+            val data = if (easy != null) keys.writeEnhanced(status, group, port, senderId, easy)
+                else keys.write(status, pin, group, port, mac, senderId, details, byNetworkName = byName)
+            val packets = if (easy == null) listOf(data) else EasyShareFrame.split(data)
             return withTimeoutOrNull(10_000L) {
                 if (nativeVivo) phase("send_native_vivo", data.size)
                 write.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                write.value = data
-                check(gatt.writeCharacteristic(write)) { "无法发送直连邀请，请确认对方仍在接收" }
-                await("write")
+                if (byName) phase(if (easy == null) "send_by_name" else "send_easy_v2")
+                for (packet in packets) {
+                    write.value = packet
+                    check(gatt.writeCharacteristic(write)) { "无法发送直连邀请，请确认对方仍在接收" }
+                    await("write")
+                }
                 if (alliance) phase("send_invited")
                 // The native receiver processes group setup asynchronously after
                 // acknowledging the BLE write. Closing immediately loses the invite.
                 if (nativeVivo) delay(750)
-                RadioInviteResult(pin, nativeVivo)
+                RadioInviteResult(pin, nativeVivo, easy, byName)
             } ?: throw IOException("发送邀请超时，请重新选择手机")
         } finally {
             runCatching { gatt.disconnect() }
@@ -268,6 +276,7 @@ internal class PhoneRadio(private val context: Context) {
 
     /** Close both advertisements and GATT before switching to a file-transfer session. */
     suspend fun listen(name: String, pin: String, hint: String, alliance: Boolean, onError: (String) -> Unit,
+                       brandId: Int = 255, enhancedOnly: Boolean = false,
                        offer: (PhoneInvitation) -> Boolean): Unit = coroutineScope {
         require(context.radioGranted(true))
         val advertiser = adapter.bluetoothLeAdvertiser ?: throw IOException("本机无法发送蓝牙广播")
@@ -277,6 +286,7 @@ internal class PhoneRadio(private val context: Context) {
         val legacyInfo = legacyKeys?.status("", true)
         val registered = Channel<Pair<UUID, Int>>(2)
         val fragments = mutableMapOf<BluetoothDevice, Pair<UUID, PhoneGattFragments>>()
+        val messages = mutableMapOf<BluetoothDevice, Pair<Long, EasyShareFragments>>()
         val completed = AtomicBoolean()
         lateinit var server: BluetoothGattServer
         fun deliver(id: UUID, data: ByteArray): Boolean = runCatching {
@@ -293,18 +303,47 @@ internal class PhoneRadio(private val context: Context) {
                 }
                 return false
             }
-            if (other) phase(if (parsed.needsLinkConsent) "invite_needs_confirmation" else "invite_parsed", data.size)
+            if (other && enhancedOnly && parsed.easy == null) {
+                onError("已开启「仅接收增强互传」，已拒绝普通系统互传邀请")
+                return false
+            }
+            if (other) phase(when {
+                parsed.easy != null -> "invite_easy_v2"
+                parsed.needsLinkConsent -> "invite_needs_confirmation"
+                else -> "invite_parsed"
+            }, data.size)
             if (!completed.compareAndSet(false, true)) return false
             var accepted = false
             try { offer(parsed).also { accepted = it } }
             finally { if (!accepted) completed.set(false) }
         }.getOrDefault(false)
+        // Android prepared writes assemble one characteristic value. Easy Share
+        // can additionally split a single large v2 invitation over several values.
+        fun packet(device: BluetoothDevice, id: UUID, value: ByteArray): Boolean {
+            if (id != frame.offer) return deliver(id, value)
+            val data = synchronized(fragments) {
+                val now = SystemClock.elapsedRealtime()
+                messages.entries.removeAll { now - it.value.first > 10_000L }
+                if (messages.size >= 8 && device !in messages) return false
+                val pending = messages.getOrPut(device) { now to EasyShareFragments() }
+                try {
+                    pending.second.append(value)?.also { messages.remove(device) } ?: return true
+                } catch (_: IllegalArgumentException) {
+                    messages.remove(device)
+                    return false
+                }
+            }
+            return deliver(id, data)
+        }
         val callback = object : BluetoothGattServerCallback() {
             override fun onServiceAdded(status: Int, service: BluetoothGattService) {
                 registered.trySend(service.uuid to status)
             }
             override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-                if (newState == BluetoothProfile.STATE_DISCONNECTED) synchronized(fragments) { fragments.remove(device) }
+                if (newState == BluetoothProfile.STATE_DISCONNECTED) synchronized(fragments) {
+                    fragments.remove(device)
+                    messages.remove(device)
+                }
             }
             override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int,
                                                        characteristic: BluetoothGattCharacteristic) {
@@ -328,14 +367,16 @@ internal class PhoneRadio(private val context: Context) {
                         val item = fragments.getOrPut(device) { id to PhoneGattFragments() }
                         (item.first == id && item.second.append(offset, value)).also { if (!it) fragments.remove(device) }
                     }
-                } else offset == 0 && deliver(id, value)
+                } else offset == 0 && packet(device, id, value)
+                if (!ok) synchronized(fragments) { messages.remove(device) }
                 if (responseNeeded) runCatching {
                     server.sendResponse(device, requestId, if (ok) 0 else 13, offset, if (preparedWrite && ok) value else null)
                 }
             }
             override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
                 val item = synchronized(fragments) { fragments.remove(device) }
-                val ok = !execute || (item != null && deliver(item.first, item.second.result()))
+                val ok = !execute || (item != null && packet(device, item.first, item.second.result()))
+                if (!execute || !ok) synchronized(fragments) { messages.remove(device) }
                 runCatching { server.sendResponse(device, requestId, if (ok) 0 else 13, 0, null) }
             }
         }
@@ -356,7 +397,8 @@ internal class PhoneRadio(private val context: Context) {
             val reply = AdvertiseData.Builder()
             if (legacy) {
                 val id = frame.allianceId(pin)
-                ad.addServiceData(ParcelUuid(frame.marker), id.copyOf(6))
+                val marker = frame.shortUuid((0x100 or brandId.coerceIn(0, 255)).toString(16).padStart(4, '0'))
+                ad.addServiceData(ParcelUuid(marker), id.copyOf(6))
                 reply.addServiceData(ParcelUuid(frame.name), frame.allianceName(id, name))
             } else reply.addServiceData(ParcelUuid(frame.hinge), frame.beacon(pin, name))
             val adCallback = object : AdvertiseCallback() {

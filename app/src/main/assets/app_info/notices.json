@@ -30,6 +30,11 @@
     "path": "licenses/shizuku-api.txt"
   },
   {
+    "name": "Easy Share 1.0.7 · CatShare",
+    "license": "MIT",
+    "path": "licenses/easy-share.txt"
+  },
+  {
     "name": "Backdrop · AndroidLiquidGlass",
     "license": "Apache-2.0",
     "path": "licenses/android-liquid-glass.txt"

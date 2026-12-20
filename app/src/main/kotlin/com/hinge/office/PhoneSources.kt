@@ -16,6 +16,15 @@ internal class PhoneSources(private val context: Context) {
     private val resolver get() = context.contentResolver
     private val cache get() = File(context.cacheDir, "hinge_share")
 
+    // Keep the user's selection local. Map entries can be copied into the desktop queue.
+    private class CachedSelection(
+        fields: ShareRow,
+        val originalUri: Uri? = null,
+        val originalText: String? = null,
+    ) : AbstractMap<String, Any?>() {
+        override val entries = fields.entries
+    }
+
     fun open(row: ShareRow): InputStream {
         val uri = row["uri"] as? Uri ?: return File(row.text("path")).inputStream()
         return resolver.openInputStream(uri) ?: throw IOException("无法读取分享文件")
@@ -25,11 +34,7 @@ internal class PhoneSources(private val context: Context) {
         require(uris.size <= 256) { "一次最多分享 256 个文件" }
         if (uris.isEmpty()) {
             require(!text.isNullOrBlank()) { "没有可分享的内容" }
-            val bytes = text.toByteArray()
-            val file = cachedFile()
-            file.writeBytes(bytes)
-            return listOf(mapOf("name" to "分享文本.txt", "path" to file.path,
-                "mimeType" to "text/plain", "sizeBytes" to bytes.size.toLong()))
+            return listOf(cacheText(cachedFile(), text))
         }
         val rows = mutableListOf<ShareRow>()
         try {
@@ -68,7 +73,7 @@ internal class PhoneSources(private val context: Context) {
     }
 
     suspend fun materialize(row: ShareRow): ShareRow {
-        if (row["uri"] == null) return row
+        val uri = row["uri"] as? Uri ?: return row
         val file = cachedFile()
         try {
             open(row).use { input ->
@@ -82,7 +87,8 @@ internal class PhoneSources(private val context: Context) {
                     }
                 }
             }
-            return (row - "uri") + mapOf("path" to file.path, "sizeBytes" to file.length())
+            return CachedSelection((row - "uri") + mapOf("path" to file.path,
+                "sizeBytes" to file.length()), originalUri = uri)
         } catch (e: Exception) {
             file.delete()
             throw e
@@ -95,6 +101,22 @@ internal class PhoneSources(private val context: Context) {
     }
 
     companion object {
+        fun cacheText(file: File, text: String): ShareRow {
+            require(text.isNotBlank()) { "没有可分享的内容" }
+            try {
+                val bytes = text.toByteArray()
+                file.writeBytes(bytes)
+                return CachedSelection(mapOf("name" to "分享文本.txt", "path" to file.path,
+                    "mimeType" to "text/plain", "sizeBytes" to bytes.size.toLong()), originalText = text)
+            } catch (e: Exception) {
+                file.delete()
+                throw e
+            }
+        }
+
+        fun originalUri(row: ShareRow): Uri? = (row as? CachedSelection)?.originalUri ?: row["uri"] as? Uri
+        fun originalText(row: ShareRow): String? = (row as? CachedSelection)?.originalText
+
         fun safeName(value: String, index: Int): String {
             val name = value.map {
                 if (it.isISOControl() || it.category == CharCategory.FORMAT || it in "\\/:*?\"<>|") '_' else it

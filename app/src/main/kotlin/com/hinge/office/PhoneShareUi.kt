@@ -95,10 +95,12 @@ import androidx.compose.ui.unit.dp
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Actions(Modifier.fillMaxWidth()) }
         }
     }
-    Spacer(Modifier.height(8.dp))
-    Text("接收时附近手机可发现我，最多 10 分钟。", style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("接收时附近手机可发现我，最多 10 分钟。", modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        PhoneSendTextButton(model)
+    }
     val active = model.history.filter { it.transferActive() }
     OriginalCard { OriginalRow("传输记录", if (active.isEmpty()) null else batchStatus(active),
         "Symbols.history_rounded", action = history) }
@@ -254,15 +256,22 @@ import androidx.compose.ui.unit.dp
     Verification(code, trusting)
 }
 
-@Composable internal fun AllianceConfirmation(request: PhoneOffer, count: Int) {
+@Composable internal fun AllianceConfirmation(
+    request: PhoneOffer, count: Int, enhanced: Boolean = false, brand: String? = null,
+    paths: List<String> = emptyList(),
+) {
     val first = request.items.first()
     PhoneTitle(request.sender)
-    Text("厂商互传 · 实验兼容", style = MaterialTheme.typography.labelLarge)
+    val protocol = if (enhanced) "增强互传 · 已校验本次连接" else "厂商互传 · 实验兼容"
+    Text(if (brand == null || request.sender.contains(brand, ignoreCase = true)) protocol else "$brand · $protocol",
+        style = MaterialTheme.typography.labelLarge)
     Text("请当面确认来源，陌生设备无法验证身份。")
     if (count > 1) Text("仅显示第一个文件名，点「接收」将收下全部 $count 个文件。")
     Text(first.name, style = MaterialTheme.typography.titleMedium)
     Text("共 $count 个文件 · ${formatBytes(first.size)}")
-    Text("保存到手机设置的分类接收目录")
+    if (enhanced && first.mime == "text/plain") Text("接收后保存为 TXT 文件，可点「复制文字」。")
+    if (count == 1 && paths.size == 1) Text("保存到 ${paths.first()}")
+    else Text("保存到手机设置的分类接收目录")
 }
 
 @Composable internal fun AllianceReceiveProgress(
@@ -377,7 +386,7 @@ import androidx.compose.ui.unit.dp
                         edit = share, connect = connect, radio = { help -> PhoneRadioPanel(model, false, showHelp = help) },
                         nearby = model.devices, connecting = model.connectingDevice, sendNearby = sendNearby)
                     PhoneStage.Visible -> {
-                        PhoneTitle(model.identity.text("name"))
+                        PhoneTitle(share.localName)
                         if (share.pin.isNotEmpty()) Text("设备码 ${share.pin.take(8)}", color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium)
                         TimeRemaining(share.deadline, "剩余可见时间")
@@ -421,7 +430,8 @@ import androidx.compose.ui.unit.dp
                     }
                     PhoneStage.Confirm -> share.offer?.let { request ->
                         if (share.allianceCount > 0) {
-                            AllianceConfirmation(request, share.allianceCount)
+                            AllianceConfirmation(request, share.allianceCount, share.enhancedReceive,
+                                share.senderBrand, share.receivePaths)
                         } else {
                             PhoneConfirmation(request, share.code, share.receivePaths, trust)
                             if (request.verifiedId != null) Row(Modifier.fillMaxWidth()
@@ -493,6 +503,14 @@ import androidx.compose.ui.unit.dp
                                     ?.let { "\n${it.reason}" }.orEmpty()
                         } else share.notice
                         Text(description, color = if (stage == PhoneStage.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                        if (share.canSystemShare) {
+                            HingeTonalButton(onClick = share::systemShare, modifier = Modifier.fillMaxWidth()) {
+                                Text("用系统分享")
+                            }
+                            if (Build.VERSION.SDK_INT >= 29 && share.canRetryAddress) {
+                                TextButton(onClick = share::retryWithAddress) { Text("改用直连地址重试") }
+                            }
+                        }
                         if (openError.isNotEmpty()) Text(openError, color = MaterialTheme.colorScheme.error)
                         if (share.received.isNotEmpty()) {
                             share.received.distinctBy { it.parent }.forEach { file ->
@@ -508,6 +526,7 @@ import androidx.compose.ui.unit.dp
                                     val result = model.activity.openReceivedWithSystem(file.path)
                                     if (result != ReceivedOpenResult.Opened) openError = result.message
                                 })
+                                PhoneCopyTextButton(file)
                             }
                         }
                     }
@@ -515,12 +534,18 @@ import androidx.compose.ui.unit.dp
                 }
                 if (share.receiving && !share.fromTile && receiveHelp) PhoneHotspot(stage == PhoneStage.Visible)
             }
+            if (stage == PhoneStage.Choose && share.systemShareNotice.isNotEmpty()) {
+                Text(share.systemShareNotice, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
             if (stage == PhoneStage.Choose && sendError.isNotEmpty()) {
                 Text(sendError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                if (stage == PhoneStage.Choose && share.canSystemShare)
+                    TextButton(onClick = share::systemShare) { Text("用系统分享") }
                 if (needsAddress) {
                     TextButton(onClick = share::close) { Text("取消") }
                     TextButton(onClick = share::reselect) { Text("重选设备") }

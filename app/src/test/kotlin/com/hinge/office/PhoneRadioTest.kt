@@ -189,6 +189,31 @@ class PhoneRadioTest {
         assertThrows(Exception::class.java) { receiver.read(hinge, "", true) }
     }
 
+    @Test fun networkNameSelectorIsOptInAndCannotReplaceAnEnteredAddressOrHingePin() {
+        val receiver = PhoneRadioKey()
+        val sender = PhoneRadioKey()
+        val status = json(receiver.status("", true)).apply {
+            remove("catShare")
+            remove("catShareCrypto")
+        }
+        val id = frame.senderId(true)
+        val packet = sender.write(status, "", group, port, null, id, VivoOffer("OPPO", 1, 2412),
+            byNetworkName = true)
+        val data = json(packet)
+        assertEquals(id, data.getString("id"))
+        assertEquals(2412, data.getInt("freq"))
+        assertFalse(data.has("pin"))
+        assertFalse(packet.decodeToString().contains("02:00:00:00:00:00"))
+        assertFalse(packet.decodeToString().contains(group.name))
+        assertFalse(packet.decodeToString().contains(group.password))
+        assertThrows(IllegalArgumentException::class.java) {
+            sender.write(status, "", group, port, mac, id, byNetworkName = true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            sender.write(json(receiver.status(pin, false)), pin, group, port, null, id, byNetworkName = true)
+        }
+    }
+
     @Test fun scanRepliesFitLegacyBleWithoutSplittingUtf8OrCarryingControls() {
         assertEquals("甲乙丙", frame.clean(" \u0000甲\n乙\u202e丙\u2028\u2029 "))
         assertEquals(64, frame.clean("a".repeat(200)).length)

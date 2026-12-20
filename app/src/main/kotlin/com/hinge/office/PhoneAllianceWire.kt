@@ -111,9 +111,12 @@ internal object PhoneAllianceWire {
         wlan: Boolean = false, beforeOffer: suspend () -> Unit = {},
         allowedRoute: (InetAddress, InetAddress) -> Boolean = { _, _ -> true },
         nativeVivo: Boolean = false, phase: (String) -> Unit = {},
+        easy: EasyShareSession? = null, byNetworkName: Boolean = false, brandId: Int? = null,
         progress: (index: Int, bytes: Long, saved: File?) -> Unit,
     ) = transfer {
         watch(listener)
+        if (easy != null && (wlan || nativeVivo || !easy.pin.equals(identity.pin, true))) incompatible()
+        val text = EasyShareContent.outgoing(files, easy)
         val items = files.map {
             PhoneItem(it["name"] as? String ?: incompatible(), (it["sizeBytes"] as? Number)?.toLong() ?: incompatible(),
                 (it["mimeType"] as? String).orEmpty().ifBlank { "application/octet-stream" })
@@ -127,14 +130,17 @@ internal object PhoneAllianceWire {
         phase("send_control")
         val invitedAt = System.nanoTime()
         val raw = accept(listener, ::selected) {
-            if (!wlan && System.nanoTime() - invitedAt >= 30_000_000_000L)
+            val elapsed = System.nanoTime() - invitedAt
+            if (byNetworkName && easy == null && elapsed >= 18_000_000_000L)
+                throw IOException("对方未能按网络名加入直连。可以用系统分享，或改用直连地址重试。")
+            if (!wlan && elapsed >= 30_000_000_000L)
                 throw IOException("已发出邀请，但对方未能连上本机。请检查直连地址或改用 Hinge 接收。")
         }
         val address = raw.inetAddress
         phase("send_secure")
         identity.accept(raw).use { tls ->
             tls.soTimeout = 20_000
-            val control = AllianceHttp(tls, false)
+            val control = AllianceHttp(tls, false, easy)
             control.upgrade()
             if (wlan) {
                 control.send("action", 0, "wlanBandwidth", JSONObject())
@@ -167,11 +173,26 @@ internal object PhoneAllianceWire {
                 .put("fileName", offer.first.name)
                 .put("mimeType", mime).put("fileCount", offer.count).put("totalSize", offer.total)
             if (wlan) request.put("wlan", true).put("number", offer.count.toString())
+            if (easy != null && brandId != null) allianceBrandName(brandId)?.let { brand ->
+                request.put("senderBrandId", brandId).put("senderBrand", brand)
+            }
+            if (text != null) {
+                // The body itself goes over the pinned control connection. Do not
+                // retry automatically if the status is lost after this point.
+                request.put("catShareText", text).put("fileName", "").put("mimeType", "").put("totalSize", 0)
+                progress(0, 0L, null)
+            }
             tls.soTimeout = 0
             val manifestIndex = if (wlan) 2 else 1
             phase("send_manifest")
             control.send("action", manifestIndex, "sendRequest", request)
             phase("send_manifest_sent")
+            if (text != null) {
+                control.awaitStatus(id, false, manifestIndex, phase)
+                pulse()
+                progress(0, offer.total, File(offer.first.name))
+                return@transfer
+            }
             coroutineScope {
                 val result = async(Dispatchers.IO) { control.awaitStatus(id, optionalVersionAck, manifestIndex, phase) }
                 // A refused/cancelled batch must also interrupt an accept or a blocked ZIP write.
@@ -185,7 +206,7 @@ internal object PhoneAllianceWire {
                     }
                     phase("send_download")
                     identity.accept(data).use { download ->
-                        val body = AllianceHttp(download, false).upload(id)
+                        val body = AllianceHttp(download, false, easy).upload(id)
                         pulse()
                         phase("send_archive")
                         AllianceArchive.write(body, items, { openStream(files[it]) }) { i, n ->
@@ -239,6 +260,10 @@ internal object PhoneAllianceWire {
                 if (message.isAction("status")) {
                     val body = message.body
                     if (body.optString("taskId", body.optString("id")) != id) incompatible()
+                    if (body.optInt("type") == 1 && body.optString("reason").trim().equals("partial", true)) {
+                        phase("send_partial")
+                        throw IOException("对方只收到部分内容，请核对后补发")
+                    }
                     // This records the peer's report only. Publication still requires a completed download.
                     body.optString("type").toIntOrNull()?.let {
                         phase(if (it == 1) "send_status_1" else "send_status_other")
@@ -257,13 +282,15 @@ internal object PhoneAllianceWire {
         directory: (PhoneItem) -> File,
         phase: (Phase) -> Unit = {},
         vpnActive: Boolean = false,
+        easy: EasyShareSession? = null,
+        onBrand: (String?) -> Unit = {},
         progress: (index: Int, item: PhoneItem, bytes: Long, saved: File?) -> Unit,
     ): Boolean {
         if (host !is Inet4Address || !host.isSiteLocalAddress || port !in 1024..65535 ||
             !source.accepts(host) || NetworkInterface.getByInetAddress(host) != null)
             throw IOException("无效的互传网络地址")
         return receiveOnRoute(host, port, source::directSocket, decide, directory, phase,
-            vpnActive = vpnActive, progress = progress)
+            vpnActive = vpnActive, easy = easy, onBrand = onBrand, progress = progress)
     }
 
     // Only the caller's selected route is used. Tests supply connected loopback addresses.
@@ -272,6 +299,8 @@ internal object PhoneAllianceWire {
         decide: (String, PhoneItem, Int, Long) -> Boolean, directory: (PhoneItem) -> File,
         phase: (Phase) -> Unit = {},
         vpnActive: Boolean = false,
+        easy: EasyShareSession? = null,
+        onBrand: (String?) -> Unit = {},
         progress: (Int, PhoneItem, Long, File?) -> Unit,
     ): Boolean = transfer {
         fun connect() = watch(newSocket()).apply { connect(InetSocketAddress(host, port), 8_000) }
@@ -283,13 +312,14 @@ internal object PhoneAllianceWire {
                 else "请将两部手机靠近，再让对方重发。"
             throw IOException("已加入直连，但未能连上发送手机。$hint", e)
         }
-        val probe = if (port < 65535) runCatching {
+        val probe = if (easy == null && port < 65535) runCatching {
             watch(DatagramSocket(InetSocketAddress(raw.localAddress, port + 1)))
         }.getOrNull() else null
         phase(Phase.Secure)
-        firstContact(raw).use { tls ->
+        val secure = if (easy == null) firstContact(raw) else PhoneTls.connect(raw, easy.pin.uppercase())
+        secure.use { tls ->
             val pin = DesktopClientIdentity.fingerprint(tls.session.peerCertificates.first().encoded)
-            val control = AllianceHttp(tls, true)
+            val control = AllianceHttp(tls, true, easy)
             phase(Phase.Upgrade)
             control.upgrade()
             phase(Phase.Manifest)
@@ -300,8 +330,11 @@ internal object PhoneAllianceWire {
             if (!id.matches(Regex("[a-zA-Z0-9._-]{1,128}"))) incompatible()
             val total = data.optString("totalSize").toLongOrNull() ?: incompatible()
             val count = data.optString("fileCount").toIntOrNull() ?: incompatible()
-            val first = PhoneItem(data.getString("fileName"), total, "application/octet-stream")
-            val offer = AllianceOffer(data.getString("senderName"), first, count, total)
+            val text = EasyShareContent.incoming(data, easy, count, total)
+            val first = if (text == null) PhoneItem(data.getString("fileName"), total, "application/octet-stream")
+                else PhoneItem("分享文本.txt", text.size.toLong(), "text/plain")
+            val offer = AllianceOffer(data.getString("senderName"), first, count, first.size, allowRootPrefix = easy == null)
+            onBrand(allianceBrandName(data.optString("senderBrandId").toIntOrNull()))
             pulse()
             control.send("ack", message.index, message.action)
             if (!decide(offer.sender, offer.first, offer.count, offer.total)) {
@@ -311,9 +344,13 @@ internal object PhoneAllianceWire {
             pulse()
             try {
                 phase(Phase.Download)
-                PhoneTls.connect(connect(), pin).use { download ->
+                if (text != null) {
+                    progress(0, first, 0, null)
+                    val saved = EasyShareContent.save(text, first, directory(first), ::pulse)
+                    progress(0, first, first.size, saved)
+                } else PhoneTls.connect(connect(), pin).use { download ->
                     download.soTimeout = 45_000
-                    val input = AllianceHttp(download, true).download(id)
+                    val input = AllianceHttp(download, true, easy).download(id)
                     phase(Phase.Archive)
                     AllianceArchive.receive(input, offer, directory, ::pulse, progress)
                 }

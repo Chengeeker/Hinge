@@ -9,7 +9,8 @@ internal object PhoneAllianceBeacon {
     val title = frame.shortUuid("3334")
     val shortService = frame.shortUuid("3331")
 
-    class Match(val kind: RadioKind, val label: String, val token: String, val vivo: Boolean = false)
+    class Match(val kind: RadioKind, val label: String, val token: String,
+                val vivo: Boolean = false, val brandId: Int? = null)
 
     fun parse(services: Collection<UUID>, fields: Map<UUID, ByteArray>, name: String?): Match? {
         val id = fields[identity]
@@ -42,6 +43,9 @@ internal object PhoneAllianceBeacon {
         // as a format hint for an otherwise complete, recognized MTA frame.
         val vivo = if (brand == null || brand == 255) knownService &&
             (label.startsWith("vivo ", true) || label.startsWith("iQOO ", true)) else brand in 20..29
-        return Match(RadioKind.Alliance, label.ifBlank { "互传设备" }, frame.hex(raw.copyOfRange(8, 10)), vivo)
+        // The label can suggest a connection format, never an advertised brand.
+        // 114 is also used as an app marker by Easy Share, so leave it ambiguous.
+        val brandId = brand?.takeIf { it != 114 && allianceBrandName(it) != null }
+        return Match(RadioKind.Alliance, label.ifBlank { "互传设备" }, frame.hex(raw.copyOfRange(8, 10)), vivo, brandId)
     }
 }

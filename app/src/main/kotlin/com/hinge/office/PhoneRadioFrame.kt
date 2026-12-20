@@ -30,7 +30,7 @@ internal object PhoneRadioFrame {
     val name = shortUuid("ffff")
     fun clean(input: String) = input.filterNot { it.isISOControl() || it.category == CharCategory.FORMAT ||
         it == '\u2028' || it == '\u2029' }.trim().take(64)
-    private fun label(value: String, max: Int): ByteArray {
+    internal fun label(value: String, max: Int): ByteArray {
         var trimmed = clean(value)
         while (trimmed.toByteArray().size > max || trimmed.lastOrNull()?.isHighSurrogate() == true)
             trimmed = trimmed.dropLast(1)
@@ -44,7 +44,7 @@ internal object PhoneRadioFrame {
         id.length == 4 && token.startsWith(id) && title == "Hinge $model"
     fun allianceName(id: ByteArray, title: String) = ByteArray(27).apply {
         id.copyInto(this, 8, 0, 2)
-        label("Hinge $title", 15).copyInto(this, 10)
+        allianceAdvertisementName(title).copyInto(this, 10)
         this[26] = 1
     }
     fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02X".format(it.toInt() and 255) }
@@ -67,10 +67,12 @@ internal class VivoOffer(val sender: String, val count: Int, val frequency: Int)
 
 internal class PhoneInvitation(
     val group: DirectGroup, val port: Int, val alliance: Boolean, val needsLinkConsent: Boolean = false,
+    val easy: EasyShareSession? = null,
 ) {
     init {
         require(port in 1024..65535)
         require(!needsLinkConsent || alliance)
+        require(easy == null || (alliance && !needsLinkConsent))
     }
 }
 
@@ -90,8 +92,10 @@ internal class PhoneRadioKey {
     fun status(pin: String, alliance: Boolean, name: String = ""): ByteArray = JSONObject().apply {
         put("state", 0)
         put("key", publicKey)
-        if (alliance) put("mac", "02:00:00:00:00:00")
-        else put("pin", pin).put("name", PhoneRadioFrame.clean(name).take(48))
+        if (alliance) {
+            put("mac", "02:00:00:00:00:00")
+            EasyShareFrame.advertise(this)
+        } else put("pin", pin).put("name", PhoneRadioFrame.clean(name).take(48))
     }.toString().toByteArray()
 
     private fun shared(remote: String): ByteArray {
@@ -123,23 +127,38 @@ internal class PhoneRadioKey {
             doFinal(data)
         }
 
+    fun writeEnhanced(status: JSONObject, group: DirectGroup, port: Int, senderId: String,
+                      session: EasyShareSession): ByteArray {
+        require(status.getInt("state") == 0 && EasyShareFrame.enhanced(status))
+        val secret = shared(wrapped(status.getString("key")))
+        return try { EasyShareFrame.encode(secret, publicKey, group, port, senderId, session) }
+        finally { secret.fill(0) }
+    }
+
     fun write(status: JSONObject, pin: String, group: DirectGroup, port: Int,
-              legacyMac: String? = null, senderId: String = "", vivo: VivoOffer? = null): ByteArray {
-        require(vivo == null || legacyMac != null)
+              legacyMac: String? = null, senderId: String = "", vivo: VivoOffer? = null,
+              byNetworkName: Boolean = false): ByteArray {
+        val vendor = legacyMac != null || byNetworkName
+        require(!byNetworkName || (legacyMac == null && pin.isEmpty() && !status.has("pin") && senderId.isNotBlank()))
+        require(vivo == null || vendor)
         require(status.getInt("state") == 0 && port in 1024..65535)
-        val secret = shared(status.getString("key").let { if (legacyMac == null) it else wrapped(it) })
+        val secret = shared(status.getString("key").let { if (!vendor) it else wrapped(it) })
         val output = JSONObject().put("key", publicKey)
-        if (legacyMac == null) {
+        if (!vendor) {
             require(status.getString("pin") == pin)
             val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
             val bytes = JSONObject().put("ssid", group.name).put("psk", group.password).put("port", port)
                 .toString().toByteArray()
             output.put("iv", encode(nonce)).put("data", encode(hinge(secret, pin, nonce, bytes, Cipher.ENCRYPT_MODE)))
         } else {
-            require(PhoneRadioFrame.realAddress(legacyMac))
+            // Android's documented "unspecified peer" value asks the receiver to
+            // locate this random SSID using the group passphrase. Never treat it
+            // as an actual address or accept it from an address input field.
+            val address = if (byNetworkName) "02:00:00:00:00:00" else
+                requireNotNull(legacyMac).also { require(PhoneRadioFrame.realAddress(it)) }
             fun field(text: String) = encode(legacy(secret, text.toByteArray(), Cipher.ENCRYPT_MODE))
             output.put("id", senderId).put("ssid", field(group.name)).put("psk", field(group.password))
-                .put("mac", field(legacyMac)).put("port", port)
+                .put("mac", field(address)).put("port", port)
             vivo?.appendTo(output, senderId)
         }
         return output.toString().toByteArray().also { require(it.size <= 512) }
@@ -150,8 +169,14 @@ internal class PhoneRadioKey {
      * This returns a pending request, not permission to join a network or receive files.
      */
     fun readVendorOffer(bytes: ByteArray, rejected: (String) -> Unit = {}): PhoneInvitation {
-        require(bytes.size in 1..512)
+        require(bytes.size in 1..4096)
         val fields = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+        if (EasyShareFrame.enhanced(fields)) {
+            val secret = shared(wrapped(fields.getString("key")))
+            return try { EasyShareFrame.decode(secret, fields) }
+            finally { secret.fill(0) }
+        }
+        require(bytes.size <= 512 && listOf("catShareToken", "catShareCert").none(fields::has))
         if (fields.has("key")) return read(bytes, "", true, rejected)
         var step = "original_format"
         try {

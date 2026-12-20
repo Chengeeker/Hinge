@@ -1,23 +1,16 @@
 package com.hinge.office
 
-import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
-internal enum class StandbySwitch { Module, Notification, Overlay }
+internal enum class StandbySwitch { Module, Notification }
 
 @Composable
 fun OriginalKeepAlive(model: HingeModel) {
-    val context = LocalContext.current
     var status by remember { mutableStateOf<Map<String, Any?>>(emptyMap()) }
     var revision by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -36,12 +29,6 @@ fun OriginalKeepAlive(model: HingeModel) {
             }
         }
     }
-    val overlayPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (!HingeStandby.active) {
-            if (Settings.canDrawOverlays(context)) update { model.saveSetting("overlayKeepAliveEnabled", true) }
-            else model.message = "未授予悬浮窗权限，透明悬浮窗保持关闭"
-        }
-    }
     KeepAliveContent(status, busy, onToggle = { option, enabled ->
         update {
             when (option) {
@@ -56,16 +43,6 @@ fun OriginalKeepAlive(model: HingeModel) {
                         model.message = "请先允许通知，常驻通知才能显示"
                     } else if (!HingeStandby.active) {
                         model.api.call("setPersistentNotificationEnabled", mapOf("enabled" to enabled))
-                    }
-                }
-                StandbySwitch.Overlay -> if (!HingeStandby.active) {
-                    if (!enabled || Settings.canDrawOverlays(context)) {
-                        model.saveSetting("overlayKeepAliveEnabled", enabled)
-                    } else {
-                        runCatching {
-                            overlayPermission.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:" + context.packageName)))
-                        }.onFailure { model.message = "无法打开系统悬浮窗权限页面" }
                     }
                 }
             }
@@ -106,17 +83,13 @@ internal fun KeepAliveContent(
                 status.isEmpty() -> "正在检查当前进程…"
                 status["systemWakeSupported"] == false -> "系统增强仅支持 Android 16、17。蓝牙待命独立运行。"
                 !loaded -> "蓝牙待命无需模块。系统增强需在 LSPosed 加载 Hinge 和系统框架。"
-                !active -> "应用端已加载。开启后允许短时系统唤醒，暂停下两项。"
-                (status["lastSystemWake"] as? Long ?: 0L) > 0L -> "本次运行已收到系统唤醒，下方两项暂停。"
-                else -> "已允许，等待系统事件。请核对系统框架作用域。"
+                !active -> "开启后允许系统短时唤醒 Hinge，并暂停常驻通知。"
+                (status["lastSystemWake"] as? Long ?: 0L) > 0L -> "本次运行已收到系统唤醒，常驻通知已暂停。"
+                else -> "常驻通知已暂停。正在等待系统唤醒，请核对系统框架作用域。"
             }) { onToggle(StandbySwitch.Module, it) }
             AppearanceToggle("常驻通知", "notifications_active", !active && status["persistentNotification"] == true,
                 enabled = ready && !active, muted = active, summary = if (active) "" else "在通知栏保留连接状态") {
                 onToggle(StandbySwitch.Notification, it)
-            }
-            AppearanceToggle("透明悬浮窗", "picture_in_picture_alt", !active && status["overlayKeepAliveEnabled"] == true,
-                enabled = ready && !active, muted = active, summary = if (active) "" else "实验功能，待命时使用 1 × 1 悬浮窗，需单独授权") {
-                onToggle(StandbySwitch.Overlay, it)
             }
         }
         Spacer(Modifier.height(20.dp))

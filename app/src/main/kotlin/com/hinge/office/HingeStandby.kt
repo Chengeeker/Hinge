@@ -82,14 +82,10 @@ object HingeStandby {
     val armed get() = evidence.armed()
     val windowMs get() = if (armed) 30_000L else 90_000L
 
-    // Only the effective values change. Never overwrite the user's ordinary keep-alive settings.
+    // The module temporarily suppresses the notification without changing the user's preference.
     fun persistentNotificationEnabled(context: Context) = !active &&
         context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
             .getBoolean("persistent_notification_enabled", false)
-
-    fun overlayKeepAliveEnabled(context: Context) = !active &&
-        context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
-            .getBoolean("overlay_keep_alive_enabled", false)
 
     fun setEnabled(context: Context, enabled: Boolean): Boolean {
         if (!loaded || Looper.myLooper() != Looper.getMainLooper()) return false
@@ -161,7 +157,8 @@ object HingeStandby {
             putBoolean("bound", bound)
             putBoolean("scan", scanning)
             putBoolean("persistent", persistentNotificationEnabled(context))
-            putBoolean("overlay", overlayKeepAliveEnabled(context))
+            // Protocol 1 helpers reject the entire status if this legacy field is absent.
+            putBoolean("overlay", false)
             putBoolean("idle", HingeForegroundService.current?.inStandby() == true)
             for (key in listOf("lastWake", "lastReady", "lastFile")) putLong(key, history.getLong(key, 0))
         }

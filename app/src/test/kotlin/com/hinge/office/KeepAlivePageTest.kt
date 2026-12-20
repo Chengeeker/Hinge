@@ -37,7 +37,7 @@ class KeepAlivePageTest {
         "batteryOptimizationIgnored" to false,
     )
 
-    @Test fun moduleGatesBothRowsWithoutHidingDiagnosticsOrChangingSavedValues() {
+    @Test fun moduleGatesNotificationButIgnoresLegacyOverlayAndKeepsDiagnostics() {
         var status by mutableStateOf(state)
         val actions = mutableListOf<String>()
         compose.setContent {
@@ -50,14 +50,14 @@ class KeepAlivePageTest {
         }
         val module = compose.onNodeWithText("Xposed 模块")
         val notification = compose.onNodeWithText("常驻通知")
-        val overlay = compose.onNodeWithText("透明悬浮窗")
+        val retired = compose.onNodeWithText("透明悬浮窗")
         module.assertIsNotEnabled().assertIsOff()
         notification.assertIsEnabled().assertIsOn()
-        overlay.assertIsEnabled().assertIsOn()
+        retired.assertDoesNotExist()
         compose.runOnIdle { status = status + ("standbyLoaded" to true) }
         module.assertIsEnabled().performClick().assertIsOn()
         notification.assertIsNotEnabled().assertIsOff()
-        overlay.assertIsNotEnabled().assertIsOff()
+        retired.assertDoesNotExist()
         compose.onNodeWithText("Windows 自动唤醒").performScrollTo().performClick()
         compose.onNodeWithText("解除绑定").assertIsDisplayed()
         compose.onNodeWithText("取消").performClick()
@@ -65,7 +65,7 @@ class KeepAlivePageTest {
         compose.runOnIdle { assertEquals(listOf("readConnectionDiagnostics"), actions) }
         module.performScrollTo().performClick().assertIsOff()
         notification.assertIsEnabled().assertIsOn()
-        overlay.assertIsEnabled().assertIsOn()
+        retired.assertDoesNotExist()
     }
 
     @Test
@@ -91,6 +91,8 @@ class KeepAlivePageTest {
             }
             compose.onNodeWithText("Xposed 模块").assertIsDisplayed()
             compose.onNodeWithText("复制连接诊断").assertIsDisplayed()
+            compose.onNodeWithText("悬浮窗", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("两项", substring = true).assertDoesNotExist()
             compose.runOnUiThread {
                 val root = WindowInspector.getGlobalWindowViews().last { it.width > 0 && it.height > 0 }
                 val image = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
@@ -115,7 +117,7 @@ class KeepAlivePageTest {
                 }
             }
         }
-        val titles = listOf("Xposed 模块", "常驻通知", "透明悬浮窗", "Windows 自动唤醒",
+        val titles = listOf("Xposed 模块", "常驻通知", "Windows 自动唤醒",
             "通知设置", "电池优化豁免", "锁定后台与自启动", "应用详情", "复制连接诊断")
         val leftEdges = titles.map { title ->
             val node = compose.onNodeWithText(title, useUnmergedTree = true).performScrollTo().assertIsDisplayed()

@@ -85,7 +85,7 @@ Android 10 及以上支持系统直接分享。新版 Hinge 手机之间成功�
 - Material You / Monet 动态颜色、浅色/深色模式、纯黑深色模式和标准 Material 3 预置色板；
 - 自定义存储路径、通知常驻和后台保活设置入口；
 - 原生前台服务负责局域网 TCP、心跳、断线重连和待发送队列；息屏静止后进入 `Suspended`/低功耗待命，保留可恢复会话，不把普通第三方应用承诺为永久 TCP 保活；
-- Android 3.8.0 起，已绑定电脑的低功耗扫描、文件唤醒优先处理和断线重连由客户端独立执行。常驻通知、悬浮窗和 Xposed 都可关闭，当前绑定、附近设备授权、可用蓝牙及局域网仍是自动收件的前提。系统可能在传输期间显示必要的前台服务通知。
+- Android 3.8.0 起，已绑定电脑的低功耗扫描、文件唤醒优先处理和断线重连由客户端独立执行。常驻通知和 Xposed 模块都可关闭，当前绑定、附近设备授权、可用蓝牙及局域网仍是自动收件的前提。系统可能在传输期间显示必要的前台服务通知。
 - [Hinge Xposed](https://github.com/Chengeeker/Hinge-Xposed) 提供可选的伴生设备系统唤醒。在兼容系统中需单独开启，旧版开关不自动授权。已加载应用端、收到系统事件和文件成功落盘是三个不同状态。系统未报告设备出现时，增强不会触发。
 - 保活设置支持 Companion Device 绑定、解除绑定和能力状态；常驻通知在活跃和待命阶段使用不同状态文案，并提供点击唤醒入口；
 - 可选的短信同步：将新到 SMS 转发到可信 Windows 会话，并使用托盘气泡通知；只有识别为验证码的短信/彩信，点击整条气泡才会复制验证码，普通通知不会复制；默认关闭；可申请接收短信和访问短信/彩信权限，仅观察授权后的新消息，不扫描历史收件箱；
@@ -257,3 +257,17 @@ Windows 测试使用 [xUnit](https://github.com/xunit/xunit) `2.5.3`、[Microsof
 Windows 和 Android 使用的本地品牌 SVG 来自 Wikimedia Commons 对应条目，具体来源在 [第三方许可证登记](THIRD_PARTY_LICENSES.md) 中列出。它们属于各品牌商标，仅用于连接设备时的品牌识别，不表示 Hinge 与品牌存在合作或背书关系。
 
 Android 发布包必须由发布者自行提供签名库、别名和密码。签名库、密码、临时转换文件和个人设备信息不进入 Git，也不会写入 README、发行版或构建日志；构建脚本只读取调用者提供的环境变量或参数。
+
+## 手机互传的开源致谢与许可
+
+感谢以下项目公开互传协议和实现细节。Hinge 的 Android 端自行实现了设备发现与文件传输。
+
+| 参考项目 | 用途 | 上游许可 |
+| --- | --- | --- |
+| [Easy Share 1.0.7](https://github.com/HotKids/EasyShare/tree/775dbc0ae9fd8441016000a086888addd0a6781b) | 品牌编号、增强会话协商和短文字传输 | [MIT](https://github.com/HotKids/EasyShare/blob/775dbc0ae9fd8441016000a086888addd0a6781b/LICENSE) |
+| [CatShare](https://github.com/kmod-midori/CatShare/tree/034a52b67fd1a5834c9cb3de2656dc244f3c3b3b) | 互传联盟的蓝牙发现、直连邀请和文件收发流程 | [MIT](https://github.com/kmod-midori/CatShare/blob/034a52b67fd1a5834c9cb3de2656dc244f3c3b3b/LICENSE) |
+| [anDrop](https://github.com/TakeruF/androp/tree/1207776a3344837816b365779c1d8c1340d74344) | 同一 Wi-Fi 下的连接协商字段 | [GPL v3](https://github.com/TakeruF/androp/blob/1207776a3344837816b365779c1d8c1340d74344/LICENSE) |
+
+Easy Share 和 CatShare 沿用同一份版权声明 `Copyright 2025 Midori Kochiya`。Hinge 随 Android 应用附带[完整版权声明与 MIT 许可原文](app/src/main/assets/licenses/easy-share.txt)，可在「设置 → 关于与支持 → 开放源代码许可」中查看。
+
+收件确认和临时配对的交互还参考了 [LocalSend 协议](https://github.com/localsend/protocol)和 [PairDrop](https://github.com/schlagmichdoch/PairDrop)。更多组件及许可见[第三方许可清单](THIRD_PARTY_LICENSES.md)。

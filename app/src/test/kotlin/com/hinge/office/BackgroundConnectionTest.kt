@@ -143,10 +143,32 @@ class BackgroundConnectionTest {
     }
 
     @Test @Config(sdk = [35])
-    fun standbyWithBothSwitchesOffReleasesLocksAndResumesWithoutOverlay() {
+    fun standbyUpgradeRetiresOnlyTheOverlayAndPreservesTheHelperContract() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).get()
+        val raw = service.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+        for (oldValue in listOf(true, false)) {
+            raw.edit().putBoolean("persistent_notification_enabled", true)
+                .putBoolean("overlay_keep_alive_enabled", oldValue)
+                .putBoolean("floating_capsule_navigation", true).commit()
+            val expected = raw.all - "overlay_keep_alive_enabled"
+            val snapshot = ReflectionHelpers.callInstanceMethod<android.os.Bundle>(HingeStandby, "snapshot",
+                ReflectionHelpers.ClassParameter.from(Context::class.java, service))
+            assertTrue(snapshot.getBoolean("persistent"))
+            assertTrue(snapshot.containsKey("overlay"))
+            assertFalse(snapshot.getBoolean("overlay", true))
+            repeat(2) {
+                val loaded = call(activity, "loadSettings") as Map<*, *>
+                assertFalse(loaded.containsKey("overlayKeepAliveEnabled"))
+                assertEquals(true, loaded["floatingCapsuleNavigation"])
+                assertEquals(expected, raw.all)
+            }
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun standbyReleasesLocksAndResumesWithoutPersistentNotification() {
         val settings = service.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
-        settings.edit().putBoolean("persistent_notification_enabled", false)
-            .putBoolean("overlay_keep_alive_enabled", false).commit()
+        settings.edit().putBoolean("persistent_notification_enabled", false).commit()
         val before = settings.all.toMap()
         assertFalse(HingeStandby.loaded)
         assertFalse(HingeStandby.active)
@@ -160,7 +182,6 @@ class BackgroundConnectionTest {
             call(service, "evaluateLowPowerStandby")
             assertTrue(service.inStandby())
             assertNull(get<PowerManager.WakeLock?>(service, "cpuWakeLock"))
-            assertNull(get<Any?>(service, "keepAliveOverlay"))
             assertEquals(false, call(service, "persistentNotificationEnabled"))
             HingeForegroundService.current = service
             assertFalse(service.receiveCompanionWake("untrusted"))
@@ -174,10 +195,9 @@ class BackgroundConnectionTest {
     }
 
     @Test @Config(sdk = [35])
-    fun standbyWithBothSwitchesOffRequiresLiveLoadAndRestoresOriginalPreferences() {
+    fun standbyRequiresLiveLoadAndRestoresNotificationPreference() {
         val raw = service.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
-        raw.edit().putBoolean("persistent_notification_enabled", true)
-            .putBoolean("overlay_keep_alive_enabled", true).commit()
+        raw.edit().putBoolean("persistent_notification_enabled", true).commit()
         val before = raw.all.toMap()
         val policy = service.getSharedPreferences("standby_module", Context.MODE_PRIVATE)
         policy.edit().putBoolean("enabled", true).commit()
@@ -186,7 +206,6 @@ class BackgroundConnectionTest {
         assertFalse(HingeSystemWakeReceiver.hasConsent(service))
         assertFalse(HingeStandby.active)
         assertTrue(HingeStandby.persistentNotificationEnabled(service))
-        assertTrue(HingeStandby.overlayKeepAliveEnabled(service))
 
         ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", true)
         HingeForegroundService.current = service
@@ -197,7 +216,6 @@ class BackgroundConnectionTest {
             assertTrue(HingeStandby.active)
             assertTrue(HingeSystemWakeReceiver.hasConsent(service))
             assertFalse(HingeStandby.persistentNotificationEnabled(service))
-            assertFalse(HingeStandby.overlayKeepAliveEnabled(service))
             assertNull(get<Any?>(service, "standbyCheckRunnable"))
             assertEquals(before, raw.all)
             val payload = HingeWakeProtocol.FILTER_DATA + byteArrayOf(1,1,2,3,4,5,6,7,8)
@@ -213,7 +231,6 @@ class BackgroundConnectionTest {
             HingeStandby.registered(null)
             assertEquals(90_000L, HingeStandby.windowMs)
             assertTrue(HingeStandby.persistentNotificationEnabled(service))
-            assertTrue(HingeStandby.overlayKeepAliveEnabled(service))
             assertTrue(service.inStandby())
             assertNull(get<PowerManager.WakeLock?>(service, "cpuWakeLock"))
             assertNull(get<Any?>(service, "standbyCheckRunnable"))
@@ -225,7 +242,7 @@ class BackgroundConnectionTest {
     }
 
     @Test @Config(sdk = [35])
-    fun standbyWithBothSwitchesOffScanLossRestoresOnlyExtendedRetries() {
+    fun standbyScanLossRestoresOnlyExtendedRetries() {
         ReflectionHelpers.setStaticField(HingeStandby::class.java, "loaded", true)
         HingeForegroundService.current = service
         try {

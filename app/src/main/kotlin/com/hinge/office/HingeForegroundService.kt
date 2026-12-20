@@ -19,11 +19,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.content.pm.ServiceInfo
-import android.graphics.PixelFormat
-import android.provider.Settings
-import android.view.Gravity
-import android.view.View
-import android.view.WindowManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -70,8 +65,6 @@ class HingeForegroundService : Service() {
     private var lowPowerStandby = false
     @Volatile
     private var activeWindowUntilElapsed = 0L
-    private var keepAliveOverlay: View? = null
-    private var keepAliveOverlayManager: WindowManager? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -173,7 +166,6 @@ class HingeForegroundService : Service() {
             DesktopDiscovery.detachBroker(nativeConnectionBroker)
             nativeConnectionBroker.stop()
         }
-        removeKeepAliveOverlay()
         discoveryBeaconRunnable?.let(discoveryHandler::removeCallbacks)
         discoveryBeaconRunnable = null
         standbyCheckRunnable?.let(standbyHandler::removeCallbacks)
@@ -228,11 +220,6 @@ class HingeForegroundService : Service() {
             activeWindowUntilElapsed = if (HingeStandby.armed) deadline
                 else maxOf(activeWindowUntilElapsed, deadline)
         }
-        updateKeepAliveOverlay()
-    }
-
-    fun refreshOverlayPresence() {
-        standbyHandler.post { updateKeepAliveOverlay() }
     }
 
     /** Refresh the existing service without a new start command, wake lock or reconnect. */
@@ -247,7 +234,6 @@ class HingeForegroundService : Service() {
             standbyCheckRunnable?.let(standbyHandler::removeCallbacks)
             standbyCheckRunnable = null
         } else startStandbyMonitor()
-        updateKeepAliveOverlay()
         runCatching { publishForegroundNotification() }.onFailure {
             HingeDiagnostics.from(this).log("standby_notification_refresh_failed",
                 mapOf("reason" to it.javaClass.simpleName))
@@ -294,7 +280,6 @@ class HingeForegroundService : Service() {
         acquireWifiLock()
         if (lowPowerStandby) {
             lowPowerStandby = false
-            updateKeepAliveOverlay()
             nativeConnectionBroker.exitLowPowerStandby(reason)
             HingeDiagnostics.from(this).log(
                 "low_power_standby_exited",
@@ -340,67 +325,7 @@ class HingeForegroundService : Service() {
         releaseMulticastLock()
         releaseWifiLock()
         publishForegroundNotification()
-        updateKeepAliveOverlay()
         HingeDiagnostics.from(this).log("low_power_standby_entered")
-    }
-
-    private fun updateKeepAliveOverlay() {
-        val enabled = HingeStandby.overlayKeepAliveEnabled(this)
-        if (!shouldShowKeepAliveOverlay(
-                enabled = enabled,
-                permissionGranted = Settings.canDrawOverlays(this),
-                activityForeground = activityForeground,
-                lowPowerStandby = lowPowerStandby,
-            )
-        ) {
-            removeKeepAliveOverlay()
-            return
-        }
-        if (keepAliveOverlay != null) return
-
-        val manager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-        val params = WindowManager.LayoutParams(
-            1,
-            1,
-            type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            alpha = 0f
-        }
-        // The overlay only raises process importance and must never intercept input.
-        val view = View(this).apply {
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        }
-        runCatching { manager.addView(view, params) }
-            .onSuccess {
-                keepAliveOverlayManager = manager
-                keepAliveOverlay = view
-                HingeDiagnostics.from(this).log("keep_alive_overlay_shown")
-            }
-            .onFailure { error ->
-                HingeDiagnostics.from(this).log(
-                    "keep_alive_overlay_failed",
-                    mapOf("reason" to error.javaClass.simpleName),
-                )
-            }
-    }
-
-    private fun removeKeepAliveOverlay() {
-        val view = keepAliveOverlay ?: return
-        runCatching { keepAliveOverlayManager?.removeViewImmediate(view) }
-        keepAliveOverlay = null
-        keepAliveOverlayManager = null
-        HingeDiagnostics.from(this).log("keep_alive_overlay_removed")
     }
 
     private fun createNotificationChannel() {

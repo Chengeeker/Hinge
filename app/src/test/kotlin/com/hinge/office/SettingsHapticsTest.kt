@@ -10,6 +10,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -198,13 +200,70 @@ class SettingsHapticsTest {
     @Test @Config(sdk = [35])
     fun clipboardDefaultLayout() = renderClipboard(1f)
 
+    @Test @Config(sdk = [35], qualifiers = "zh-rCN-w320dp-h800dp-mdpi")
+    fun clipboardPairingAtExtraLargeScale() = renderClipboard(2f)
+
+    private fun capture(name: String) {
+        compose.runOnUiThread {
+            val root = android.view.inspector.WindowInspector.getGlobalWindowViews().last { it.width > 0 && it.height > 0 }
+            val bitmap = android.graphics.Bitmap.createBitmap(root.width, root.height, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                root.draw(android.graphics.Canvas(bitmap))
+                java.io.File("build/parity/$name.png").apply { parentFile?.mkdirs() }.outputStream().use {
+                    assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { bitmap.recycle() }
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun smsPermissionsKeepAppSettingsLastAndSeparateFromNotificationAccess() {
+        val titles = listOf("接收短信", "访问短信/彩信", "接收彩信", "短信通知读取（兼容模式）", "打开应用权限设置")
+        val calls = mutableListOf<String>()
+        var loading by mutableStateOf(true)
+        var granted by mutableStateOf(false)
+        compose.setContent { Host {
+            val colors = originalPalette(0xff416293L, dark = true)
+            MaterialTheme(colorScheme = colors, typography = hingeTypography(0, colors, 0)) {
+                Surface(Modifier.fillMaxSize()) {
+                    OriginalPage {
+                        SmsPermissionsCard(mapOf("sms" to true, "readSms" to true, "mms" to true),
+                            loading, granted, { calls += "app" }, { calls += "notifications" })
+                    }
+                }
+            }
+        } }
+        compose.onAllNodesWithText("检查中…").assertCountEquals(4)
+        compose.onNodeWithText(titles[3]).assertHasNoClickAction()
+        compose.runOnIdle { loading = false }
+        compose.onNodeWithText("去开启").performClick()
+        compose.runOnIdle { granted = true }
+        compose.onNodeWithText("已开启").assertExists()
+        compose.onNodeWithText(titles[3]).assertHasNoClickAction()
+        val text = titles.map { title ->
+            compose.onNodeWithText(title, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        assertTrue(text.zipWithNext().all { (above, below) -> above.bottom < below.top })
+        assertEquals(1, text.map { it.left }.distinct().size)
+        capture("settings-sms")
+        compose.onNodeWithText(titles.last()).performClick()
+        compose.runOnIdle { assertEquals(listOf("notifications", "app"), calls) }
+    }
+
+    @Test @Config(sdk = [28])
+    fun clipboardUnsupportedPairingDisablesBothActions() {
+        compose.setContent { Host { WirelessAdbContent(false, "") { fail("Pairing unsupported") } } }
+        listOf("扫码配对", "配对码配对").forEach { compose.onNodeWithText(it).assertIsNotEnabled() }
+    }
+
     private fun renderClipboard(scale: Float) {
         var dark by mutableStateOf(false)
         compose.setContent { Host {
             val density = androidx.compose.ui.platform.LocalDensity.current
             CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
                 androidx.compose.ui.unit.Density(density.density, scale)) {
-                MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+                val colors = originalPalette(0xff416293L, dark = dark)
+                MaterialTheme(colorScheme = colors, typography = hingeTypography(0, colors, 0)) {
                     Surface(Modifier.fillMaxSize()) {
                         WirelessAdbContent(true, "", {})
                     }
@@ -213,17 +272,24 @@ class SettingsHapticsTest {
         } }
         for (night in listOf(false, true)) {
             compose.runOnIdle { dark = night }
-            compose.onNodeWithText("扫码配对").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("配对码配对").performScrollTo().assertIsDisplayed()
-            compose.runOnUiThread {
-                val root = android.view.inspector.WindowInspector.getGlobalWindowViews().last { it.width > 0 && it.height > 0 }
-                val bitmap = android.graphics.Bitmap.createBitmap(root.width, root.height, android.graphics.Bitmap.Config.ARGB_8888)
-                root.draw(android.graphics.Canvas(bitmap))
-                java.io.File("build/parity/clipboard-$scale-$night.png").apply { parentFile?.mkdirs() }.outputStream().use {
-                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
-                }
-                bitmap.recycle()
+            val actions = listOf("扫码配对", "配对码配对")
+            compose.onNodeWithText(actions.first()).performScrollTo()
+            val (qr, code) = actions.map { label ->
+                val layouts = mutableListOf<TextLayoutResult>()
+                compose.onNodeWithText(label, useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+                val layout = layouts.single()
+                assertFalse("$label at $scale", layout.hasVisualOverflow)
+                if (scale <= 1.5f) assertEquals("$label at $scale", 1, layout.lineCount)
+                assertEquals(scale, layout.layoutInput.density.fontScale, .01f)
+                compose.onNodeWithText(label).assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().boundsInRoot
             }
+            assertTrue(qr.right < code.left)
+            assertEquals(qr.top, code.top, 1f)
+            assertEquals(qr.bottom, code.bottom, 1f)
+            assertEquals(qr.width, code.width, 1f)
+            assertTrue(qr.height >= 48f && code.height >= 48f)
+            capture("clipboard-$scale-$night")
         }
     }
 }

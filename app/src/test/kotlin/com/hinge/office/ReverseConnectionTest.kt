@@ -60,7 +60,6 @@ class ReverseConnectionTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertFalse(HingeStandby.loaded)
         assertFalse(HingeStandby.persistentNotificationEnabled(context))
-        assertFalse(HingeStandby.overlayKeepAliveEnabled(context))
         // An unbound listener sentinel keeps requestWake from opening a real port.
         ReflectionHelpers.setField(broker, "listener", java.net.ServerSocket())
         broker.enterLowPowerStandby()

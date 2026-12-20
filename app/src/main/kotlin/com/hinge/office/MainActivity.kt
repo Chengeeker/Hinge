@@ -704,8 +704,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
             "lastSystemWake" to HingeStandby.lastSystemWake,
             "standbyArmed" to HingeStandby.armed,
             "batteryOptimizationIgnored" to batteryOptimizationIgnored,
-            "overlayPermission" to Settings.canDrawOverlays(this),
-            "overlayKeepAliveEnabled" to HingeStandby.overlayKeepAliveEnabled(this),
             "manufacturer" to Build.MANUFACTURER,
             "model" to Build.MODEL,
             "apiLevel" to Build.VERSION.SDK_INT,
@@ -1488,6 +1486,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun loadSettings(): Map<String, Any> {
         val preferences = getSharedPreferences("app_settings", MODE_PRIVATE)
+        if (preferences.contains("overlay_keep_alive_enabled")) {
+            preferences.edit().remove("overlay_keep_alive_enabled").apply()
+        }
         return mapOf(
             "themePreference" to preferences.getString("theme_preference", "system").orEmpty(),
             "pureBlackDarkMode" to preferences.getBoolean("pure_black_dark_mode", false),
@@ -1502,7 +1503,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
             "floatingCapsuleNavigation" to preferences.getBoolean("floating_capsule_navigation", false),
             "useLiquidGlass" to preferences.getBoolean("use_liquid_glass", false),
             "translucentNavigationGlass" to preferences.getBoolean("translucent_navigation_glass", false),
-            "overlayKeepAliveEnabled" to preferences.getBoolean("overlay_keep_alive_enabled", false),
             "phoneRemoteControlEnabled" to preferences.getBoolean("phone_remote_control_enabled", false),
             "clipboardSyncEnabled" to ClipboardSyncSettings.enabled(this),
             "imageStoragePath" to preferences.getString("image_storage_path", "").orEmpty(),
@@ -1538,12 +1538,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
             .putBoolean("floating_capsule_navigation", values["floatingCapsuleNavigation"] as? Boolean ?: false)
             .putBoolean("use_liquid_glass", values["useLiquidGlass"] as? Boolean ?: false)
             .putBoolean("translucent_navigation_glass", values["translucentNavigationGlass"] as? Boolean ?: false)
-            .apply {
-                // Other settings save the whole map. A suspended preference must survive those writes.
-                if (!HingeStandby.active) (values["overlayKeepAliveEnabled"] as? Boolean)?.let {
-                    putBoolean("overlay_keep_alive_enabled", it)
-                }
-            }
             .putBoolean("phone_remote_control_enabled", values["phoneRemoteControlEnabled"] as? Boolean ?: false)
             .putBoolean(ClipboardSyncSettings.KEY, values["clipboardSyncEnabled"] as? Boolean ?: ClipboardSyncSettings.enabled(this))
             .putString("image_storage_path", values["imageStoragePath"]?.toString() ?: "")
@@ -1558,7 +1552,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 .putString("cloud_relay_encryption_key", cloudRelay["relayEncryptionKey"]?.toString() ?: "")
         }
         editor.apply()
-        HingeForegroundService.current?.refreshOverlayPresence()
         result.success(true)
     }
 

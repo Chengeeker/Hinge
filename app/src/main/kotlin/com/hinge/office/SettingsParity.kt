@@ -59,6 +59,34 @@ import androidx.compose.ui.unit.sp
     }
 }
 
+@Composable
+internal fun SmsPermissionsCard(
+    status: Map<String, Any?>,
+    loading: Boolean,
+    notificationAccess: Boolean,
+    openAppSettings: () -> Unit,
+    openNotificationSettings: () -> Unit,
+) {
+    val iconColor = MaterialTheme.colorScheme.primary
+    @Composable fun Permission(title: String, summary: String, icon: String, key: String) {
+        OriginalRow(title, summary, icon, iconColor = iconColor, trailing = {
+            Text(if (loading) "检查中…" else if (status[key] == true) "已允许" else "未允许")
+        })
+    }
+    HingeSettingsCard {
+        Permission("接收短信", "监听新到的 SMS 和验证码短信", "Symbols.sms_rounded", "sms")
+        Permission("访问短信/彩信", "读取新短信内容，并兼容部分验证码广播限制", "Symbols.mark_email_read_rounded", "readSms")
+        Permission("接收彩信", if (status["mms"] == true) "可以提示新到彩信" else "部分系统会限制第三方应用接收彩信广播",
+            "Symbols.perm_media_rounded", "mms")
+        OriginalRow("短信通知读取（兼容模式）", "用于厂商系统拦截短信广播时，从短信应用通知中取得新消息",
+            "Symbols.notifications_active_rounded", iconColor = iconColor,
+            action = if (loading || notificationAccess) null else openNotificationSettings,
+            trailing = { Text(if (loading) "检查中…" else if (notificationAccess) "已开启" else "去开启") })
+        OriginalRow("打开应用权限设置", icon = "Symbols.settings_rounded", iconColor = iconColor,
+            action = openAppSettings)
+    }
+}
+
 @Composable fun OriginalSms(model:HingeModel){
     var enabled by remember{mutableStateOf(false)};var status by remember{mutableStateOf<Map<String,Any?>>(emptyMap())};var access by remember{mutableStateOf(false)};var revision by remember{mutableIntStateOf(0)};var loading by remember{mutableStateOf(true)};var working by remember{mutableStateOf(false)}
     LaunchedEffect(model.foreground,revision){model.run{try{enabled=model.api.call("smsRelayEnabled")==true;status=model.api.call("smsPermissionStatus").asMap();access=model.api.call("smsNotificationAccessEnabled")==true}finally{loading=false}}}
@@ -71,11 +99,12 @@ import androidx.compose.ui.unit.sp
                 revision++
             }finally{working=false}}},enabled=!working)})
         }};Spacer(Modifier.height(16.dp))
-        HingeSettingsCard {
-            listOf(listOf("接收短信","监听新到的 SMS 和验证码短信","sms","sms"),listOf("访问短信/彩信","读取新短信内容，并兼容部分验证码广播限制","mark_email_read","readSms"),listOf("接收彩信",if(status["mms"]==true)"可以提示新到彩信" else "部分系统会限制第三方应用接收彩信广播","perm_media","mms")).forEach{row->OriginalRow(row[0],row[1],"Symbols.${row[2]}_rounded",40.dp,iconColor=MaterialTheme.colorScheme.primary,trailing={Text(if(loading)"检查中…" else if(status[row[3]]==true)"已允许" else "未允许")})}
-            OriginalRow("打开应用权限设置",icon="Symbols.settings_rounded",iconColor=MaterialTheme.colorScheme.primary,action={model.run{model.api.call("openAppSettings")}})
-            OriginalRow("短信通知读取（兼容模式）","用于厂商系统拦截短信广播时，从短信应用通知中取得新消息","Symbols.notifications_active_rounded",40.dp,iconColor=MaterialTheme.colorScheme.primary,action={if(!access)model.run{model.api.call("openSmsNotificationAccessSettings")}},trailing={Text(if(access)"已开启" else "去开启")})
-        };Spacer(Modifier.height(16.dp));HingeTonalButton(onClick={model.run{val sent=model.api.call("sendSmsRelayTestEvent")==true;model.message=if(sent)"测试消息已进入同步链路，请检查 Windows 的应用内提示" else "请先开启短信同步"}},enabled=enabled,modifier=Modifier.fillMaxWidth()){HIcon("Symbols.send_rounded");Spacer(Modifier.width(8.dp));Text("发送测试消息到 Windows")}
+        SmsPermissionsCard(
+            status = status, loading = loading, notificationAccess = access,
+            openAppSettings = { model.run { model.api.call("openAppSettings") } },
+            openNotificationSettings = { model.run { model.api.call("openSmsNotificationAccessSettings") } },
+        )
+        Spacer(Modifier.height(16.dp));HingeTonalButton(onClick={model.run{val sent=model.api.call("sendSmsRelayTestEvent")==true;model.message=if(sent)"测试消息已进入同步链路，请检查 Windows 的应用内提示" else "请先开启短信同步"}},enabled=enabled,modifier=Modifier.fillMaxWidth()){HIcon("Symbols.send_rounded");Spacer(Modifier.width(8.dp));Text("发送测试消息到 Windows")}
         Spacer(Modifier.height(16.dp));HingeSettingsCard {Text("说明：Android 将短信和彩信权限列为高敏感权限，部分系统还会限制验证码广播。兼容模式只处理系统短信应用发出的消息通知，忽略其他应用通知；正文和验证码仅在内存中处理，并通过已连接的可信会话发送。",Modifier.padding(16.dp))}
     }
 }

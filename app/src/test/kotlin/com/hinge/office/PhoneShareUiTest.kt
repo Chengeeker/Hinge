@@ -247,6 +247,102 @@ class PhoneShareUiTest {
         } finally { model.close() }
     }
 
+    @Test fun originalVendorLinksAlwaysNeedTheirOwnUnlockedForegroundChoice() {
+        val model = HingeModel(org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
+        val phone = model.phone
+        val context = model.activity.applicationContext
+        val lock = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)!!)
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        fun awaitState(check: () -> Boolean) {
+            val end = System.nanoTime() + 5_000_000_000L
+            while (!check() && System.nanoTime() < end) {
+                main.idle()
+                Thread.sleep(5)
+            }
+            assertTrue("stage=${phone.stage}", check())
+        }
+        // Exercise the same suspend boundary as a GATT offer. Keep radios, AndroidKeyStore
+        // and physical Wi-Fi groups out of this renderer test without exposing a production entry point.
+        val prompt = PhoneShare::class.java.getDeclaredMethod("requestLinkConsent",
+            kotlinx.coroutines.Job::class.java, kotlin.coroutines.Continuation::class.java).apply { isAccessible = true }
+        fun invite(): java.util.concurrent.CompletableFuture<Boolean> {
+            compose.runOnIdle {
+                phone.close()
+                phone.receive()
+            }
+            return java.util.concurrent.CompletableFuture.supplyAsync {
+                kotlinx.coroutines.runBlocking {
+                    kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Boolean> { receiver ->
+                        prompt.invoke(phone, receiver.context[kotlinx.coroutines.Job]!!, receiver)
+                    }
+                }
+            }
+        }
+        try {
+            compose.runOnIdle {
+                model.foreground = true
+                model.initialized = true
+                phone.preferences.enableDirect(true)
+                phone.preferences.enableAlliance(false)
+            }
+            val disabled = invite()
+            awaitState { disabled.isDone }
+            assertFalse(disabled.get())
+            compose.runOnIdle { phone.preferences.enableAlliance(true) }
+            val denied = invite()
+            awaitState { phone.stage == PhoneStage.ConfirmLink }
+            assertFalse(denied.isDone)
+            compose.setContent {
+                MaterialTheme {
+                    if (phone.stage == PhoneStage.ConfirmLink) PhoneShareSheet(model) {}
+                }
+            }
+            compose.onNodeWithText("允许本次直连？").assertIsDisplayed()
+            compose.onNodeWithText("附近的人可能看到", substring = true).assertExists()
+            compose.onNodeWithText("接收").assertDoesNotExist()
+            compose.onNodeWithText("仅本次连接").assertIsDisplayed()
+            compose.onNodeWithText("拒绝").assertIsDisplayed()
+            capture("vendor-link")
+            compose.runOnIdle {
+                phone.decide(true, remember = true)
+                model.foreground = false
+                phone.decideLink(true)
+                model.foreground = true
+                lock.setIsDeviceLocked(true)
+                phone.decideLink(true)
+                lock.setIsDeviceLocked(false)
+            }
+            assertFalse(denied.isDone)
+            compose.onNodeWithText("拒绝").performClick()
+            awaitState { denied.isDone }
+            assertFalse(denied.get())
+
+            val late = invite()
+            awaitState { phone.stage == PhoneStage.ConfirmLink }
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(31))
+            compose.runOnIdle { phone.decideLink(true); phone.decideLink(false) }
+            awaitState { late.isDone }
+            assertFalse(late.get())
+
+            val accepted = invite()
+            awaitState { phone.stage == PhoneStage.ConfirmLink }
+            compose.onNodeWithText("仅本次连接").performClick()
+            awaitState { accepted.isDone }
+            assertTrue(accepted.get())
+            assertTrue(phone.received.isEmpty())
+
+            val fresh = invite()
+            awaitState { phone.stage == PhoneStage.ConfirmLink }
+            assertFalse(fresh.isDone)
+            compose.runOnIdle { phone.close() }
+            awaitState { fresh.isDone }
+            assertFalse(fresh.get())
+        } finally {
+            lock.setIsDeviceLocked(false)
+            compose.runOnIdle { phone.close(); phone.preferences.enableAlliance(false); model.close() }
+        }
+    }
+
     @Test fun sendsOnlyToTheExplicitDesktopEvenIfItsConnectionDropsAndPreservesStoppedSelection() {
         val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get()
         val api = NativeApi()

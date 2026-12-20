@@ -6,8 +6,8 @@ namespace Hinge.Tests;
 public class DesktopInstallationTests
 {
     private const string Directory = @"C:\Apps\Hinge\";
-    private static readonly DesktopRelease Update = new("v3.13.12", "3.6.7", false,
-        "Hinge-3.6.7-Windows-x64-Setup.exe", "Hinge-3.6.7-Windows-x64-Portable.zip");
+    private static readonly DesktopRelease Update = new("v3.14.0", "3.14.0", false,
+        "Hinge-3.14.0-Windows-x64-Setup.exe", "Hinge-3.14.0-Windows-x64-Portable.zip");
 
     [Theory]
     [InlineData(@"C:\Apps\Hinge", false, true)]

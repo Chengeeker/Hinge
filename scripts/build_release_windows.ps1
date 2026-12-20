@@ -78,6 +78,15 @@ foreach ($versionFile in $versionFiles) {
     }
 }
 
+# The public tag, the Android app and both Windows packages share one version.
+$androidGradle = Get-Content -LiteralPath (Join-Path $repoRoot 'app\build.gradle.kts') -Raw
+$desktopConstants = Get-Content -LiteralPath (Join-Path $repoRoot 'windows\Hinge.Core\Constants.cs') -Raw
+$androidVersion = [regex]::Match($androidGradle, '(?m)^\s*versionName\s*=\s*"([^"]+)"').Groups[1].Value
+$desktopVersion = [regex]::Match($desktopConstants, '\bconst\s+string\s+AppVersion\s*=\s*"([^"]+)"').Groups[1].Value
+if (-not $androidVersion -or $androidVersion -cne $productVersion -or $desktopVersion -cne $productVersion) {
+    throw "Hinge 版本不一致。Android $androidVersion，Windows 客户端 $desktopVersion，安装包 $productVersion"
+}
+
 $sparseManifestPath = Join-Path $repoRoot 'windows\Hinge.SparsePackage\AppxManifest.xml'
 $sparseVersion = "${productVersion}.0"
 $sparseManifest = Get-Content -LiteralPath $sparseManifestPath -Raw

@@ -219,12 +219,13 @@ SnapshotData ReadSnapshotFile() {
     }
 
     std::sort(snapshot.devices.begin(), snapshot.devices.end(), [](const auto& left, const auto& right) {
+        if (left.allowRelay != right.allowRelay) return !left.allowRelay;
         const int byName = _wcsicmp(left.name.c_str(), right.name.c_str());
         return byName == 0 ? _wcsicmp(left.id.c_str(), right.id.c_str()) < 0 : byName < 0;
     });
     snapshot.devices.erase(
         std::unique(snapshot.devices.begin(), snapshot.devices.end(), [](const auto& left, const auto& right) {
-            return _wcsicmp(left.id.c_str(), right.id.c_str()) == 0;
+            return left.allowRelay == right.allowRelay && _wcsicmp(left.id.c_str(), right.id.c_str()) == 0;
         }),
         snapshot.devices.end());
     return snapshot;
@@ -330,12 +331,13 @@ std::vector<DeviceEntry> ReadDevices() {
         if (result.empty()) result = ReadSnapshotFile().devices;
 
         std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
+            if (left.allowRelay != right.allowRelay) return !left.allowRelay;
             const int byName = _wcsicmp(left.name.c_str(), right.name.c_str());
             return byName == 0 ? _wcsicmp(left.id.c_str(), right.id.c_str()) < 0 : byName < 0;
         });
         result.erase(
             std::unique(result.begin(), result.end(), [](const auto& left, const auto& right) {
-                return _wcsicmp(left.id.c_str(), right.id.c_str()) == 0;
+                return left.allowRelay == right.allowRelay && _wcsicmp(left.id.c_str(), right.id.c_str()) == 0;
             }),
             result.end());
 

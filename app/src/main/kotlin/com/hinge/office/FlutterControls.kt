@@ -63,7 +63,8 @@ internal fun HingeBackButton(onClick: () -> Unit) {
     leadingIcon: @Composable (() -> Unit)? = null, supportingText: @Composable (() -> Unit)? = null,
     isError: Boolean = false, minLines: Int = 1, maxLines: Int = Int.MAX_VALUE,
     autofocus: Boolean = false, keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    visualTransformation: VisualTransformation = VisualTransformation.None) {
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    trailingIcon: @Composable (() -> Unit)? = null) {
     val scheme = MaterialTheme.colorScheme
     val focus=remember{FocusRequester()}
     LaunchedEffect(autofocus){if(autofocus)focus.requestFocus()}
@@ -79,11 +80,11 @@ internal fun HingeBackButton(onClick: () -> Unit) {
             interactionSource=interactions,cursorBrush=SolidColor(if(isError)scheme.error else scheme.primary),
             decorationBox={inner->OutlinedTextFieldDefaults.DecorationBox(value=value,innerTextField=inner,enabled=enabled,
                 singleLine=maxLines==1,visualTransformation=visualTransformation,interactionSource=interactions,
-                isError=isError,label=label,placeholder=placeholder,leadingIcon=leadingIcon,supportingText=supportingText,
+                isError=isError,label=label,placeholder=placeholder,leadingIcon=leadingIcon,trailingIcon=trailingIcon,supportingText=supportingText,
                 colors=colors,contentPadding=PaddingValues(horizontal=12.dp,vertical=10.dp),
                 container={OutlinedTextFieldDefaults.Container(enabled,isError,interactions,colors=colors,shape=RoundedCornerShape(16.dp))})})
     }else OutlinedTextField(value,onValueChange,modifier.focusRequester(focus),enabled=enabled,keyboardOptions=keyboardOptions,
-        label=label,placeholder=placeholder,leadingIcon=leadingIcon,supportingText=supportingText,isError=isError,
+        label=label,placeholder=placeholder,leadingIcon=leadingIcon,trailingIcon=trailingIcon,supportingText=supportingText,isError=isError,
         minLines=minLines,maxLines=maxLines,visualTransformation=visualTransformation,shape=RoundedCornerShape(16.dp),colors=colors)
 }
 

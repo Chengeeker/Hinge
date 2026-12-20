@@ -85,6 +85,32 @@ public sealed class ExplorerSendMenuTests : IDisposable
     }
 
     [Fact]
+    public void OfflinePhoneKeepsLanFirstAndRequiresAnExplicitRelayChoice()
+    {
+        Assert.False(Assert.Single(ExplorerSendMenu.ActionsFor("id", "手机", true, true)).AllowRelay);
+        Assert.False(Assert.Single(ExplorerSendMenu.ActionsFor("id", "手机", false, false)).AllowRelay);
+        var options = ExplorerSendMenu.ActionsFor("id", "手机", false, true).ToArray();
+        Assert.Equal(2, options.Length);
+        Assert.Contains("等上线发送", options[0].Name);
+        Assert.False(options[0].AllowRelay);
+        Assert.Contains("尝试云中转", options[1].Name);
+        Assert.True(options[1].AllowRelay);
+        using var menu = Registry.CurrentUser.CreateSubKey(_path);
+        ExplorerSendMenu.WriteLegacyMenu(menu, Exe, options);
+        Assert.True(ExplorerSendMenu.HasCurrentCommands(menu, Exe, options));
+        using var shell = menu.OpenSubKey(Shell)!;
+        Assert.Equal(2, shell.SubKeyCount);
+        foreach (var key in shell.GetSubKeyNames())
+        {
+            using var command = shell.OpenSubKey(key + @"\command")!;
+            var template = Assert.IsType<string>(command.GetValue(string.Empty));
+            Assert.True(ShellSendRequest.TryParse(template.Replace("%1", @"C:\sample.txt"), out var parsed));
+            Assert.Equal("id", parsed!.DeviceId);
+            Assert.Equal(key.StartsWith("device_1_"), parsed.AllowRelay);
+        }
+    }
+
+    [Fact]
     public void OnlyAnExplicitlyLabelledOfflineVerbEnablesRelay()
     {
         using var menu = Registry.CurrentUser.CreateSubKey(_path);

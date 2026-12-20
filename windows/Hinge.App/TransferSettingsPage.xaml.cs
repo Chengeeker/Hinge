@@ -8,7 +8,7 @@ public sealed partial class TransferSettingsPage : Page
     public Button BackToSettings => BackToSettingsButton;
     public TextBox StoragePath => StoragePathTextBox;
     public Button Storage => StorageButton;
-    public TextBox PairingCode => PairingCodeTextBox;
+    public PasswordBox PairingCode => PairingCodeTextBox;
     public Button SavePairingCode => SavePairingCodeButton;
     public Button ClearPairingCode => ClearPairingCodeButton;
     public TextBlock PairingCodeStatus => PairingCodeStatusText;

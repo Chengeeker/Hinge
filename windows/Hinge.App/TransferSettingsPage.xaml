@@ -66,40 +66,36 @@
                 <TextBlock Text="设备连接" Style="{StaticResource HingeM3SectionHeaderStyle}" Margin="4,0,0,0" />
                 <Border Style="{StaticResource HingeCardStyle}" Padding="0">
                     <StackPanel>
-                        <Grid Padding="20,14" ColumnSpacing="16">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="2*" />
-                                <ColumnDefinition Width="180" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4" VerticalAlignment="Center">
-                                <TextBlock Text="连接安全" Style="{StaticResource HingeM3TitleMediumStyle}" />
-                                <TextBlock Text="更改本机配对码会断开当前局域网连接，连接时需验证新配对码。" TextWrapping="Wrap" Style="{StaticResource HingeM3BodyVariantStyle}" />
-                            </StackPanel>
-                            <TextBox
-                                x:Name="PairingCodeTextBox"
-                                AutomationProperties.Name="设备配对码"
-                                AutomationProperties.AutomationId="TransferSettingsPage.PairingCodeTextBox"
-                                Grid.Column="1"
-                                MaxLength="6"
-                                PlaceholderText="6 位数字"
-                                Width="180"
-                                HorizontalAlignment="Left" />
-                            <local:HandCursorButton
-                                x:Name="SavePairingCodeButton"
-                                AutomationProperties.AutomationId="TransferSettingsPage.SavePairingCodeButton"
-                                Grid.Column="2"
-                                Content="保存"
-                                Style="{StaticResource HingeM3FilledButtonStyle}"
-                                MinWidth="72" />
-                            <local:HandCursorButton
-                                x:Name="ClearPairingCodeButton"
-                                AutomationProperties.AutomationId="TransferSettingsPage.ClearPairingCodeButton"
-                                Grid.Column="3"
-                                Content="清除"
-                                MinWidth="72" />
-                        </Grid>
+                        <StackPanel Padding="20,14" Spacing="8">
+                            <TextBlock Text="本机配对码（可选）" Style="{StaticResource HingeM3TitleMediumStyle}" />
+                            <TextBlock x:Name="PairingCodeStatusText" TextWrapping="Wrap"
+                                Text="已关闭 · 手机连接本机无需填码"
+                                Style="{StaticResource HingeM3BodyVariantStyle}" />
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" MaxWidth="180" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox
+                                    x:Name="PairingCodeTextBox"
+                                    AutomationProperties.Name="本机配对码"
+                                    AutomationProperties.AutomationId="TransferSettingsPage.PairingCodeTextBox"
+                                    MaxLength="6" PasswordRevealMode="Peek"
+                                    PlaceholderText="6 位数字" />
+                                <local:HandCursorButton
+                                    x:Name="SavePairingCodeButton"
+                                    AutomationProperties.AutomationId="TransferSettingsPage.SavePairingCodeButton"
+                                    Grid.Column="1" Content="开启"
+                                    Style="{StaticResource HingeM3FilledButtonStyle}" MinWidth="72" />
+                                <local:HandCursorButton
+                                    x:Name="ClearPairingCodeButton"
+                                    AutomationProperties.AutomationId="TransferSettingsPage.ClearPairingCodeButton"
+                                    Grid.Column="2" Content="关闭配对码" Visibility="Collapsed" />
+                            </Grid>
+                            <TextBlock Text="更改设置会断开当前的手机连接。" TextWrapping="Wrap"
+                                Style="{StaticResource HingeM3BodyVariantStyle}" />
+                        </StackPanel>
                         <Border Height="1" Margin="20,0" Background="{ThemeResource HingeM3OutlineVariantBrush}" />
                         <Grid Padding="20,14" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -137,12 +133,6 @@
                                 Style="{StaticResource HingeM3OutlinedButtonStyle}"
                                 HorizontalAlignment="Right" />
                         </Grid>
-                        <Border Height="1" Margin="20,0" Background="{ThemeResource HingeM3OutlineVariantBrush}" />
-                        <TextBlock
-                            x:Name="PairingCodeStatusText"
-                            Text="未启用本机配对码"
-                            Style="{StaticResource HingeM3BodyVariantStyle}"
-                            Margin="20,10,20,14" />
                     </StackPanel>
                 </Border>
             </StackPanel>

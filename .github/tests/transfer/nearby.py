@@ -112,7 +112,12 @@ def nearby(sender, receiver, sample, *, again=False, reject=False):
             receiver.capture("first-help")
     sender.tap(label)
     code = r"\d{3} \d{3}"
-    assert sender.find(code).get("text") == receiver.find(code).get("text")
+    receiver.find("核对数字（可选）")
+    sender.find("核对数字（可选）")
+    if not again:
+        sender.tap("核对数字（可选）")
+        receiver.tap("核对数字（可选）")
+        assert sender.find(code).get("text") == receiver.find(code).get("text")
     if not again:
         sender.capture(sample + "-wait")
         receiver.capture(sample + "-confirm")
@@ -154,7 +159,7 @@ def rejoin_wifi(phone):
     else:
         raise AssertionError("Wi-Fi did not reconnect")
     phone.tap("连接电脑")
-    phone.find("已保留 1 项，连接好或返回后继续选择收件人。")
+    phone.find("已保留 1 项，选择电脑后发送。")
     phone.tap("连接诊断")
     phone.find("正在监听设备会话")
     phone.capture("pc-reconnected")

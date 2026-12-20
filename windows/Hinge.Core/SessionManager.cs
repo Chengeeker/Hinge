@@ -54,6 +54,10 @@ public class SessionConnection : IDisposable
     private readonly DeviceIdentity _localIdentity;
     private readonly string _localPairingCode;
     private readonly string _remotePairingCode;
+    private const string PairingConfirmation = "pairing-confirm-v1";
+    // The local code protects the listener. A background dial is never equivalent
+    // to choosing a specific device locally. Require a verified target for it.
+    private readonly bool _requireLocalCode;
     private readonly bool _manualConnect;
     private readonly string? _expectedDeviceId;
     private readonly string _localPairingChallenge = PairingManager.CreateChallenge();
@@ -65,6 +69,8 @@ public class SessionConnection : IDisposable
     private bool _peerPairingRequired;
     private bool _peerPairingVerified;
     private bool _pairingProofSent;
+    private bool _requiresConfirmation;
+    private bool _targetConfirmed;
     private bool _peerIdentifiedRaised;
     private string _peerPairingChallenge = string.Empty;
 
@@ -78,7 +84,8 @@ public class SessionConnection : IDisposable
     public IPAddress? RemoteAddress => (_client.Client.RemoteEndPoint as IPEndPoint)?.Address;
     public bool PeerRequiresPairing => _peerPairingRequired;
     public bool IsPairingAuthenticated => _peerPairingVerified &&
-        (!_peerPairingRequired || _pairingProofSent);
+        (!_peerPairingRequired || (_pairingProofSent && (!_requiresConfirmation || _targetConfirmed)));
+    public bool TargetPairingConfirmed => _targetConfirmed;
     public string? PairingError { get; private set; }
     internal CancellationToken DisconnectedToken => _cts.Token;
 
@@ -94,7 +101,8 @@ public class SessionConnection : IDisposable
         string? localPairingCode = null,
         string? remotePairingCode = null,
         bool manualConnect = false,
-        string? expectedDeviceId = null)
+        string? expectedDeviceId = null,
+        bool reverseReply = false)
     {
         _client = client;
         _localIdentity = localIdentity;
@@ -103,6 +111,8 @@ public class SessionConnection : IDisposable
         _expectedDeviceId = expectedDeviceId;
         _localPairingCode = PairingManager.NormalizePairingCode(localPairingCode);
         _remotePairingCode = PairingManager.NormalizePairingCode(remotePairingCode);
+        _requireLocalCode = _localPairingCode.Length > 0 && !(isOutbound && !reverseReply &&
+            !string.IsNullOrWhiteSpace(expectedDeviceId) && (manualConnect || _remotePairingCode.Length > 0));
         try
         {
             _client.NoDelay = true;
@@ -125,9 +135,9 @@ public class SessionConnection : IDisposable
     {
         if (_started || Volatile.Read(ref _disposed) != 0) return;
         _started = true;
+        _ = CompleteBackgroundSendAsync(SendSessionIdentityAsync(MessageType.SessionInit));
         _ = Task.Run(() => ReadLoopAsync(_cts.Token));
         _ = Task.Run(() => HeartbeatLoopAsync(_cts.Token));
-        _ = CompleteBackgroundSendAsync(SendSessionIdentityAsync(MessageType.SessionInit));
         _ = AuthenticationTimeoutAsync(_cts.Token);
     }
 
@@ -269,7 +279,7 @@ public class SessionConnection : IDisposable
         return SendFrameAsync(type, bytes, cancellationToken);
     }
 
-    private Task SendSessionIdentityAsync(MessageType type) => SendJsonAsync(type, new
+    private Task SendSessionIdentityAsync(MessageType type, string proof = "", bool? accepted = null) => SendJsonAsync(type, new
     {
         deviceId = _localIdentity.DeviceId,
         name = _localIdentity.Name,
@@ -279,40 +289,34 @@ public class SessionConnection : IDisposable
         capabilities = new[]
         {
             ProtocolCompression.Capability,
-            ProtocolCompression.StreamingFileHashCapability, "file-save-result-v1"
+            ProtocolCompression.StreamingFileHashCapability, "file-save-result-v1", PairingConfirmation
         },
         maxPayloadSize = ProtocolFrame.MaxPayloadSize,
         manualConnect = _manualConnect,
         targetDeviceId = _expectedDeviceId,
-        pairingRequired = _localPairingCode.Length > 0,
+        pairingEnabled = _localPairingCode.Length > 0,
+        pairingRequired = _requireLocalCode,
         pairingChallenge = _localPairingChallenge,
-        pairingProof = string.Empty
+        pairingProof = proof,
+        pairingAccepted = accepted
     });
 
-    private async Task SendSessionAckAsync()
+    private async Task SendSessionAckAsync(bool? accepted = null)
     {
-        string proof = PairingManager.CreateProof(_remotePairingCode, _peerPairingChallenge);
-        if (_peerPairingRequired && proof.Length > 0) _pairingProofSent = true;
-
-        await SendJsonAsync(MessageType.SessionAck, new
+        // A protected listener only replies to the caller's challenge after
+        // verifying its proof. Legacy peers still exchange their normal ACK.
+        string proof = accepted == true
+            ? PairingManager.CreateProof(_localPairingCode, _peerPairingChallenge)
+            : _peerPairingRequired && accepted == null
+                ? PairingManager.CreateProof(_remotePairingCode, _peerPairingChallenge)
+                : string.Empty;
+        await SendSessionIdentityAsync(MessageType.SessionAck, proof, accepted);
+        if (accepted == false)
         {
-            deviceId = _localIdentity.DeviceId,
-            name = _localIdentity.Name,
-            manufacturer = string.Empty,
-            model = string.Empty,
-            platform = "windows",
-            capabilities = new[]
-            {
-                ProtocolCompression.Capability,
-                ProtocolCompression.StreamingFileHashCapability, "file-save-result-v1"
-            },
-            maxPayloadSize = ProtocolFrame.MaxPayloadSize,
-            manualConnect = _manualConnect,
-        targetDeviceId = _expectedDeviceId,
-            pairingRequired = _localPairingCode.Length > 0,
-            pairingChallenge = _localPairingChallenge,
-            pairingProof = proof
-        });
+            Dispose();
+            return;
+        }
+        if (_peerPairingRequired && accepted == null && proof.Length > 0) _pairingProofSent = true;
         TryCompleteAuthentication();
     }
 
@@ -348,7 +352,10 @@ public class SessionConnection : IDisposable
 
                 if (ProtocolFrame.TryCreate(headerBuffer, payload, out var frame) && frame != null)
                 {
-                    HandleIncomingFrame(frame);
+                    if (frame.Type is MessageType.SessionInit or MessageType.SessionAck)
+                        await AcceptPeerIdentityAsync(frame.Payload, frame.Type == MessageType.SessionAck).ConfigureAwait(false);
+                    else
+                        HandleIncomingFrame(frame);
                 }
             }
         }
@@ -378,16 +385,6 @@ public class SessionConnection : IDisposable
                 Resumed?.Invoke(this, EventArgs.Empty);
         }
 
-        if (frame.Type is MessageType.SessionInit or MessageType.SessionAck)
-        {
-            AcceptPeerIdentity(frame.Payload);
-            if (frame.Type == MessageType.SessionInit)
-            {
-                _ = CompleteBackgroundSendAsync(SendSessionAckAsync());
-            }
-            return;
-        }
-
         if (frame.Type == MessageType.HeartbeatPing)
         {
             _ = CompleteBackgroundSendAsync(
@@ -401,6 +398,7 @@ public class SessionConnection : IDisposable
             return;
         }
 
+        if (!IsSessionReady || !IsPairingAuthenticated) return;
         if (frame.Type == MessageType.CompressedControl)
         {
             if (!ProtocolCompression.TryDecompress(
@@ -426,7 +424,7 @@ public class SessionConnection : IDisposable
         FrameReceived?.Invoke(this, frame);
     }
 
-    private void AcceptPeerIdentity(byte[] payload)
+    private async Task AcceptPeerIdentityAsync(byte[] payload, bool ack)
     {
         try
         {
@@ -436,6 +434,7 @@ public class SessionConnection : IDisposable
             if (string.IsNullOrWhiteSpace(deviceId) || deviceId == _localIdentity.DeviceId) return;
             string? targetId = root.TryGetProperty("targetDeviceId", out var target) ? target.GetString() : null;
             if ((!string.IsNullOrEmpty(_expectedDeviceId) && !string.Equals(deviceId, _expectedDeviceId, StringComparison.OrdinalIgnoreCase)) ||
+                (PeerInfo != null && !string.Equals(deviceId, PeerInfo.DeviceId, StringComparison.OrdinalIgnoreCase)) ||
                 (!string.IsNullOrEmpty(targetId) && !string.Equals(targetId, _localIdentity.DeviceId, StringComparison.OrdinalIgnoreCase)))
             {
                 PairingError = "目标设备身份已变化，请重新发现并连接。";
@@ -444,6 +443,7 @@ public class SessionConnection : IDisposable
             }
 
 
+            if (IsSessionReady) return;
             bool pairingRequired = root.TryGetProperty("pairingRequired", out var requiredValue) &&
                 requiredValue.ValueKind == JsonValueKind.True;
             string pairingChallenge = root.TryGetProperty("pairingChallenge", out var challengeValue)
@@ -460,18 +460,27 @@ public class SessionConnection : IDisposable
                 root.TryGetProperty("manufacturer", out var manufacturerValue) ? manufacturerValue.GetString() ?? string.Empty : string.Empty,
                 root.TryGetProperty("model", out var modelValue) ? modelValue.GetString() ?? string.Empty : string.Empty,
                 ReadCapabilities(root),
-                pairingRequired,
+                pairingRequired || (root.TryGetProperty("pairingEnabled", out var enabled) && enabled.ValueKind == JsonValueKind.True),
                 ReadMaxPayloadSize(root),
                 root.TryGetProperty("manualConnect", out var manual) && manual.ValueKind == JsonValueKind.True);
 
-            _peerPairingRequired = pairingRequired;
-            if (!string.IsNullOrWhiteSpace(pairingChallenge))
+            bool confirms = peer.Capabilities?.Contains(PairingConfirmation) == true;
+            if ((PeerInfo != null && (_peerPairingRequired != pairingRequired ||
+                    _requiresConfirmation != confirms || _peerPairingChallenge != pairingChallenge.Trim().ToLowerInvariant())) ||
+                (IsOutbound && _remotePairingCode.Length > 0 && !pairingRequired) ||
+                (IsOutbound && _localPairingCode.Length > 0 && !_requireLocalCode && !_manualConnect && !confirms))
             {
-                _peerPairingChallenge = pairingChallenge.Trim().ToLowerInvariant();
+                PairingError = "配对设置已变化，请刷新后重新连接。";
+                Dispose();
+                return;
             }
-            _peerPairingVerified = _localPairingCode.Length == 0 ||
+            PeerInfo = peer;
+            _peerPairingRequired = pairingRequired;
+            _requiresConfirmation = confirms;
+            _peerPairingChallenge = pairingChallenge.Trim().ToLowerInvariant();
+            _peerPairingVerified = !_requireLocalCode ||
                 PairingManager.VerifyProof(_localPairingCode, _localPairingChallenge, pairingProof);
-            if (_localPairingCode.Length > 0 && !_peerPairingVerified)
+            if (!_peerPairingVerified)
             {
                 PairingError = "本机已设置配对码，但对方未提供正确配对码。";
             }
@@ -480,16 +489,28 @@ public class SessionConnection : IDisposable
                 PairingError = "目标设备需要输入 6 位配对码。";
             }
 
-            if (PeerInfo?.DeviceId == peer.DeviceId)
+            if (!IsOutbound && _requireLocalCode && confirms)
             {
-                // A duplicate SessionInit/SessionAck is normal when both
-                // sides start together. Keep the session usable even if the
-                // first identity frame arrived before the UI subscribed.
-                PeerInfo = peer;
-                TryCompleteAuthentication();
+                if (ack) await SendSessionAckAsync(_peerPairingVerified).ConfigureAwait(false);
                 return;
             }
-            PeerInfo = peer;
+            if (!ack)
+            {
+                await SendSessionAckAsync().ConfigureAwait(false);
+                return;
+            }
+            if (IsOutbound && pairingRequired && confirms)
+            {
+                _targetConfirmed = root.TryGetProperty("pairingAccepted", out var accepted) &&
+                    accepted.ValueKind == JsonValueKind.True &&
+                    PairingManager.VerifyProof(_remotePairingCode, _localPairingChallenge, pairingProof);
+                if (!_targetConfirmed)
+                {
+                    PairingError = _remotePairingCode.Length == 0 ? "请连接并输入对方的配对码。" : "配对码不正确，请重新输入。";
+                    Dispose();
+                    return;
+                }
+            }
             TryCompleteAuthentication();
         }
         catch (JsonException)
@@ -516,16 +537,7 @@ public class SessionConnection : IDisposable
     {
         if (PeerInfo == null || Volatile.Read(ref _disposed) != 0 || IsSessionReady) return;
 
-        if (_localPairingCode.Length > 0 && !_peerPairingVerified)
-        {
-            return;
-        }
-
-        if (_peerPairingRequired && !_pairingProofSent)
-        {
-            PairingError ??= "目标设备需要输入 6 位配对码。";
-            return;
-        }
+        if (!IsPairingAuthenticated) return;
 
         PairingError = null;
         EstablishedPeer ??= PeerInfo;
@@ -782,7 +794,8 @@ public class SessionManager : IDisposable
         string? remotePairingCode = null,
         CancellationToken cancellationToken = default,
         bool manualConnect = false,
-        string? expectedDeviceId = null)
+        string? expectedDeviceId = null,
+        bool reverseReply = false)
     {
         var matchingIp = NetworkInterfaceHelper.FindMatchingLocalPhysicalAddress(remoteIp);
         if (matchingIp != null)
@@ -792,7 +805,7 @@ public class SessionManager : IDisposable
             {
                 boundClient.Client.Bind(new IPEndPoint(matchingIp, 0));
                 await ConnectWithTimeoutAsync(boundClient, remoteIp, port, cancellationToken);
-                return RegisterConnection(boundClient, isOutbound: true, remotePairingCode: remotePairingCode, manualConnect, expectedDeviceId);
+                return RegisterConnection(boundClient, isOutbound: true, remotePairingCode: remotePairingCode, manualConnect, expectedDeviceId, reverseReply);
             }
             catch
             {
@@ -805,7 +818,7 @@ public class SessionManager : IDisposable
         try
         {
             await ConnectWithTimeoutAsync(client, remoteIp, port, cancellationToken);
-            return RegisterConnection(client, isOutbound: true, remotePairingCode: remotePairingCode, manualConnect, expectedDeviceId);
+            return RegisterConnection(client, isOutbound: true, remotePairingCode: remotePairingCode, manualConnect, expectedDeviceId, reverseReply);
         }
         catch
         {
@@ -861,13 +874,14 @@ public class SessionManager : IDisposable
         bool isOutbound,
         string? remotePairingCode,
         bool manualConnect = false,
-        string? expectedDeviceId = null)
+        string? expectedDeviceId = null,
+        bool reverseReply = false)
     {
         SessionConnection connection;
         lock (_lock)
         {
             connection = new SessionConnection(client, _localIdentity, isOutbound,
-                _localPairingCode, remotePairingCode, manualConnect, expectedDeviceId);
+                _localPairingCode, remotePairingCode, manualConnect, expectedDeviceId, reverseReply);
             connection.FrameReceived += (_, frame) =>
                 MessageReceived?.Invoke(this, new SessionMessageEventArgs(frame, connection));
             connection.PeerIdentified += (_, _) => RemoveDuplicateConnections(connection);
@@ -932,7 +946,8 @@ public class SessionManager : IDisposable
         lock (_lock)
         {
             return _connections.FirstOrDefault(connection =>
-                connection.IsSessionReady && connection.RemoteDeviceId == deviceId);
+                connection.IsSessionReady && connection.IsPairingAuthenticated &&
+                    string.Equals(connection.RemoteDeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
         }
     }
 

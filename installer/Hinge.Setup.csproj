@@ -6,10 +6,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Hinge-Setup</AssemblyName>
-    <Version>3.6.3</Version>
-    <AssemblyVersion>3.6.3.0</AssemblyVersion>
-    <FileVersion>3.6.3.0</FileVersion>
-    <InformationalVersion>3.6.3</InformationalVersion>
+    <Version>3.6.4</Version>
+    <AssemblyVersion>3.6.4.0</AssemblyVersion>
+    <FileVersion>3.6.4.0</FileVersion>
+    <InformationalVersion>3.6.4</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>Hinge.Setup</RootNamespace>
     <ApplicationIcon>..\windows\Hinge.App\Assets\app_icon.ico</ApplicationIcon>

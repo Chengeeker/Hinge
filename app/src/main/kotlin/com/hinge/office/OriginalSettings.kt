@@ -53,9 +53,10 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
     val shadow=bitmap.asImageBitmap()
     onDrawBehind{drawImage(shadow,Offset(-inset.toFloat(),-inset.toFloat()))}
 }
-@Composable fun DevicesPage(model:HingeModel,page:String,open:(String)->Unit) {
-    var manual by remember{mutableStateOf(false)}
-    var device by remember{mutableStateOf<Map<String,Any?>?>(null)}
+@Composable internal fun DevicesPage(
+    model: HingeModel, page: String, open: (String) -> Unit, send: ((ShareRow) -> Unit)? = null,
+) {
+    var manual by remember { mutableStateOf(false) }
     val connected=page=="已连接的机型"
     var diagnostics by remember { mutableStateOf(false) }
     var listener by remember{mutableStateOf<Map<String,Any?>>(emptyMap())}
@@ -67,14 +68,10 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
         }
     }
     OriginalPage(model.settings["floatingCapsuleNavigation"]==true) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)){OriginalSection(if (connected) "已连接的电脑" else "连接电脑",if(connected)"可接收文件的电脑" else "电脑打开 Hinge，两端连接同一 Wi-Fi 或热点")}
-            if(!connected){IconButton(onClick={manual=true}){HIcon("Symbols.add_link_rounded","通过 IP 地址连接")};IconButton(onClick={model.refreshDiscovery()}){HIcon("Symbols.refresh_rounded","重新广播")}}
-        }
-        Spacer(Modifier.height(12.dp))
-        if (!connected && model.phone.active) {
-            Text("已保留 ${model.phone.files.size} 项，连接好或返回后继续选择收件人。",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        if (!connected) {
+            Text(if (send != null) "已保留 ${model.phone.files.size} 项，选择电脑后发送。" else
+                "在电脑上打开 Hinge，两端连到同一 Wi-Fi 或热点。",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
         }
         val recovering = listener["retrying"] == true
@@ -109,37 +106,69 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
             }
             Spacer(Modifier.height(16.dp))
         }
-        val trusted=model.recentDevices.map{it.text("deviceId")}.toSet()
-        val devices=(if(connected)model.ready else (model.devices+model.ready+model.recentDevices).distinctBy{it.text("deviceId")}).sortedWith(compareBy<Map<String,Any?>>{if(it.text("deviceId") in trusted)0 else 1}.thenBy{it.text("name")})
-        if(devices.isEmpty()) OriginalEmpty(if(connected)"Symbols.devices_other_rounded" else "Symbols.search_rounded",if(connected)"还没有已连接设备" else "正在搜索附近的设备",if(connected)"在“连接电脑”中选择电脑后，点击“连接”即可使用。" else "请确保手机和电脑连在同一个局域网，并让两端应用保持打开。也可以使用右上角的 IP 定向探测。"){
-            HingeFilledButton(onClick={if(connected)open("连接设备")else model.refreshDiscovery()}){HIcon(if(connected)"Symbols.add_link_rounded" else "Symbols.refresh_rounded");Spacer(Modifier.width(8.dp));Text(if(connected)"连接设备" else "立即搜索")}
+        val ready = model.ready
+        val devices = if (connected) ready else connectionChoices(ready, model.devices, model.recentDevices)
+        if (devices.isEmpty()) {
+            if (connected) OriginalEmpty("Symbols.devices_other_rounded", "还没有已连接的电脑", "连接后即可收发文件。") {
+                HingeFilledButton(onClick = { open("连接设备") }) { Text("连接电脑") }
+            } else OriginalEmpty("Symbols.search_rounded", "正在查找电脑", "找不到时，可以用电脑的 IP 地址查找。")
         }
-        devices.forEach{peer->
-            val session=model.ready.firstOrNull{it.text("deviceId")==peer.text("deviceId")}
-            val online=session!=null||model.devices.any{it.text("deviceId")==peer.text("deviceId")}
-            val addresses=(peer["networkAddresses"] as? List<*>)?.joinToString(", ")?:peer.text("address",peer.text("remoteAddress"))
-            @Composable fun controls(){
-                if(connected&&model.connectingDevice==peer.text("deviceId"))HingeCircularProgressIndicator(Modifier.size(24.dp),strokeWidth=2.dp)
-                else if(session!=null)TextButton(onClick={model.disconnect(session)}){Text("断开")}
-                else if(!online && WakeOnLan.trustedComputer(model.recentDevices, peer.text("deviceId")) != null)
-                    WakeComputerButton(model, peer)
-                else HingeFilledButton(enabled=online&&model.connectingDevice.isEmpty(),onClick={if(peer["pairingRequired"]==true){device=peer;manual=true}else model.connectPeer(peer)}){Text(if(model.connectingDevice==peer.text("deviceId"))"连接中…" else "连接")}
+        devices.forEach { peer ->
+            val id = peer.text("deviceId")
+            val session = ready.firstOrNull { sameDeviceId(it.text("deviceId"), id) }
+            val online = session != null || model.devices.any { sameDeviceId(it.text("deviceId"), id) }
+            val working = sameDeviceId(model.connectingDevice, id)
+            val state = when {
+                session != null -> "已连接"
+                working -> "连接中…"
+                !online -> "离线"
+                peer["pairingRequired"] == true -> "需要配对码"
+                else -> "已发现"
             }
-            OriginalCard{
-                ComputerSummaryRow(peer, devices,
-                    if (session != null) "已连接" else if (online) "已发现" else "离线",
-                    addresses) { controls() }
-            };Spacer(Modifier.height(12.dp))
+            val addresses = if (diagnostics || connected) (peer["networkAddresses"] as? List<*>)?.joinToString(", ")
+                ?: peer.text("address").ifBlank { peer.text("remoteAddress") } else ""
+            OriginalCard {
+                ComputerSummaryRow(peer, devices, state, addresses) {
+                    when {
+                        working -> HingeCircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        !online && WakeOnLan.trustedComputer(model.recentDevices, id) != null -> WakeComputerButton(model, peer)
+                        !online -> Unit
+                        send != null -> HingeFilledButton(enabled = model.connectingDevice.isEmpty(),
+                            onClick = { send(peer) }, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                            Text(if (session != null) "发送" else "连接并发送")
+                        }
+                        session != null -> TextButton(onClick = { model.disconnect(session) }) { Text("断开") }
+                        else -> HingeFilledButton(enabled = model.connectingDevice.isEmpty(),
+                            onClick = { model.connectPeer(peer) }) { Text("连接") }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
         }
+        if (!connected) TextButton(onClick = { manual = true }) { Text("按 IP 查找") }
         if (!connected) TextButton(onClick = { diagnostics = !diagnostics }) {
             Text(if (diagnostics) "收起诊断" else "连接诊断")
         }
     }
-    if(manual){
-        var host by remember{mutableStateOf(device?.text("address")?:"")};var code by remember{mutableStateOf("")};var error by remember{mutableStateOf(false)}
-        HingeAlertDialog(onDismissRequest={manual=false;device=null},title={Text(if(device==null)"通过 IP 地址连接" else "连接设备")},text={Column{if(device==null)HingeTextField(host,{host=it},keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("设备 IP 地址")},placeholder={Text("例如 192.168.1.105")});if(device?.get("pairingRequired")==true){device?.let { PairingTargetText(it) };Text("该设备已启用本机配对码，请输入后继续连接。");Spacer(Modifier.height(16.dp));HingeTextField(code,{code=it.filter(Char::isDigit).take(6);error=false},autofocus=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("6 位数字配对码")},isError=error,supportingText={Row(Modifier.fillMaxWidth()){if(error)Text("请输入完整的 6 位数字");Spacer(Modifier.weight(1f));Text("${code.length}/6")}})}}},confirmButton={HingeFilledButton(onClick={if(device==null&&host.isBlank())Unit else if(device!=null&&code.length!=6)error=true else{if(device==null)model.probeManualIp(host)else model.connectPeer(device!!,code);manual=false;device=null}}){Text(if(device==null)"探测" else "连接")}},dismissButton={TextButton(onClick={manual=false;device=null}){Text("取消")}})
+    if (manual) {
+        var host by remember { mutableStateOf("") }
+        HingeAlertDialog(onDismissRequest = { manual = false }, title = { Text("按 IP 查找") }, text = {
+            HingeTextField(host, { host = it }, autofocus = true, maxLines = 1,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii),
+                label = { Text("电脑 IP 地址") }, placeholder = { Text("例如 192.168.1.105") })
+        }, confirmButton = {
+            HingeFilledButton(enabled = host.isNotBlank(), onClick = { model.probeManualIp(host); manual = false }) { Text("查找") }
+        }, dismissButton = { TextButton(onClick = { manual = false }) { Text("取消") } })
     }
 }
+
+internal fun connectionChoices(ready: List<ShareRow>, nearby: List<ShareRow>, history: List<ShareRow>): List<ShareRow> {
+    val known = history.map { it.text("deviceId").lowercase() }.toSet()
+    val choices = nearby.sortedWith(compareBy<ShareRow> { it.text("deviceId").lowercase() !in known }.thenBy { it.text("name") })
+    return (ready + choices + history).filter { it.text("deviceId").isNotBlank() }.distinctBy { it.text("deviceId").lowercase() }
+}
+
 @Composable internal fun PairingTargetText(peer: Map<String, Any?>) {
     Text(peer.text("name"), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
     val address = peer.text("address").ifBlank { peer.text("remoteAddress") }
@@ -148,11 +177,61 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
     }
     Spacer(Modifier.height(8.dp))
 }
-@Composable fun PairingSettings(model:HingeModel,close:()->Unit) {
-    var code by remember{mutableStateOf(model.settings.text("localPairingCode"))};var error by remember{mutableStateOf(false)}
-    val explanation = "其他设备连接时需验证这 6 位数字。更改或清除配对码会断开当前局域网连接。留空表示关闭。"
-    HingeAlertDialog(onDismissRequest=close,title={Text("本机配对码")},text={Column{Text(explanation);Spacer(Modifier.height(16.dp));HingeTextField(code,{code=it.filter(Char::isDigit).take(6);error=false},autofocus=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("6 位数字")},isError=error,supportingText={Row(Modifier.fillMaxWidth()){if(error)Text("请输入完整的 6 位数字");Spacer(Modifier.weight(1f));Text("${code.length}/6")}})}},confirmButton={HingeFilledButton(onClick={if(code.isNotEmpty()&&code.length!=6)error=true else model.run{model.saveSetting("localPairingCode",code);close()}}){Text("保存")}},dismissButton={TextButton(onClick=close){Text("取消")}})
+@Composable private fun PairingCodeField(code: String, label: String, focus: Boolean = true, change: (String) -> Unit) {
+    var visible by remember { mutableStateOf(false) }
+    HingeTextField(code, { change(it.filter { c -> c in '0'..'9' }.take(6)) },
+        modifier = Modifier.fillMaxWidth(), autofocus = focus, maxLines = 1,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+        visualTransformation = if (visible) androidx.compose.ui.text.input.VisualTransformation.None
+            else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+        label = { Text(label) }, supportingText = { Text("${code.length}/6") },
+        trailingIcon = {
+            IconButton(onClick = { visible = !visible }) {
+                HIcon(if (visible) "Symbols.visibility_off_rounded" else "Symbols.visibility_rounded",
+                    if (visible) "隐藏配对码" else "显示配对码")
+            }
+        })
 }
+
+@Composable internal fun ComputerPairingDialog(
+    peer: ShareRow, sending: Boolean, close: () -> Unit, connect: (String) -> Unit,
+) {
+    var code by remember { mutableStateOf("") }
+    HingeAlertDialog(onDismissRequest = close, title = { Text("输入电脑的配对码") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PairingTargetText(peer)
+            PairingCodeField(code, "电脑上设置的 6 位数字") { code = it }
+        }
+    }, confirmButton = {
+        HingeFilledButton(enabled = code.length == 6, onClick = { connect(code) }) {
+            Text(if (sending) "连接并发送" else "连接")
+        }
+    }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+}
+
+@Composable fun PairingSettings(model: HingeModel, close: () -> Unit) {
+    LocalPairingDialog(model.settings.text("localPairingCode"), close) { code ->
+        model.run { model.saveSetting("localPairingCode", code); close() }
+    }
+}
+
+@Composable internal fun LocalPairingDialog(current: String, close: () -> Unit, save: (String) -> Unit) {
+    val enabled = current.isNotEmpty()
+    var code by remember(current) { mutableStateOf(current) }
+    HingeAlertDialog(onDismissRequest = close, title = { Text("本机配对码（可选）") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (enabled) "已开启。电脑连接这台手机时需要输入配对码。" else
+                "默认关闭。开启后，电脑连接这台手机时才需要输入配对码。")
+            PairingCodeField(code, "6 位数字", focus = !enabled) { code = it }
+            Text("更改设置会断开当前的电脑连接。", style = MaterialTheme.typography.bodySmall)
+            if (enabled) TextButton(onClick = { save("") }) { Text("关闭配对码") }
+        }
+    }, confirmButton = {
+        HingeFilledButton(enabled = code.length == 6 && code != current, onClick = { save(code) }) { Text(if (enabled) "更改" else "开启") }
+    }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+}
+
 @Composable fun PhoneRemoteSettings(model:HingeModel,open:(String)->Unit) {
     val menuHost = rememberListMenuHost(model.settings)
     Box(menuHost.capture) {

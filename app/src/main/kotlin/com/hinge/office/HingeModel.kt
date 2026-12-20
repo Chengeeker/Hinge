@@ -61,7 +61,8 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     var discoveryListening by mutableStateOf(false)
     var discoveryError by mutableStateOf("")
     var connectingDevice by mutableStateOf("")
-    private val expectedPeers=mutableMapOf<String,String>()
+    private val expectedPeers = mutableMapOf<String, String>()
+    private val endedAttempts = mutableMapOf<String, String>()
     private val automaticAttempts=mutableMapOf<String,Long>()
     private val subscriptions = mutableListOf<Closeable>()
     private val commands = Semaphore(4)
@@ -234,32 +235,69 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         remote?.takeIf { it.peer.text("deviceId") == id }?.close()
         api.call("nativeDisconnectDevice", mapOf("deviceId" to id))
     }
-    fun connectPeer(peer:Map<String,Any?>,code:String="",automatic:Boolean=false)=run{
-        val id=peer.text("deviceId")
-        if(connectingDevice.isNotEmpty()||ready.any{sameDeviceId(it.text("deviceId"), id)})return@run
-        if (automatic && (isManuallyDisconnected(id) || isCheckingConnection(id))) return@run
-        require(code.isEmpty()||code.matches(Regex("[0-9]{6}"))){"配对码必须为 6 位数字"}
-        connectingDevice=id
-        try{
-            val addresses=(listOf(peer.text("address"))+(peer["networkAddresses"] as? List<*>).orEmpty().filterIsInstance<String>()).filter{it.isNotBlank()&&it.length<=256}.distinct().take(4)
-            if(peer["pairingRequired"]!=true)for(address in addresses){val target=withContext(Dispatchers.IO){InetAddress.getByName(address)};probePeer(target,peer.number("discoveryPort",52830).toInt().takeIf{it in 1..65535}?:52830,reverse=true,automatic=automatic,targetDeviceId=id)}
-            outer@for(address in addresses)for(port in listOf(peer.number("port",52831).toInt(),52831).distinct()){
-                if(ready.any{sameDeviceId(it.text("deviceId"), id)}||(automatic&&isManuallyDisconnected(id)))break@outer
-                if(port !in 1..65535)continue
-                val connection=UUID.randomUUID().toString();expectedPeers[connection]=id
-                try{
-                    api.call("nativeConnect",mapOf("connectionId" to connection,"address" to address,"port" to port,"remotePairingCode" to code,"manualConnect" to !automatic,"expectedDeviceId" to id))
-                    withTimeoutOrNull(2500){while(ready.none{sameDeviceId(it.text("deviceId"), id)}&&(!automatic||!isManuallyDisconnected(id)))delay(50)}
-                    if(ready.none{sameDeviceId(it.text("deviceId"), id)})api.call("nativeDisconnect",mapOf("connectionId" to connection,"manual" to false))
-                }finally{expectedPeers.remove(connection)}
+    fun connectPeer(
+        peer: Map<String, Any?>, code: String = "", automatic: Boolean = false, reverseReply: Boolean = false,
+    ) = run {
+        val id = peer.text("deviceId")
+        fun connected() = ready.any { sameDeviceId(it.text("deviceId"), id) }
+        if (id.isBlank() || connectingDevice.isNotEmpty() || connected()) return@run
+        val needsCode = peer["pairingRequired"] == true
+        val localProtected = settings.text("localPairingCode").isNotEmpty()
+        if (reverseReply && (localProtected || needsCode)) return@run
+        if (automatic && (isManuallyDisconnected(id) || isCheckingConnection(id) ||
+                HingeForegroundService.current?.connectionBroker()?.canAutoConnect(id, needsCode) != true)
+        ) return@run
+        if (!automatic && needsCode && code.isEmpty()) {
+            pairingRequest = peer
+            return@run
+        }
+        require(code.isEmpty() || code.matches(Regex("[0-9]{6}"))) { "配对码必须为 6 位数字" }
+        connectingDevice = id
+        try {
+            val addresses = (listOf(peer.text("address")) +
+                (peer["networkAddresses"] as? List<*>).orEmpty().filterIsInstance<String>())
+                .filter { it.isNotBlank() && it.length <= 256 }.distinct().take(4)
+            val reverse = !reverseReply && !needsCode && !localProtected
+            if (reverse) for (address in addresses) {
+                val target = withContext(Dispatchers.IO) { InetAddress.getByName(address) }
+                probePeer(target, peer.number("discoveryPort", 52830).toInt().takeIf { it in 1..65535 } ?: 52830,
+                    reverse = true, automatic = automatic, targetDeviceId = id)
             }
-            if(!automatic&&ready.none{sameDeviceId(it.text("deviceId"), id)})message="无法连接设备，请检查网络和配对码"
-        }finally{connectingDevice=""}
+            var error = ""
+            outer@ for (address in addresses) for (port in listOf(peer.number("port", 52831).toInt(), 52831).distinct()) {
+                if (connected() || (automatic && isManuallyDisconnected(id))) break@outer
+                if (port !in 1..65535) continue
+                val connection = UUID.randomUUID().toString()
+                expectedPeers[connection] = id
+                try {
+                    api.call("nativeConnect", mapOf(
+                        "connectionId" to connection, "address" to address, "port" to port,
+                        "remotePairingCode" to code, "remotePairingRequired" to needsCode,
+                        "manualConnect" to !automatic, "reverseReply" to reverseReply, "expectedDeviceId" to id,
+                    ))
+                    withTimeoutOrNull(2500) {
+                        while (!connected() && (!automatic || !isManuallyDisconnected(id)) &&
+                            (reverse || connection !in endedAttempts)) delay(50)
+                    }
+                    if (!connected()) {
+                        error = endedAttempts[connection].orEmpty()
+                        api.call("nativeDisconnect", mapOf("connectionId" to connection, "manual" to false))
+                        if (error.isNotEmpty()) break@outer
+                    }
+                } finally {
+                    expectedPeers.remove(connection)
+                    endedAttempts.remove(connection)
+                }
+            }
+            if (!automatic && !reverseReply && !connected()) message = error.ifEmpty {
+                "无法连接，请确认电脑已打开 Hinge，且两端在同一网络。"
+            }
+        } finally { connectingDevice = "" }
     }
     fun probeManualIp(host:String)=run{
         require(host.trim().matches(Regex("[0-9a-fA-F:.%]+"))){"请输入有效的设备 IP 地址"}
         val address=withContext(Dispatchers.IO){InetAddress.getByName(host.trim())}
-        probePeer(address,52830).join();message="已向 ${host.trim()} 发送定向探测"
+        probePeer(address,52830).join();message="正在查找 ${host.trim()} 上的电脑"
     }
     suspend fun sendFrame(connection: String, type: Int, bytes: ByteArray) {
         api.call("nativeSendFrame", mapOf("connectionId" to connection, "type" to type, "payload" to bytes))
@@ -397,6 +435,9 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 if (state == null && event.text("state") != "disconnected") return
                 val merged = connections[id].orEmpty() + event + ("state" to (state ?: "disconnected"))
                 val expectedDeviceId = expectedPeers[id]
+                if (expectedDeviceId != null && event.text("state") == "disconnected") {
+                    endedAttempts[id] = event.text("pairingError").takeUnless { it == "identity_timeout" }.orEmpty()
+                }
                 val actualDeviceId = merged.text("deviceId")
                 if (merged.text("state") == "connected" &&
                     shouldRejectConnectedUiPeer(expectedDeviceId, actualDeviceId)
@@ -791,28 +832,31 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 known.remove(it)
                 seen.remove(it)
                 replies.remove(it)
-                requests.remove(it)
+                requests.remove(it.lowercase())
+                automaticAttempts.remove(it.lowercase())
             }
             if (known.size >= 256 && id !in known) return
             val row = peer + ("address" to source.hostAddress)
             known[id] = row
             seen[id] = now
             devices = known.values.toList()
-            if (peer["connectionRequested"] == true && now - (requests[id] ?: 0) > 2_000 &&
+            val key = id.lowercase()
+            val knownComputer = recentDevices.any { sameDeviceId(it.text("deviceId"), id) }
+            val automatic = peer["automaticReconnect"] == true
+            // Discovery can refresh a row or recover a known route. Only a local
+            // button can ask for a code, including after a sheet is dismissed.
+            if (peer["connectionRequested"] == true && now - (requests[key] ?: 0) > 2_000 &&
+                canReplyToReverseRequest(automatic, knownComputer, peer["pairingRequired"] == true,
+                    settings.text("localPairingCode").isNotEmpty(), isManuallyDisconnected(id)) &&
                 this@HingeModel.ready.none { sameDeviceId(it.text("deviceId"), id) }
             ) {
-                requests[id] = now
-                val automatic = peer["automaticReconnect"] == true
-                if (!automatic || !isManuallyDisconnected(id)) {
-                    if (peer["pairingRequired"] != true) connectPeer(row, automatic = automatic)
-                    else if (pairingRequest == null) pairingRequest = row
-                }
-            }
-            if (foreground && this@HingeModel.ready.isEmpty() && connectingDevice.isEmpty() && !isManuallyDisconnected(id) &&
-                peer["pairingRequired"] != true && recentDevices.any { sameDeviceId(it.text("deviceId"), id) } &&
-                now - (automaticAttempts[id] ?: 0) >= 5_000
+                requests[key] = now
+                connectPeer(row, automatic = automatic, reverseReply = true)
+            } else if (foreground && this@HingeModel.ready.isEmpty() && connectingDevice.isEmpty() &&
+                pairingRequest == null && !isManuallyDisconnected(id) && knownComputer &&
+                now - (automaticAttempts[key] ?: 0) >= 5_000
             ) {
-                automaticAttempts[id] = now
+                automaticAttempts[key] = now
                 connectPeer(row, automatic = true)
             }
             if (now - (replies[id] ?: 0) > 5_000) {
@@ -950,6 +994,10 @@ fun readTransferHistory(raw:String):Pair<List<Map<String,Any?>>,List<String>>{
 
 fun atomicExists(file:File)=file.exists()||File(file.path+".bak").exists()
 
+
+internal fun canReplyToReverseRequest(
+    automatic: Boolean, knownComputer: Boolean, peerProtected: Boolean, localProtected: Boolean, disconnected: Boolean,
+): Boolean = !peerProtected && !localProtected && (!automatic || (knownComputer && !disconnected))
 
 internal fun connectedDeviceRows(sessions: Collection<Map<String, Any?>>): List<Map<String, Any?>> =
     sessions.filter { it.text("state") == "connected" && it.text("deviceId").isNotBlank() }

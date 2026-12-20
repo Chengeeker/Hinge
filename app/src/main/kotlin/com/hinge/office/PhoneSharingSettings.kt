@@ -37,6 +37,18 @@ internal class PhonePreferences(context: Context) {
     }
 }
 
+internal data class SharedPhone(val id: String, val name: String, val shortcut: Boolean, val autoReceive: Boolean)
+
+// Both lists store the full fingerprint of a verified Hinge peer. A matching name
+// or the eight characters displayed during discovery are never sufficient.
+internal fun sharedPhones(shortcuts: List<PhoneShortcut>, trusted: List<TrustedPhone>): List<SharedPhone> {
+    val grants = trusted.associateBy { it.id }
+    val recent = shortcuts.associateBy { it.id }
+    return (recent.keys + grants.keys).map { id ->
+        SharedPhone(id, recent[id]?.name ?: grants.getValue(id).name, id in recent, id in grants)
+    }
+}
+
 @Composable internal fun PhoneSharingSettings(model: HingeModel) {
     val preferences = model.phone.preferences
     val trust = model.phone.trust
@@ -81,43 +93,40 @@ internal class PhonePreferences(context: Context) {
                 }
             }
         }
-        if (shortcuts.isNotEmpty()) AppearanceSection("系统分享面板") {
-            Text("最近互传过的手机可直接出现在分享面板。系统决定展示顺序，移除快捷目标不会影响信任设置。",
+        val phones = sharedPhones(shortcuts, trusted)
+        AppearanceSection("互传过的手机") {
+            Text(if (phones.isEmpty()) "互传后可在这里管理系统分享快捷方式和自动接收。" else
+                "快捷方式和自动接收可分别关闭。只有打开接收页或开启互传磁贴时，才会自动接收。",
                 Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-            shortcuts.forEach { device ->
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    PhoneIcon()
-                    Text(device.name, Modifier.weight(1f).padding(horizontal = 12.dp))
-                    TextButton(onClick = {
-                        scope.launch {
-                            shortcuts = withContext(Dispatchers.IO) {
-                                model.phone.shortcuts.forget(device.id)
-                                model.phone.shortcuts.list()
+            phones.forEach { device ->
+                key(device.id) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PhoneIcon()
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(device.name, style = MaterialTheme.typography.titleMedium)
+                                val duplicate = phones.count { it.name == device.name } > 1
+                                Text((if (duplicate) "标识 ${device.id.take(12)} · " else "") +
+                                    (if (device.autoReceive) "已开启自动接收" else "接收前每次询问"),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                    }) { Text("移除目标") }
-                }
-            }
-        }
-        AppearanceSection("免确认接收") {
-            Text("仅在接收页打开或互传磁贴开启时生效。首次收件时核对两边数字，勾选信任即可。移除后下次会重新询问。",
-                modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-            if (trusted.isEmpty()) Text("暂无可信手机", Modifier.padding(start = 16.dp, bottom = 16.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            trusted.forEach { item ->
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(item.name, style = MaterialTheme.typography.titleMedium)
-                        Text("密钥 " + item.id.take(12), style = MaterialTheme.typography.bodyMedium)
+                        if (device.shortcut) TextButton(onClick = {
+                            scope.launch {
+                                shortcuts = withContext(Dispatchers.IO) {
+                                    model.phone.shortcuts.forget(device.id)
+                                    model.phone.shortcuts.list()
+                                }
+                                failed = shortcuts.any { it.id == device.id }
+                            }
+                        }) { Text("从分享面板移除") }
+                        if (device.autoReceive) TextButton(onClick = {
+                            scope.launch {
+                                failed = !withContext(Dispatchers.IO) { trust.forget(device.id) }
+                                trusted = withContext(Dispatchers.IO) { trust.list() }
+                            }
+                        }) { Text("改为每次询问") }
                     }
-                    TextButton(onClick = {
-                        scope.launch {
-                            failed = !withContext(Dispatchers.IO) { trust.forget(item.id) }
-                            trusted = withContext(Dispatchers.IO) { trust.list() }
-                        }
-                    }) { Text("移除") }
                 }
             }
             if (failed) Text("未能移除，请重试", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)

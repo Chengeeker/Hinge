@@ -25,7 +25,7 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - name: Test Windows workspace, streaming, transfers, notifications and wireless ADB
-        run: dotnet test windows/Hinge.Tests/Hinge.Tests.csproj --configuration Release --filter 'FullyQualifiedName~CloudRelay|FullyQualifiedName~Desktop|FullyQualifiedName~TransferHistory|FullyQualifiedName~TransferTests|FullyQualifiedName~ExplorerSendMenu|FullyQualifiedName~ShellSendPipe|FullyQualifiedName~PendingFileSend|FullyQualifiedName~MultiPhoneTests|FullyQualifiedName~NotificationHistoryRefresh|FullyQualifiedName~WirelessAdb|FullyQualifiedName~WorkspaceOrganizer'
+        run: dotnet test windows/Hinge.Tests/Hinge.Tests.csproj --configuration Release --filter 'FullyQualifiedName~CloudRelay|FullyQualifiedName~Desktop|FullyQualifiedName~TransferHistory|FullyQualifiedName~TransferTests|FullyQualifiedName~PairingAndSessionTests|FullyQualifiedName~ExplorerSendMenu|FullyQualifiedName~ShellSendPipe|FullyQualifiedName~PendingFileSend|FullyQualifiedName~MultiPhoneTests|FullyQualifiedName~NotificationHistoryRefresh|FullyQualifiedName~WirelessAdb|FullyQualifiedName~WorkspaceOrganizer'
       - name: Assemble Windows x64
         shell: pwsh
         run: ./scripts/build_release_windows.ps1

@@ -164,7 +164,7 @@ import androidx.compose.ui.unit.dp
                 val online = ready.any { sameDeviceId(id, it.text("deviceId")) }
                 val name = row.text("name").ifBlank { "电脑" }
                 val detail = if (connectedDeviceLabel(row, desktops) != row.text("name")) "ID ${id.take(8)} · " else ""
-                val status = if (online) "已连接 · 直接发送" else if (relay) "离线 · 选择中转或等上线" else "离线 · 等上线后发送"
+                val status = if (online) "已连接 · 直接发送" else if (relay) "离线 · 等上线或用云中转" else "离线 · 等上线后发送"
                 key(id) {
                     OriginalRow(name, detail + status,
                         leading = { OriginalDeviceIcon("windows") }, singleLineTitle = true, action = { onDesktop(id) })
@@ -177,10 +177,12 @@ import androidx.compose.ui.unit.dp
                 "Symbols.add_link_rounded", action = connect)
         }
     }
-    if (desktops.isNotEmpty()) Computers()
+    // Do not move a target under the user's finger while discovery updates.
+    val computersFirst = remember { ready.isNotEmpty() }
+    if (computersFirst) Computers()
     OriginalSectionHeading("附近的手机")
     if (phones.isNotEmpty()) {
-        Text("核对对方屏幕上的设备码，点选手机发送。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (phones.size > 1) Text("同名时，可用设备码区分。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         OriginalCard {
             phones.forEach { target ->
                 key(target.pin) {
@@ -204,7 +206,7 @@ import androidx.compose.ui.unit.dp
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = wifi) { Text("连接 Wi-Fi 或热点") }
     } else TextButton(onClick = { connectionHelp = true }) { Text("找不到目标手机？") }
-    if (desktops.isEmpty() && connect != null) Computers()
+    if (!computersFirst && (desktops.isNotEmpty() || connect != null)) Computers()
 }
 
 @Composable private fun TimeRemaining(deadline: Long, label: String) {
@@ -220,15 +222,26 @@ import androidx.compose.ui.unit.dp
         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 }
 
-@Composable internal fun PhoneConfirmation(offer: PhoneOffer, code: String) {
+@Composable internal fun PhoneConfirmation(
+    offer: PhoneOffer, code: String, paths: List<String> = emptyList(), trusting: Boolean = false,
+) {
     PhoneTitle(offer.sender)
-    Verification(code)
     ShareFiles(offer.items)
+    paths.forEach { path -> Text("保存到 $path", style = MaterialTheme.typography.bodySmall) }
+    Verification(code, trusting)
 }
 
-@Composable private fun Verification(code: String) {
-    Text(code, style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
-    Text("请核对两部手机的数字，一致再接收。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+@Composable private fun Verification(code: String, trusting: Boolean = false) {
+    if (code.isBlank()) return
+    var expanded by remember(code) { mutableStateOf(false) }
+    if (!trusting) TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
+        Text(if (expanded) "收起核对数字" else "核对数字（可选）")
+    }
+    if (trusting || expanded) {
+        Text(code, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+        Text(if (trusting) "开启自动接收前，请当面确认两台手机的数字一致。" else "两台手机显示的数字应相同，无需输入。",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable internal fun PhoneShareSheet(
@@ -295,14 +308,14 @@ import androidx.compose.ui.unit.dp
                         edit = share, connect = connect, radio = { help -> PhoneRadioPanel(model, false, showHelp = help) })
                     PhoneStage.Visible -> {
                         PhoneTitle(model.identity.text("name"))
-                        if (share.pin.isNotEmpty()) Text("设备码 ${share.pin.take(8)}", color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.titleMedium)
+                        if (share.pin.isNotEmpty()) Text("设备码 ${share.pin.take(8)}", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium)
                         TimeRemaining(share.deadline, "剩余可见时间")
                         if (share.fromTile) {
                             Text("控制中心已开启附近发现。可以切到其他应用，收到请求后点通知查看。")
                             Text(PhoneTileSession.state().detail, color = MaterialTheme.colorScheme.primary)
                         } else {
-                            Text("让对方点「发送文件」或从系统分享至 Hinge，再选择这台手机。切到后台会暂停发现。")
+                            Text("让对方选择这台手机，同名时可对照设备码。请保持此页打开。")
                         }
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
                         if (!share.fromTile) {
@@ -323,15 +336,14 @@ import androidx.compose.ui.unit.dp
                             Text("共 ${share.allianceCount} 个文件 · ${formatBytes(request.items.first().size)}")
                             Text("保存到手机设置的分类接收目录")
                         } else {
-                            PhoneConfirmation(request, share.code)
-                            share.receivePaths.forEach { path -> Text("保存到 $path", style = MaterialTheme.typography.bodySmall) }
+                            PhoneConfirmation(request, share.code, share.receivePaths, trust)
                             if (request.verifiedId != null) Row(Modifier.fillMaxWidth()
                                 .toggleable(trust, role = Role.Checkbox, onValueChange = { trust = it })
                                 .heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(trust, null, Modifier.padding(end = 12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("以后开启接收时自动收取这台手机的文件")
-                                    Text("只在接收页或磁贴开启时生效，可在设置中移除。",
+                                    Text("以后自动接收这台手机的文件")
+                                    Text("仅在接收页或互传磁贴开启时生效，可在设置中关闭。",
                                         style = MaterialTheme.typography.bodySmall)
                                 }
                             }
@@ -358,8 +370,11 @@ import androidx.compose.ui.unit.dp
                     }
                     PhoneStage.Waiting -> {
                         PhoneTitle(share.peer)
-                        if (share.code.isNotBlank()) Verification(share.code)
                         HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (share.code.isNotBlank()) {
+                            Text("请对方在手机上点「接收」。")
+                            Verification(share.code)
+                        }
                     }
                     PhoneStage.Receiving, PhoneStage.Sending -> {
                         val item = share.allianceItem ?: share.offer?.items?.getOrNull(share.index)
@@ -437,8 +452,15 @@ import androidx.compose.ui.unit.dp
     }
     offline?.let { id ->
         HingeAlertDialog(onDismissRequest = { offline = null }, title = { Text("${model.computerName(id)} 已离线") },
-            text = { Text("可在本机排队，也可尝试已配置的云中转。上传后无法撤回，电脑未注册时会改为排队。") },
-            confirmButton = { HingeFilledButton(onClick = { offline = null; share.desktop(id, allowRelay = true) }) { Text("尝试云中转") } },
-            dismissButton = { TextButton(onClick = { offline = null; share.desktop(id) }) { Text("等上线") } })
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("文件保留在手机上，这台电脑上线后自动发送。")
+                    Text("也可尝试云中转。上传后无法撤回，电脑未注册时仍会等待上线。",
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { offline = null; share.desktop(id, allowRelay = true) }) { Text("尝试云中转") }
+                }
+            },
+            confirmButton = { HingeFilledButton(onClick = { offline = null; share.desktop(id) }) { Text("等上线发送") } },
+            dismissButton = { TextButton(onClick = { offline = null }) { Text("取消") } })
     }
 }

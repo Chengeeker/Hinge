@@ -199,6 +199,7 @@ public sealed partial class MainWindow : Window
     private readonly CloudRelayPollSchedule _cloudRelaySchedule = new();
     private CancellationTokenSource _cloudRelayConfiguration = new();
     private readonly Dictionary<string, string> _remotePairingCodes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ContentDialog> _pairingPrompts = new(StringComparer.OrdinalIgnoreCase);
     private static readonly SemaphoreSlim _contentDialogGate = new(1, 1);
     private readonly SemaphoreSlim _remoteMediaReceiveGate = new(1, 1);
     private TaskCompletionSource<string>? _pendingRemoteMedia;
@@ -1365,10 +1366,12 @@ public sealed partial class MainWindow : Window
         page.BackToSettings.Click += HeaderBackButton_Click;
         page.StoragePath.Text = _receiveDirectory;
         page.Storage.Click += BtnStorage_Click;
-        page.PairingCode.Text = _localPairingCode;
-        page.PairingCodeStatus.Text = _localPairingCode.Length > 0
-            ? "已启用本机配对码；其他设备连接到本机时需要验证。"
-            : "未启用本机配对码";
+        RefreshPairingSettings(page);
+        page.PairingCode.PasswordChanged += (_, _) =>
+        {
+            var code = page.PairingCode.Password;
+            page.SavePairingCode.IsEnabled = PairingManager.IsValidPairingCode(code) && code != _localPairingCode;
+        };
         page.SavePairingCode.Click += SavePairingCode_Click;
         page.ClearPairingCode.Click += ClearPairingCode_Click;
         page.StartBlePairing.Click += StartBlePairing_Click;
@@ -4682,6 +4685,8 @@ public sealed partial class MainWindow : Window
     {
         DispatcherQueue.TryEnqueue(async () =>
         {
+            // A datagram cannot authorize a connection or open a password dialog.
+            if (args.Message.PairingRequired || _localPairingCode.Length > 0) return;
             // A reverse request marked as automatic is only valid for a peer
             // already present in this installation's trust store. Requests
             // without the marker remain manual-connect compatibility paths.
@@ -4690,13 +4695,6 @@ public sealed partial class MainWindow : Window
                  IsHistoricalReconnectSuppressed(args.Message.DeviceId)))
             {
                 return;
-            }
-
-            // A manual request from the other side is an explicit user action
-            // and re-enables this device for the current process lifetime.
-            if (!args.Message.AutomaticReconnect)
-            {
-                _manualDisconnectSuppressedDeviceIds.TryRemove(args.Message.DeviceId, out _);
             }
 
             if (_sessionManager.ConnectionForDevice(args.Message.DeviceId) != null)
@@ -4726,7 +4724,7 @@ public sealed partial class MainWindow : Window
             {
                 await ConnectDeviceAsync(
                     device,
-                    automatic: args.Message.AutomaticReconnect);
+                    automatic: args.Message.AutomaticReconnect, reverseReply: true);
             }
         });
     }
@@ -4742,6 +4740,8 @@ public sealed partial class MainWindow : Window
             _trustStore.IsTrusted(device.DeviceId) &&
             _sessionManager.ConnectionForDevice(device.DeviceId) == null &&
             !_connectionAttempts.IsConnecting(device.DeviceId) &&
+            !_pairingPrompts.ContainsKey(device.DeviceId) &&
+            (device.PairingRequired ? _remotePairingCodes.ContainsKey(device.DeviceId) : _localPairingCode.Length == 0) &&
             !IsHistoricalReconnectSuppressed(device.DeviceId) &&
             (!_automaticConnectAttempts.TryGetValue(device.DeviceId, out var lastAttempt) ||
              now - lastAttempt >= TimeSpan.FromSeconds(5)))
@@ -5065,6 +5065,12 @@ public sealed partial class MainWindow : Window
                     .Where(connection => connection.IsSessionReady && connection.PeerInfo != null)
                     .Select(connection => connection.PeerInfo!)),
             _localIdentity.DeviceId);
+        foreach (var (id, prompt) in _pairingPrompts.ToArray())
+        {
+            if (prompt.IsLoaded && !visibleDevices.Any(row => string.Equals(row.DeviceId, id, StringComparison.OrdinalIgnoreCase) &&
+                row.PairingRequired && row.ConnectionState != ConnectionState.Disconnected && !IsDeviceSessionConnected(row)))
+                prompt.Hide();
+        }
         var connectedCount = visibleDevices.Count(IsDeviceSessionConnected);
         // Once two distinct identities have live sessions, the old copied-ID
         // warning is no longer relevant to the current device list.
@@ -5125,8 +5131,11 @@ public sealed partial class MainWindow : Window
             bool online = device.ConnectionState != ConnectionState.Disconnected;
             bool connected = IsDeviceSessionConnected(device);
             bool suspended = connected && device.ConnectionState == ConnectionState.Suspended;
+            var stateText = !online && !connected ? "离线" :
+                (suspended ? "后台休眠" : connected ? "已连接" : device.PairingRequired ? "需要配对码" : "在线") +
+                $" · {NearbyDevicePresentation.DisplayAddresses(device.NetworkAddresses)}";
             var fingerprint = string.Join("|", device.DeviceId, device.Name, device.Manufacturer,
-                device.Model, device.Platform, device.ConnectionState, connected,
+                device.Model, device.Platform, device.ConnectionState, connected, device.PairingRequired,
                 string.Join(",", device.NetworkAddresses));
             if (_nearbyDeviceRows.TryGetValue(device.DeviceId, out var stableRow) &&
                 _nearbyDeviceFingerprints.TryGetValue(device.DeviceId, out var previousFingerprint) &&
@@ -5149,13 +5158,7 @@ public sealed partial class MainWindow : Window
                 existingActions.Children.OfType<Button>().FirstOrDefault() is { } existingButton)
             {
                 existingTitle.Text = device.Name;
-                existingState.Text = suspended
-                    ? $"后台休眠 · {NearbyDevicePresentation.DisplayAddresses(device.NetworkAddresses)}"
-                    : connected
-                        ? $"已连接 · {NearbyDevicePresentation.DisplayAddresses(device.NetworkAddresses)}"
-                        : online
-                            ? $"在线 · {NearbyDevicePresentation.DisplayAddresses(device.NetworkAddresses)}"
-                            : "离线";
+                existingState.Text = stateText;
                 existingState.Foreground = online
                     ? ThemeBrushes.AccentText(PageRoot)
                     : ThemeBrushes.Secondary(PageRoot);
@@ -5204,13 +5207,7 @@ public sealed partial class MainWindow : Window
             details.Children.Add(new TextBlock { Text = device.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             details.Children.Add(ThemeBrushes.Text(new TextBlock
             {
-                Text = suspended
-                    ? $"后台休眠 · {NearbyDevicePresentation.DisplayAddresses(device.NetworkAddresses)}"
-                    : connected
-                    ? $"已连接 · {NearbyDevicePresentation.DisplayAddresses(device.NetworkAddresses)}"
-                    : online
-                        ? $"在线 · {NearbyDevicePresentation.DisplayAddresses(device.NetworkAddresses)}"
-                    : "离线",
+                Text = stateText,
                 FontSize = 14,
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = online
@@ -5369,23 +5366,23 @@ public sealed partial class MainWindow : Window
         RefreshDeviceList(_registry.GetAllDevices());
     }
 
-    private async Task ConnectDeviceAsync(Device device, bool automatic)
+    private bool ReuseEstablishedConnection(Device device)
     {
-        if (automatic && IsHistoricalReconnectSuppressed(device.DeviceId))
-        {
-            return;
-        }
+        if (_sessionManager.ConnectionForDevice(device.DeviceId) is not { } session) return false;
+        AttachConnection(session);
+        RefreshDeviceList(_registry.GetAllDevices());
+        StatusText.Text = $"已连接到 {device.Name}";
+        return true;
+    }
 
-        if (!automatic)
-        {
-            // A manual connect is the explicit way to re-enable a device after
-            // the user previously disconnected it in this process.
-            _manualDisconnectSuppressedDeviceIds.TryRemove(device.DeviceId, out _);
-        }
-
+    private async Task ConnectDeviceAsync(Device device, bool automatic, bool reverseReply = false)
+    {
+        if (automatic && IsHistoricalReconnectSuppressed(device.DeviceId)) return;
+        if (ReuseEstablishedConnection(device)) return;
+        if (reverseReply && (device.PairingRequired || _localPairingCode.Length > 0)) return;
         if (device.NetworkAddresses.Count == 0)
         {
-            if (!automatic) await ShowStatusAsync("无法连接", $"未找到 {device.Name} 的局域网地址。");
+            if (!automatic && !reverseReply) await ShowStatusAsync("无法连接", $"未找到 {device.Name} 的局域网地址。");
             return;
         }
 
@@ -5394,30 +5391,20 @@ public sealed partial class MainWindow : Window
         {
             if (automatic)
             {
-                if (!_remotePairingCodes.TryGetValue(device.DeviceId, out remotePairingCode))
-                {
-                    StatusText.Text = $"{device.Name} 需要配对码，请手动连接并输入后再恢复历史连接。";
-                    return;
-                }
+                if (!_remotePairingCodes.TryGetValue(device.DeviceId, out remotePairingCode)) return;
             }
             else
             {
-                remotePairingCode = await PromptPairingCodeAsync(device.Name);
-                if (string.IsNullOrWhiteSpace(remotePairingCode)) return;
-                _remotePairingCodes[device.DeviceId] = remotePairingCode;
+                if (_pairingPrompts.ContainsKey(device.DeviceId)) return;
+                remotePairingCode = await PromptPairingCodeAsync(device);
+                if (ReuseEstablishedConnection(device) || string.IsNullOrEmpty(remotePairingCode)) return;
             }
         }
+        else if (automatic && _localPairingCode.Length > 0) return;
 
-        // The phone may have connected *to* Windows just before the user
-        // clicked. The former silent return left its row stuck at "在线".
-        // Attach its already-established session and refresh the controls.
-        if (_sessionManager.ConnectionForDevice(device.DeviceId) is { } liveSession)
-        {
-            AttachConnection(liveSession);
-            RefreshDeviceList(_registry.GetAllDevices());
-            StatusText.Text = $"已连接到 {device.Name}";
-            return;
-        }
+        // Cancelling a prompt does not undo a previous manual disconnect.
+        if (!automatic) _manualDisconnectSuppressedDeviceIds.TryRemove(device.DeviceId, out _);
+        var allowReverse = !device.PairingRequired && _localPairingCode.Length == 0 && !reverseReply;
         if (!_connectionAttempts.TryBegin(device.DeviceId, out var attemptGeneration))
         {
             if (!automatic) await ShowStatusAsync("正在连接", "这台设备已经在连接中，请稍候。");
@@ -5443,7 +5430,7 @@ public sealed partial class MainWindow : Window
             // session is observed. The former fire-and-forget loop continued
             // sending requests to all historical IPs even after success,
             // producing dozens of redundant sockets/WinUI state transitions.
-            if (!device.PairingRequired)
+            if (allowReverse)
             {
                 reverseConnectionRequest = Task.Run(async () =>
                 {
@@ -5473,7 +5460,7 @@ public sealed partial class MainWindow : Window
             var tcs = new TaskCompletionSource<SessionConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             // Path 1: High-sensitivity reverse connection watcher
-            if (!device.PairingRequired)
+            if (allowReverse)
             {
                 reverseConnectionWatcher = Task.Run(async () =>
                 {
@@ -5518,7 +5505,7 @@ public sealed partial class MainWindow : Window
                                 remotePairingCode,
                                 cts.Token,
                                 manualConnect: !automatic,
-                                expectedDeviceId: device.DeviceId);
+                                expectedDeviceId: device.DeviceId, reverseReply: reverseReply);
                             if (tcs.TrySetResult(direct))
                             {
                                 cts.Cancel();
@@ -5582,8 +5569,12 @@ public sealed partial class MainWindow : Window
             // Only register and persist the peer after the hello identity has
             // matched the device discovered on the network. This prevents an
             // unexpected endpoint from becoming a historical trusted device.
+            if (!connection.IsSessionReady || !connection.IsPairingAuthenticated)
+                throw new InvalidOperationException(connection.PairingError ?? "连接已中断，请重试。");
+            if (connection.TargetPairingConfirmed && !string.IsNullOrEmpty(remotePairingCode))
+                _remotePairingCodes[device.DeviceId] = remotePairingCode;
             AttachConnection(connection);
-            StatusText.Text = $"已连接到 {peer.Name}，历史设备已自动恢复";
+            StatusText.Text = $"已连接到 {peer.Name}";
         }
         catch (Exception exception)
         {
@@ -5593,10 +5584,9 @@ public sealed partial class MainWindow : Window
             {
                 connection.Dispose();
             }
-            if (!string.IsNullOrWhiteSpace(connection?.PairingError))
-            {
+            if (!string.IsNullOrWhiteSpace(connection?.PairingError) &&
+                _sessionManager.ConnectionForDevice(device.DeviceId) == null)
                 _remotePairingCodes.Remove(device.DeviceId);
-            }
             var connectedPhones = GetPhoneTargets(connectedOnly: true);
             HeaderStatusText.Text = connectedPhones.Count switch
             {
@@ -5604,9 +5594,10 @@ public sealed partial class MainWindow : Window
                 1 => $"已连接 {connectedPhones[0].Name}",
                 _ => "局域网就绪"
             };
-            if (automatic)
+            if (automatic || reverseReply)
             {
-                StatusText.Text = $"历史设备自动连接失败：{device.Name}";
+                StatusText.Text = device.PairingRequired && !_remotePairingCodes.ContainsKey(device.DeviceId)
+                    ? $"{device.Name} 需要配对码，点“连接”后输入。" : $"暂时无法连接 {device.Name}";
             }
             else
             {
@@ -5643,58 +5634,40 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task<string?> PromptPairingCodeAsync(string deviceName)
+    private async Task<string?> PromptPairingCodeAsync(Device device)
     {
-        var input = new TextBox
+        var input = new PasswordBox
         {
             MaxLength = 6,
-            PlaceholderText = "输入 6 位数字",
+            PlaceholderText = "手机上设置的 6 位数字",
+            PasswordRevealMode = PasswordRevealMode.Peek,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        input.InputScope = new Microsoft.UI.Xaml.Input.InputScope
-        {
-            Names =
-            {
-                new Microsoft.UI.Xaml.Input.InputScopeName
-                {
-                    NameValue = Microsoft.UI.Xaml.Input.InputScopeNameValue.Number
-                }
-            }
-        };
-        var error = new TextBlock
-        {
-            Foreground = ThemeBrushes.Error(PageRoot),
-            TextWrapping = TextWrapping.Wrap
-        };
+        AutomationProperties.SetName(input, "手机的配对码");
         var dialog = new ContentDialog
         {
-            Title = $"连接 {deviceName}",
-            Content = new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock { Text = "该设备已启用本机配对码，请输入后继续连接。" },
-                    input,
-                    error
-                }
-            },
+            Title = $"连接 {device.Name}",
+            Content = input,
             PrimaryButtonText = "连接",
+            IsPrimaryButtonEnabled = false,
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = ((FrameworkElement)Content).XamlRoot
         };
-        dialog.PrimaryButtonClick += (_, args) =>
+        input.PasswordChanged += (_, _) => dialog.IsPrimaryButtonEnabled = PairingManager.IsValidPairingCode(input.Password);
+        _pairingPrompts[device.DeviceId] = dialog;
+        try
         {
-            if (!PairingManager.IsValidPairingCode(input.Text))
-            {
-                error.Text = "请输入完整的 6 位数字配对码。";
-                args.Cancel = true;
-            }
-        };
-
-        if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary) return null;
-        return PairingManager.NormalizePairingCode(input.Text);
+            var choice = await ShowContentDialogAsync(dialog, () =>
+                _sessionManager.ConnectionForDevice(device.DeviceId) == null &&
+                device.PairingRequired && device.ConnectionState != ConnectionState.Disconnected);
+            return choice == ContentDialogResult.Primary ? PairingManager.NormalizePairingCode(input.Password) : null;
+        }
+        finally
+        {
+            _pairingPrompts.Remove(device.DeviceId);
+            input.Password = string.Empty;
+        }
     }
 
     private async Task<SessionConnection?> WaitForReverseConnectionAsync(
@@ -5715,27 +5688,30 @@ public sealed partial class MainWindow : Window
         SessionConnection connection,
         TimeSpan? timeout = null)
     {
-        if (connection.PeerInfo is { } identified) return identified;
-
-        var completion = new TaskCompletionSource<SessionPeerInfo>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnPeerIdentified(object? sender, SessionPeerInfo peer) => completion.TrySetResult(peer);
-        connection.PeerIdentified += OnPeerIdentified;
+        if (connection.IsSessionReady && connection.EstablishedPeer is { } identified) return identified;
+        var completion = new TaskCompletionSource<SessionPeerInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Identified(object? _, SessionPeerInfo peer) => completion.TrySetResult(peer);
+        void StateChanged(object? _, SessionState state)
+        {
+            if (state == SessionState.Disconnected)
+                completion.TrySetException(new InvalidOperationException(connection.PairingError ?? "连接已中断，请重试。"));
+        }
+        connection.PeerIdentified += Identified;
+        connection.StateChanged += StateChanged;
         try
         {
-            if (connection.PeerInfo is { } raced) return raced;
-            try
-            {
-                return await completion.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(4));
-            }
-            catch (TimeoutException) when (!string.IsNullOrWhiteSpace(connection.PairingError))
-            {
-                throw new TimeoutException(connection.PairingError);
-            }
+            if (connection.IsSessionReady && connection.EstablishedPeer is { } raced) return raced;
+            StateChanged(connection, connection.State);
+            return await completion.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(4));
+        }
+        catch (TimeoutException) when (!string.IsNullOrWhiteSpace(connection.PairingError))
+        {
+            throw new TimeoutException(connection.PairingError);
         }
         finally
         {
-            connection.PeerIdentified -= OnPeerIdentified;
+            connection.PeerIdentified -= Identified;
+            connection.StateChanged -= StateChanged;
         }
     }
 
@@ -5987,7 +5963,7 @@ public sealed partial class MainWindow : Window
             connection.PeerIdentified += OnPeerIdentified;
         }
         if (_activeConnection?.IsSessionReady != true) _activeConnection = connection;
-        if (connection.PeerInfo is { } peer)
+        if (connection.IsSessionReady && connection.EstablishedPeer is { } peer)
         {
             OnPeerIdentified(connection, peer);
         }
@@ -6023,6 +5999,8 @@ public sealed partial class MainWindow : Window
         // 用户主动建立的局域网连接即视为授权。保留 TrustStore 作为底层
         // 兼容层，使通知等现有敏感通道继续沿用信任检查。
         _pairingManager.SaveTrustedPeer(peer.DeviceId, peer.Name);
+        if (!peer.PairingRequired) _remotePairingCodes.Remove(peer.DeviceId);
+        if (_pairingPrompts.TryGetValue(peer.DeviceId, out var prompt) && prompt.IsLoaded) prompt.Hide();
 
         string remoteAddress = connection.RemoteAddress?.ToString() ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(remoteAddress))
@@ -7967,14 +7945,24 @@ public sealed partial class MainWindow : Window
         StatusText.Text = "主界面背景图片已清除";
     }
 
+    private void RefreshPairingSettings(TransferSettingsPage page)
+    {
+        var enabled = _localPairingCode.Length > 0;
+        page.PairingCode.Password = _localPairingCode;
+        page.PairingCodeStatus.Text = enabled ? "已开启 · 手机连接这台电脑时需要输入配对码" : "已关闭 · 手机连接本机无需填码";
+        page.ClearPairingCode.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        page.SavePairingCode.Content = enabled ? "更改" : "开启";
+        page.SavePairingCode.IsEnabled = false;
+    }
+
     private void SavePairingCode_Click(object sender, RoutedEventArgs e)
     {
         if (_transferSettingsPage == null) return;
 
-        var code = PairingManager.NormalizePairingCode(_transferSettingsPage.PairingCode.Text);
+        var code = PairingManager.NormalizePairingCode(_transferSettingsPage.PairingCode.Password);
         if (code.Length == 0)
         {
-            _transferSettingsPage.PairingCodeStatus.Text = "请输入完整的 6 位数字；不启用时请点击“清除”。";
+            _transferSettingsPage.PairingCodeStatus.Text = "请输入完整的 6 位数字。";
             TransferSettingsStatusText.Text = "本机配对码未更新。";
             return;
         }
@@ -7984,8 +7972,7 @@ public sealed partial class MainWindow : Window
         SavePairingCode(code);
         _discoveryService.PairingRequired = true;
         ApplyLocalPairingCode(code, changed);
-        _transferSettingsPage.PairingCode.Text = code;
-        _transferSettingsPage.PairingCodeStatus.Text = "已启用本机配对码；其他设备连接到本机时需要验证。";
+        RefreshPairingSettings(_transferSettingsPage);
         TransferSettingsStatusText.Text = changed ? "配对码已更新，原有局域网连接已断开。请使用新配对码重新连接。" : "配对码未改变。";
     }
 
@@ -7998,8 +7985,7 @@ public sealed partial class MainWindow : Window
         ApplyLocalPairingCode(string.Empty, changed);
         if (_transferSettingsPage != null)
         {
-            _transferSettingsPage.PairingCode.Text = string.Empty;
-            _transferSettingsPage.PairingCodeStatus.Text = "未启用本机配对码";
+            RefreshPairingSettings(_transferSettingsPage);
         }
         TransferSettingsStatusText.Text = changed ? "配对码已清除，原有局域网连接已断开。" : "未启用本机配对码。";
     }
@@ -8009,6 +7995,7 @@ public sealed partial class MainWindow : Window
         if (!changed) return;
         _connectionAttempts.CancelAll();
         CancelHistoricalReconnect();
+        _remotePairingCodes.Clear();
         _sessionManager.LocalPairingCode = code;
         _desktopMediaServer?.DisconnectViewer();
         _ = _discoveryService.BroadcastOnceAsync();
@@ -8259,7 +8246,7 @@ public sealed partial class MainWindow : Window
                 Content = string.IsNullOrWhiteSpace(args.DestinationPath)
                     ? "可以等手机上线后直接发送，也可以尝试云中转。文件按手机的接收设置保存，上传后无法撤回。"
                     : $"等手机上线可发送到 /{args.DestinationPath}。云中转会改用手机的默认接收目录，上传后无法撤回。",
-                PrimaryButtonText = "等待上线",
+                PrimaryButtonText = "等上线发送",
                 SecondaryButtonText = "尝试云中转",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary,
@@ -9271,9 +9258,8 @@ public sealed partial class MainWindow : Window
             .Select(device => device.DeviceId).FirstOrDefault();
         var phones = GetPhoneTargets();
         ExplorerSendMenu.Refresh(Environment.ProcessPath, PhoneDeviceTarget.ForSendMenu(phones, lastDeviceId)
-            .Select(device => new ExplorerSendDevice(device.DeviceId, device.RecipientName(phones) +
-                (device.IsConnected ? "" : _cloudRelaySettings.IsConfigured ? "（离线，尝试云中转）" : "（离线，等待上线）"),
-                AllowRelay: !device.IsConnected && _cloudRelaySettings.IsConfigured)),
+            .SelectMany(device => ExplorerSendMenu.ActionsFor(device.DeviceId, device.RecipientName(phones),
+                device.IsConnected, _cloudRelaySettings.IsConfigured)),
             App.LogLifecycle);
     }
 
@@ -9335,11 +9321,12 @@ public sealed partial class MainWindow : Window
             dialog.ContentTemplate = (DataTemplate)resources["HingeM3DialogMessageTemplate"];
     }
 
-    internal static async Task<ContentDialogResult> ShowContentDialogAsync(ContentDialog dialog)
+    internal static async Task<ContentDialogResult> ShowContentDialogAsync(ContentDialog dialog, Func<bool>? stillNeeded = null)
     {
         await _contentDialogGate.WaitAsync();
         try
         {
+            if (stillNeeded?.Invoke() == false) return ContentDialogResult.None;
             ApplyM3ContentDialogStyle(dialog);
             return await dialog.ShowAsync();
         }

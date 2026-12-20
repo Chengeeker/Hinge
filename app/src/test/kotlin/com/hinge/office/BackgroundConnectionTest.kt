@@ -233,7 +233,7 @@ class BackgroundConnectionTest {
             val constructor = Class.forName("com.hinge.office.NativePeerConfig")
                 .declaredConstructors.single().apply { isAccessible = true }
             for (id in listOf("fast", "slow", "manual")) {
-                peers[id] = constructor.newInstance(id, "127.0.0.1", 52831, "")
+                peers[id] = constructor.newInstance(id, "127.0.0.1", 52831, false)
             }
             get<AtomicBoolean>(broker, "started").set(true)
             broker.disconnectDevice("manual")
@@ -701,9 +701,9 @@ class BackgroundConnectionTest {
 
     private fun connection(): Any {
         val type = Class.forName("com.hinge.office.HingeNativeConnectionBroker\$NativeConnection")
-        val connection = type.declaredConstructors.single { it.parameterCount == 9 }
+        val connection = type.declaredConstructors.single { it.parameterCount == 10 }
             .apply { isAccessible = true }
-            .newInstance(broker, "test-${connections.size}", null, "127.0.0.1", 52831, false, "", false, "")
+            .newInstance(broker, "test-${connections.size}", null, "127.0.0.1", 52831, false, "", false, false, "")
         set(connection, "isReady", true)
         set(connection, "state", "connected")
         set(connection, "output", ByteArrayOutputStream())

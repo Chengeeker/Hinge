@@ -72,10 +72,59 @@ class PhoneShareUiTest {
             assertEquals(listOf("B".repeat(64)), selected)
             incoming = true
         }
+        compose.onNodeWithText("023 456").assertDoesNotExist()
+        compose.onNodeWithText("核对数字（可选）").performClick()
         compose.onNodeWithText("023 456").assertIsDisplayed()
         compose.onNodeWithText("展开", substring = true).performClick()
         compose.onNodeWithText("行程.pdf").assertIsDisplayed()
         capture("receive")
+    }
+
+    @Test fun enablingAutoReceiveAlwaysShowsTheNumbersWithoutMakingAnyoneTypeThem() {
+        compose.setContent {
+            MaterialTheme {
+                Column {
+                    PhoneConfirmation(PhoneOffer("家里的手机", listOf(PhoneItem("清单.pdf", 120L, "application/pdf"))),
+                        "103 458", listOf("Download/Hinge"), trusting = true)
+                }
+            }
+        }
+        compose.onNodeWithText("103 458").assertIsDisplayed()
+        compose.onNodeWithText("保存到 Download/Hinge").assertIsDisplayed()
+        compose.onNodeWithText("核对数字（可选）").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+    }
+
+    @Test fun localPairingIsOffByDefaultAndTurningItOffIsExplicit() {
+        var current by mutableStateOf("")
+        val changes = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme { LocalPairingDialog(current, {}) { changes.add(it); current = it } }
+        }
+        compose.onNodeWithText("开启").assertIsNotEnabled()
+        compose.onNodeWithText("关闭配对码").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).performTextInput("12345")
+        compose.onNodeWithText("开启").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextInput("6")
+        compose.onNodeWithText("开启").performClick()
+        compose.onNodeWithText("更改").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextClearance()
+        compose.onNodeWithText("更改").assertIsNotEnabled()
+        compose.onNodeWithText("关闭配对码").performClick()
+        compose.runOnIdle { assertEquals(listOf("123456", ""), changes) }
+    }
+
+    @Test fun phonePreferencesAndConnectionChoicesUseStableIdsAndPreserveIndependentPermissions() {
+        val recent = listOf(PhoneShortcut("a", "同名"), PhoneShortcut("b", "同名"))
+        val grants = listOf(TrustedPhone("b", "旧名"), TrustedPhone("c", "同名"))
+        assertEquals(listOf(SharedPhone("a", "同名", true, false), SharedPhone("b", "同名", true, true),
+            SharedPhone("c", "同名", false, true)), sharedPhones(recent, grants))
+        assertTrue(sharedPhones(emptyList(), grants).first().autoReceive)
+        assertTrue(sharedPhones(recent, emptyList()).last().shortcut)
+        fun row(id: String) = mapOf("deviceId" to id, "name" to "同名电脑")
+        val choices = connectionChoices(listOf(row("a")), listOf(row("C"), row("A"), row("b")),
+            listOf(row("d"), row("B")))
+        assertEquals(listOf("a", "b", "C", "d"), choices.map { it.text("deviceId") })
     }
 
     @Test fun missingComputerOffersPairingWithoutSendingAnything() {

@@ -612,6 +612,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 address = call.argument<String>("address").orEmpty(),
                 port = call.argument<Int>("port") ?: 52831,
                 remotePairingCode = call.argument<String>("remotePairingCode").orEmpty(),
+                remotePairingRequired = call.argument<Boolean>("remotePairingRequired") == true,
+                reverseReply = call.argument<Boolean>("reverseReply") == true,
                 manualConnect = call.argument<Boolean>("manualConnect") == true,
                 expectedDeviceId = call.argument<String>("expectedDeviceId").orEmpty(),
             )

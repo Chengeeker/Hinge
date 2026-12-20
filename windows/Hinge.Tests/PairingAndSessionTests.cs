@@ -201,6 +201,73 @@ public class PairingAndSessionTests
         }
     }
 
+    [Theory]
+    [InlineData("", "", "", true)]
+    [InlineData("111111", "", "", true)]
+    [InlineData("", "222222", "222222", true)]
+    [InlineData("111111", "222222", "222222", true)]
+    [InlineData("222222", "222222", "222222", true)]
+    [InlineData("111111", "222222", "222222", false)]
+    public async Task ASelectedTargetOnlyRequestsItsOwnCode(string callerCode, string targetCode,
+        string supplied, bool manual)
+    {
+        var store = new TrustStore(Path.Combine(Path.GetTempPath(), $"codes_{Guid.NewGuid()}.json"));
+        using var target = new SessionManager(new DeviceIdentity { DeviceId = "phone" }, store, 0, targetCode);
+        using var caller = new SessionManager(new DeviceIdentity { DeviceId = "desktop" }, store, 0, callerCode);
+        target.StartListener();
+        using var dial = await caller.ConnectToPeerAsync(IPAddress.Loopback, target.ListeningPort, supplied,
+            manualConnect: manual, expectedDeviceId: "PHONE");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        while (!dial.IsSessionReady || target.ConnectionForDevice("DESKTOP") == null)
+            await Task.Delay(15, timeout.Token);
+        var accepted = target.ConnectionForDevice("desktop")!;
+        Assert.True(accepted.IsPairingAuthenticated);
+        Assert.True(dial.IsPairingAuthenticated);
+        Assert.Equal(targetCode.Length > 0, dial.TargetPairingConfirmed);
+        Assert.Equal(callerCode.Length > 0, accepted.EstablishedPeer!.PairingRequired);
+        Assert.Equal(targetCode.Length > 0, dial.EstablishedPeer!.PairingRequired);
+        Assert.Equal(callerCode, caller.LocalPairingCode);
+        Assert.Equal(targetCode, target.LocalPairingCode);
+    }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("", "999999")]
+    [InlineData("111111", "111111")]
+    public async Task UnconfirmedCodeNeverMarksEitherSideReady(string callerCode, string supplied)
+    {
+        var store = new TrustStore(Path.Combine(Path.GetTempPath(), $"denied_{Guid.NewGuid()}.json"));
+        using var target = new SessionManager(new DeviceIdentity { DeviceId = "phone" }, store, 0, "222222");
+        using var caller = new SessionManager(new DeviceIdentity { DeviceId = "desktop" }, store, 0, callerCode);
+        target.StartListener();
+        using var dial = await caller.ConnectToPeerAsync(IPAddress.Loopback, target.ListeningPort, supplied,
+            manualConnect: true, expectedDeviceId: "phone");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        while (dial.State != SessionState.Disconnected) await Task.Delay(10, timeout.Token);
+        Assert.False(dial.IsPairingAuthenticated);
+        Assert.False(dial.TargetPairingConfirmed);
+        Assert.NotNull(dial.PairingError);
+        Assert.Null(dial.EstablishedPeer);
+        Assert.Null(target.ConnectionForDevice("desktop"));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task AReverseOrAutomaticRequestCannotActAsALocalChoice(bool manual, bool reverse)
+    {
+        var store = new TrustStore(Path.Combine(Path.GetTempPath(), $"reverse_{Guid.NewGuid()}.json"));
+        using var target = new SessionManager(new DeviceIdentity { DeviceId = "phone" }, store, 0);
+        using var caller = new SessionManager(new DeviceIdentity { DeviceId = "desktop" }, store, 0, "111111");
+        target.StartListener();
+        using var dial = await caller.ConnectToPeerAsync(IPAddress.Loopback, target.ListeningPort,
+            manualConnect: manual, expectedDeviceId: "phone", reverseReply: reverse);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        while (dial.PairingError == null) await Task.Delay(10, timeout.Token);
+        Assert.False(dial.IsSessionReady);
+        Assert.Null(target.ConnectionForDevice("desktop"));
+    }
+
     [Fact]
     public async Task ChangingPairingCodeRevokesOldSessionsAndRequiresNewProof()
     {
@@ -225,10 +292,17 @@ public class PairingAndSessionTests
         Assert.Empty(server.ActiveConnections);
         Assert.Equal(SessionState.Disconnected, original.State);
         using var stale = await client.ConnectToPeerAsync(IPAddress.Loopback, server.ListeningPort, "123456");
-        await WaitFor(() => server.ActiveConnections.Any(connection => connection.PairingError != null));
+        await WaitFor(() => stale.State == SessionState.Disconnected);
+        Assert.NotNull(stale.PairingError);
+        Assert.Null(stale.EstablishedPeer);
         Assert.Null(server.ConnectionForDevice("rotation-peer"));
         using var fresh = await client.ConnectToPeerAsync(IPAddress.Loopback, server.ListeningPort, "654321");
         await WaitFor(() => server.ConnectionForDevice("rotation-peer") != null);
+        server.LocalPairingCode = "";
+        await WaitFor(() => fresh.State == SessionState.Disconnected);
+        using var cleared = await client.ConnectToPeerAsync(IPAddress.Loopback, server.ListeningPort);
+        await WaitFor(() => cleared.IsSessionReady && server.ConnectionForDevice("rotation-peer") != null);
+        Assert.False(cleared.EstablishedPeer!.PairingRequired);
 
         static async Task WaitFor(Func<bool> predicate)
         {

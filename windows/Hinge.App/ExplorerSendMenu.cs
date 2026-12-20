@@ -189,6 +189,14 @@ internal static class ExplorerSendMenu
         IntPtr item1,
         IntPtr item2);
 
+    // Keep the shell silent. The ordinary action never permits upload, even
+    // if a previously online phone disconnects between opening and clicking.
+    internal static IEnumerable<ExplorerSendDevice> ActionsFor(string id, string name, bool online, bool relay)
+    {
+        yield return new(id, online ? name : $"{name}（离线，等上线发送）");
+        if (!online && relay) yield return new(id, $"{name}（离线，尝试云中转）", AllowRelay: true);
+    }
+
     public static void Refresh(
         string? executablePath,
         IEnumerable<ExplorerSendDevice> devices,
@@ -197,9 +205,9 @@ internal static class ExplorerSendMenu
         var executable = NormalizeExecutablePath(executablePath);
         var deviceList = devices
             .Where(device => !string.IsNullOrWhiteSpace(device.DeviceId))
-            .GroupBy(device => device.DeviceId, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First())
-            .OrderBy(device => device.Name, StringComparer.OrdinalIgnoreCase)
+            .DistinctBy(device => (device.DeviceId.ToUpperInvariant(), device.AllowRelay))
+            .OrderBy(device => device.AllowRelay)
+            .ThenBy(device => device.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(device => device.DeviceId, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var signature = BuildSignature(executable, deviceList);
@@ -402,7 +410,8 @@ internal static class ExplorerSendMenu
 
         foreach (var device in devices)
         {
-            using var child = deviceRoot.CreateSubKey(ShortHash(device.DeviceId), writable: true);
+            var key = ShortHash(device.DeviceId) + (device.AllowRelay ? "_relay" : "");
+            using var child = deviceRoot.CreateSubKey(key, writable: true);
             child?.SetValue("DeviceId", device.DeviceId, RegistryValueKind.String);
             child?.SetValue("Name", device.Name, RegistryValueKind.String);
             child?.SetValue("AllowRelay", device.AllowRelay ? "1" : "0", RegistryValueKind.String);

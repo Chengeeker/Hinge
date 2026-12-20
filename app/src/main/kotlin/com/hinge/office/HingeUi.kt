@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
@@ -120,6 +121,36 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     val taskList = rememberSaveable(saver = WorkspaceListState.Saver) { WorkspaceListState() }
     val workspace = remember(model, noteList, taskList) { WorkspaceSession(model, noteList, taskList) }
     var settingsDialog by remember { mutableStateOf("") }
+    var sendOrigin by rememberSaveable { mutableStateOf<String?>(null) }
+    var previousRoutes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    // Deliberately not saveable. Restoring navigation must not replay a send.
+    val sendScope = rememberCoroutineScope()
+    var pendingSend by remember { mutableStateOf<Pair<String, List<ShareRow>>?>(null, referentialEqualityPolicy()) }
+    fun connectAndSend(peer: ShareRow, code: String = "") {
+        if (sendOrigin == null || page != "连接设备" || model.phone.stage != PhoneStage.Choose) return
+        val id = peer.text("deviceId")
+        val files = model.phone.files
+        val request = id to files
+        pendingSend = request
+        val connect = model.connectPeer(peer, code)
+        sendScope.launch {
+            connect.join()
+            if (pendingSend !== request) return@launch
+            pendingSend = null
+            if (sendOrigin != null && page == "连接设备" && routes.isEmpty() &&
+                model.foreground && model.tilePanel == null && model.phone.files === files &&
+                model.ready.any { sameDeviceId(it.text("deviceId"), id) && model.isConnectionReady(it.text("connectionId")) }
+            ) model.phone.desktop(id)
+        }
+    }
+    val sendAction: ((ShareRow) -> Unit)? = if (sendOrigin != null && page == "连接设备") {
+        { peer ->
+            if (peer["pairingRequired"] == true && model.ready.none { sameDeviceId(it.text("deviceId"), peer.text("deviceId")) }) {
+                pendingSend = peer.text("deviceId") to model.phone.files
+                model.pairingRequest = peer
+            } else connectAndSend(peer)
+        }
+    } else null
 
     fun openEmbedded(target: String, destinationTab: Int, nextMotion: PageMotion) {
         if (page == target && tab == destinationTab) return
@@ -223,10 +254,10 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                             "笔记", "待办" -> IconButton(onClick = { noteAction++ }) {
                                 HIcon("Symbols.add_rounded", if (page == "笔记") "新建笔记" else "新建待办")
                             }
-                            "日历", "相册" -> Unit
-                            else -> IconButton(onClick = { model.refreshDiscovery() }) {
+                            "首页", "连接设备", "已连接的机型" -> IconButton(onClick = { model.refreshDiscovery() }) {
                                 HIcon("Symbols.refresh_rounded", "刷新设备发现")
                             }
+                            else -> Unit
                         }
                     }
                 },
@@ -268,7 +299,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
                                 when (target.page) {
                                     "首页" -> OriginalHome(model, ::openFromList)
-                                    "已连接的机型", "连接设备" -> DevicesPage(model, target.page, ::openFromList)
+                                    "已连接的机型", "连接设备" -> DevicesPage(model, target.page, ::openFromList, sendAction)
                                     "工作区" -> OriginalWorkspace(model, ::openFromList)
                                     "设置" -> OriginalSettings(model) {
                                         if (it in listOf("连接安全", "存储路径", "关于", "电脑访问权限")) settingsDialog = it
@@ -310,7 +341,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                     }) { padding ->
                         Box(Modifier.fillMaxSize().padding(padding)) {
                             when (route) {
-                                "已连接的机型", "连接设备" -> DevicesPage(model, route, ::navigate)
+                                "已连接的机型", "连接设备" -> DevicesPage(model, route, ::navigate, sendAction)
                                 "笔记", "待办" -> OriginalNotes(model, route == "待办", noteAction, workspace,
                                     floating = false, active = route in visibleRoutes)
                                 "日历" -> OriginalCalendar(model)
@@ -356,38 +387,42 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         PhoneShareSheet(model, panel) { navigate("传输记录") }
         return
     }
-    // Keep the original selection and URI grants while using the existing
-    // pairing screen. A successful connection returns to selection, never sends.
-    var sendOrigin by rememberSaveable { mutableStateOf<String?>(null) }
-    var previousComputers by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var previousRoutes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    val online = model.ready.map { it.text("deviceId").lowercase() }
-    LaunchedEffect(sendOrigin, page, online, model.phone.active) {
+    LaunchedEffect(sendOrigin, page, model.phone.stage, model.foreground, model.tilePanel) {
+        if (!model.foreground || model.tilePanel != null || page != "连接设备") pendingSend = null
         val origin = sendOrigin ?: return@LaunchedEffect
-        if (page != "连接设备" || !model.phone.active || online.any { it !in previousComputers }) {
+        if (page != "连接设备" || model.phone.stage != PhoneStage.Choose) {
             if (page == "连接设备" || page == rootTabs[tab]) {
                 openEmbedded(origin, tab, PageMotion.Back)
                 routes = previousRoutes
             }
             sendOrigin = null
+            pendingSend = null
+            model.pairingRequest = null
         }
     }
     if (model.phone.active && sendOrigin == null) {
         PhoneShareSheet(model, connect = {
             sendOrigin = page
-            previousComputers = ArrayList(online)
             previousRoutes = ArrayList(routes)
             routes = arrayListOf()
             navigate("连接设备")
         }) { navigate("传输记录") }
         return
     }
-    model.pairingRequest?.let{peer->var code by remember(peer){mutableStateOf("")};var error by remember(peer){mutableStateOf(false)}
-        HingeAlertDialog(onDismissRequest={model.pairingRequest=null},title={Text("连接设备")},text={Column{
-            PairingTargetText(peer)
-            Text("该设备已启用本机配对码，请输入后继续连接。");Spacer(Modifier.height(16.dp))
-            HingeTextField(code,{code=it.filter(Char::isDigit).take(6);error=false},autofocus=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),label={Text("6 位数字配对码")},isError=error,supportingText={Row(Modifier.fillMaxWidth()){if(error)Text("请输入完整的 6 位数字");Spacer(Modifier.weight(1f));Text("${code.length}/6")}})
-        }},confirmButton={HingeFilledButton(onClick={if(code.length!=6)error=true else{model.connectPeer(peer,code);model.pairingRequest=null}}){Text("连接")}},dismissButton={TextButton(onClick={model.pairingRequest=null}){Text("取消")}})
+    model.pairingRequest?.let { peer ->
+        val id = peer.text("deviceId")
+        val live = model.ready.any { sameDeviceId(it.text("deviceId"), id) }
+        val current = model.devices.firstOrNull { sameDeviceId(it.text("deviceId"), id) }
+        val sending = pendingSend?.let { sameDeviceId(it.first, id) && it.second === model.phone.files } == true
+        fun dismissPairing() { model.pairingRequest = null; pendingSend = null }
+        if (live || current?.get("pairingRequired") != true || !model.foreground || (sendOrigin != null && !sending)) {
+            LaunchedEffect(peer) { dismissPairing() }
+        } else key(id) {
+            ComputerPairingDialog(current, sending, ::dismissPairing) { code ->
+                dismissPairing()
+                if (sending) connectAndSend(current, code) else model.connectPeer(current, code)
+            }
+        }
     }
     if (model.foreground && model.pairingRequest == null && settingsDialog.isEmpty()) {
         if (model.receivedFiles.isNotEmpty()) ReceivedFileDialog(model, model.receivedFiles) { navigate("传输记录") }
@@ -408,7 +443,12 @@ private fun HingePageBar(
 ) {
     TopAppBar(
         expandedHeight = 56.dp,
-        title = { Text(if (page == "连接与保活") "保活设置" else page, style = MaterialTheme.typography.titleLarge) },
+        title = { Text(when (page) {
+            "连接与保活" -> "保活设置"
+            "连接设备" -> "连接电脑"
+            "已连接的机型" -> "已连接的电脑"
+            else -> page
+        }, style = MaterialTheme.typography.titleLarge) },
         navigationIcon = {
             if (back != null) IconButton(onClick = back) { HIcon("Symbols.arrow_back_rounded", "返回上一页") }
         },

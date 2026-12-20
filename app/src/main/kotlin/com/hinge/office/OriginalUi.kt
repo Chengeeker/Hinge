@@ -163,17 +163,24 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         val suggested = nearby.singleOrNull() ?: if (nearby.isEmpty()) known.singleOrNull() ?: model.devices.singleOrNull() else null
         listOfNotNull(suggested)
     }
-    Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.primaryContainer) {
-        Row(Modifier.padding(16.dp)) { Column(Modifier.weight(1f)) {
+    var showId by remember { mutableStateOf(false) }
+    Surface(onClick = { showId = !showId }, shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.primaryContainer) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) {
             Text("Hinge Work",style=MaterialTheme.typography.titleLarge,color=MaterialTheme.colorScheme.onPrimaryContainer)
             Spacer(Modifier.height(8.dp))
             val id = model.identity.text("deviceId")
             val label = remember(id) { if (id.isBlank()) "" else java.security.MessageDigest.getInstance("SHA-256")
                 .digest(id.lowercase().toByteArray()).take(3).joinToString("") { "%02X".format(it) } }
-            Text(model.identity.text("name").ifBlank { android.os.Build.MODEL } +
-                if (label.isEmpty()) "" else " · 本机标识 $label",
-                style=MaterialTheme.typography.bodyMedium, color=MaterialTheme.colorScheme.onPrimaryContainer,
-                maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(model.identity.text("name").ifBlank { android.os.Build.MODEL },
+                    modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+                Spacer(Modifier.width(6.dp))
+                HIcon("Symbols.info_rounded", if (showId) "收起本机标识" else "查看本机标识", size = 18.dp)
+            }
+            if (showId && label.isNotEmpty()) Text("本机标识 $label · 在电脑上区分同名手机",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
         }; BrandIcon(model) }
     }
     Spacer(Modifier.height(16.dp))
@@ -186,7 +193,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
             HIcon("Symbols.chevron_right_rounded", size = 18.dp)
         }
     }
-    Text("与已配对电脑互传，无需开启附近接收。", style = MaterialTheme.typography.bodySmall,
+    Text("连接后可直接收发文件，无需开启附近接收。", style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(12.dp))
     OriginalCard {
@@ -200,16 +207,15 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
                 connected -> "已连接"
                 connecting -> "正在连接…"
                 checking -> "正在确认连接…"
+                nearby && peer["pairingRequired"] == true -> "需要配对码"
                 nearby -> "已发现"
                 else -> "最近使用 · 离线"
             }
-            val address = if (connected || nearby) peer.text("remoteAddress").ifBlank { peer.text("address") } else ""
-            ComputerSummaryRow(peer, known, state, address) {
+            ComputerSummaryRow(peer, known, state, "") {
                 if (connected || nearby) TextButton(
                     enabled = connected || !checking && model.connectingDevice.isEmpty(),
                     onClick = {
                         if (connected) model.disconnect(peer)
-                        else if (peer["pairingRequired"] == true) model.pairingRequest = peer
                         else model.connectPeer(peer)
                     },
                     contentPadding = PaddingValues(horizontal = 4.dp),
@@ -339,14 +345,14 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     @Composable fun row(title:String,subtitle:String?,icon:String,target:String=title,action:()->Unit={open(target)})=OriginalRow(title,subtitle,"Symbols.${icon}_rounded",40.dp,action=action,titleStyle=MaterialTheme.typography.bodyLarge,endPadding=16.dp)
     section("常规") {
         row("个性化",null,"palette")
-        row("连接安全",if(model.settings.text("localPairingCode").isEmpty()) "未启用本机配对码" else "已启用 6 位本机配对码","password")
+        row("配对码（可选）", if (model.settings.text("localPairingCode").isEmpty()) "已关闭 · 电脑连接本机无需填码" else "已开启 · 电脑连接本机时验证", "password", "连接安全")
         row("存储设置",null,"folder_special","存储路径")
     }
     section("手机服务") {
         row("手机互传","附近发现、兼容厂商互传与自动接收","nearby_share")
         row("电脑访问权限","按需选择日历、媒体、文件和通知","devices")
         row("投屏与远控",null,"cast")
-        row("无线 ADB","扫码或使用配对码连接电脑","adb")
+        row("无线 ADB","用于投屏、剪贴板等功能","adb")
         row("剪贴板同步","同步手机与电脑之间复制的文字","content_paste")
         row("Cloud Relay",if(model.settings["cloudRelay"].asMap().text("deviceToken").isEmpty()) "未配置" else null,"cloud")
         row("保活设置",null,"shield","连接与保活")

@@ -177,7 +177,7 @@ private data class NativePeerConfig(
     val deviceId: String,
     val address: String,
     val port: Int,
-    val remotePairingCode: String,
+    val pairingRequired: Boolean,
 )
 
 private data class PendingTransferTask(
@@ -267,6 +267,8 @@ class HingeNativeConnectionBroker(
     private val started = AtomicBoolean(false)
     private val connections = ConcurrentHashMap<String, NativeConnection>()
     private val peerConfigs = ConcurrentHashMap<String, NativePeerConfig>()
+    // Never put another device's code in preferences, a task, a discovery packet or a UI event.
+    private val confirmedCodes = ConcurrentHashMap<String, String>()
     private val manualDisconnects = ConcurrentHashMap<String, Long>()
     private val reverseRequests = mutableMapOf<String, Long>()
     private val queuedTasks = ConcurrentHashMap<String, PendingTransferTask>()
@@ -363,6 +365,7 @@ class HingeNativeConnectionBroker(
         val previous = synchronized(manualDisconnects) {
             if (localPairingCode == code) return false
             localPairingCode = code
+            confirmedCodes.clear()
             pairingGeneration++
             preferences.edit().putString("local_pairing_code", code).apply()
             connections.values.toList()
@@ -497,32 +500,42 @@ class HingeNativeConnectionBroker(
         dispatchPendingTasks()
     }
 
+    private fun automaticCode(id: String, required: Boolean): String? =
+        if (required) confirmedCodes[id.lowercase()] else "".takeIf { localPairingCode.isEmpty() }
+
+    internal fun canAutoConnect(id: String, required: Boolean) =
+        id.isNotBlank() && automaticCode(id, required) != null
+
     fun connect(
         connectionId: String,
         address: String,
         port: Int,
         remotePairingCode: String,
+        remotePairingRequired: Boolean = false,
+        reverseReply: Boolean = false,
         manualConnect: Boolean = false,
         expectedDeviceId: String = "",
     ): String {
         start()
         val cleanAddress = address.trim()
         if (cleanAddress.isEmpty()) throw IllegalArgumentException("连接地址为空")
+        val code = if (manualConnect) normalizeCode(remotePairingCode)
+            else automaticCode(expectedDeviceId, remotePairingRequired) ?: return connectionId
         val config = NativePeerConfig(
             deviceId = expectedDeviceId,
             address = cleanAddress,
             port = port.takeIf { it > 0 } ?: 52831,
-            remotePairingCode = normalizeCode(remotePairingCode),
+            pairingRequired = remotePairingRequired || code.isNotEmpty(),
         )
         cancelReconnect(config)
-        peerConfigs["pending:$connectionId"] = config
         val connection = NativeConnection(
             connectionId = connectionId,
             address = config.address,
             port = config.port,
             isOutbound = true,
-            remotePairingCode = config.remotePairingCode,
+            remotePairingCode = code,
             manualConnect = manualConnect,
+            reverseReply = reverseReply,
             expectedDeviceId = expectedDeviceId,
         )
         registerConnection(connection)
@@ -534,12 +547,12 @@ class HingeNativeConnectionBroker(
         return connectionId
     }
 
-    fun isManuallyDisconnected(deviceId: String) = manualDisconnects.containsKey(deviceId)
+    fun isManuallyDisconnected(deviceId: String) = manualDisconnects.containsKey(deviceId.lowercase())
 
     fun disconnectDevice(deviceId: String) {
         if (deviceId.isBlank()) return
         synchronized(manualDisconnects) {
-            manualDisconnects[deviceId] = SystemClock.elapsedRealtimeNanos()
+            manualDisconnects[deviceId.lowercase()] = SystemClock.elapsedRealtimeNanos()
         }
         peerConfigs[deviceId]?.let(::cancelReconnect)
         connections.values.filter { it.peer?.deviceId == deviceId }.forEach {
@@ -552,7 +565,7 @@ class HingeNativeConnectionBroker(
         val deviceId = connection.peer?.deviceId.orEmpty()
         if (manual && deviceId.isNotEmpty()) {
             synchronized(manualDisconnects) {
-                manualDisconnects[deviceId] = SystemClock.elapsedRealtimeNanos()
+                manualDisconnects[deviceId.lowercase()] = SystemClock.elapsedRealtimeNanos()
             }
             peerConfigs[deviceId]?.let(::cancelReconnect)
         }
@@ -730,8 +743,7 @@ class HingeNativeConnectionBroker(
             if (peerId in reverseRequests || reverseRequests.size >= 16) return
             reverseRequests[peerId] = now
         }
-        // peerConfigs is filled at identification, before authentication can finish. Check the
-        // committed trust store too. A concurrent replacement or malformed file fails closed.
+        // A saved route is not a trust decision. Recheck the committed trust store.
         val trusted = runCatching {
             val rows = JSONArray(File(appContext.filesDir, "trust_store.json").readText())
             (0 until rows.length()).any { i ->
@@ -986,25 +998,14 @@ class HingeNativeConnectionBroker(
         }
     }
 
-    private fun onPeerIdentified(connection: NativeConnection, peer: NativePeer) {
-        val pendingKey = "pending:${connection.connectionId}"
-        val old = peerConfigs.remove(pendingKey)
-        val address = connection.address.ifEmpty { old?.address.orEmpty() }
-        peerConfigs[peer.deviceId] = NativePeerConfig(
-            deviceId = peer.deviceId,
-            address = address,
-            port = old?.port ?: connection.port,
-            remotePairingCode = old?.remotePairingCode.orEmpty(),
-        )
-        peerConfigs.entries.removeIf { (key, value) ->
-            key.startsWith("pending:") && value.address == address
-        }
-        savePeerConfigs()
-        diagnostics.log(
-            "peer_identified",
-            mapOf("device" to peer.deviceId, "platform" to peer.platform),
-        )
-        dispatchPendingTasks()
+    private fun rememberReadyPeer(connection: NativeConnection) {
+        val peer = connection.peer ?: return
+        val key = peer.deviceId.lowercase()
+        if (connection.targetConfirmed) confirmedCodes[key] = connection.remotePairingCode
+        else if (!peer.pairingRequired) confirmedCodes.remove(key)
+        val route = NativePeerConfig(peer.deviceId, connection.address, connection.port, peer.pairingRequired)
+        if (peerConfigs.put(peer.deviceId, route) != route) savePeerConfigs()
+        cancelReconnect(route)
     }
 
     private fun onConnectionReady(connection: NativeConnection) {
@@ -1014,7 +1015,7 @@ class HingeNativeConnectionBroker(
             // authenticating. Doing so could close the newly clicked session
             // merely because an older socket happened to be ready first.
             removeDuplicateConnections(connection, deviceId)
-            peerConfigs[deviceId]?.let(::cancelReconnect)
+            if (connection.isReady && !connection.isClosed) rememberReadyPeer(connection)
         }
         if (connection.isClosed) return
         HingeStandby.record(appContext, "lastReady")
@@ -1029,8 +1030,7 @@ class HingeNativeConnectionBroker(
 
     private fun onDisconnected(connection: NativeConnection) {
         connections.remove(connection.connectionId)
-        val deviceId = connection.peer?.deviceId.orEmpty()
-        val pendingConfig = peerConfigs.remove("pending:${connection.connectionId}")
+        val deviceId = connection.peer?.deviceId.orEmpty().ifBlank { connection.expectedDeviceId }
         transferWaiters.entries
             .filter { it.key.startsWith("${connection.connectionId}:") }
             .forEach { (_, waiter) ->
@@ -1050,7 +1050,7 @@ class HingeNativeConnectionBroker(
         if (deviceId.isNotBlank() && connections.values.any {
             it.isReady && sameDeviceId(it.peer?.deviceId, deviceId)
         }) return
-        val config = peerConfigs[deviceId] ?: pendingConfig
+        val config = peerConfigs[deviceId]
         // A fresh UI request can probe several historical addresses. Do not
         // turn a failed anonymous probe into its own endless reconnect loop;
         // only an endpoint already associated with a real device is eligible
@@ -1134,7 +1134,7 @@ class HingeNativeConnectionBroker(
             reconnectAttempts.remove(key)
             reconnectFutures.remove(key)?.cancel(false)
         }
-        if (!started.get() ||
+        if (!started.get() || !canAutoConnect(config.deviceId, config.pairingRequired) ||
             isManuallyDisconnected(config.deviceId) ||
             (physicalNetworkStateKnown && !physicalNetworkAvailable)
         ) {
@@ -1166,14 +1166,15 @@ class HingeNativeConnectionBroker(
                 hasMatchingConnection(config) ||
                 (physicalNetworkStateKnown && !physicalNetworkAvailable)
             ) return@schedule
+            if (peerConfigs[config.deviceId] !== config) return@schedule
+            val code = automaticCode(config.deviceId, config.pairingRequired) ?: return@schedule
             val id = "native-${UUID.randomUUID()}"
-            peerConfigs["pending:$id"] = config
             val connection = NativeConnection(
                 connectionId = id,
                 address = config.address,
                 port = config.port,
                 isOutbound = true,
-                remotePairingCode = config.remotePairingCode,
+                remotePairingCode = code,
                 expectedDeviceId = config.deviceId,
             )
             registerConnection(connection)
@@ -1863,28 +1864,28 @@ class HingeNativeConnectionBroker(
         val raw = preferences.getString("peer_configs", null) ?: return
         runCatching {
             val array = JSONArray(raw)
+            var legacy = false
             for (index in 0 until array.length()) {
                 val item = array.getJSONObject(index)
+                legacy = legacy || item.has("remotePairingCode")
                 val address = item.optString("address").trim()
                 if (address.isEmpty()) continue
                 val config = NativePeerConfig(
                     deviceId = item.optString("deviceId"),
                     address = address,
                     port = item.optInt("port", 52831),
-                    remotePairingCode = normalizeCode(item.optString("remotePairingCode")),
+                    pairingRequired = item.optBoolean("pairingRequired") ||
+                        item.optString("remotePairingCode").isNotBlank(),
                 )
-                peerConfigs[config.deviceId.ifEmpty { "address:${config.address}" }] = config
+                if (config.deviceId.isNotBlank()) peerConfigs[config.deviceId] = config
             }
+            if (legacy) savePeerConfigs()
         }
     }
 
+    @Synchronized
     private fun savePeerConfigs() {
-        // Pending connection attempts are process-local. Persisting them made
-        // a service restart fan out stale anonymous reconnects before Flutter
-        // attached, producing a reconnect storm and overflowing bridge events.
         val unique = peerConfigs.values
-            .filter { it.deviceId.isNotEmpty() }
-            .distinctBy { "${it.deviceId}|${it.address}|${it.port}" }
         val array = JSONArray()
         unique.forEach { config ->
             array.put(
@@ -1892,7 +1893,7 @@ class HingeNativeConnectionBroker(
                     put("deviceId", config.deviceId)
                     put("address", config.address)
                     put("port", config.port)
-                    put("remotePairingCode", config.remotePairingCode)
+                    put("pairingRequired", config.pairingRequired)
                 },
             )
         }
@@ -2001,6 +2002,7 @@ class HingeNativeConnectionBroker(
         value?.trim()?.takeIf { it.matches(Regex("\\d{6}")) } ?: ""
 
     companion object {
+        private const val PAIRING_CONFIRMATION = "pairing-confirm-v1"
         private const val TRANSFER_RECEIPTS_KEY = "pending_transfer_receipts"
         private const val MAX_TRANSFER_RECEIPTS = 512
         private val transferReceiptLock = Any()
@@ -2064,6 +2066,7 @@ class HingeNativeConnectionBroker(
         val isOutbound: Boolean,
         val remotePairingCode: String,
         val manualConnect: Boolean = false,
+        val reverseReply: Boolean = false,
         val expectedDeviceId: String = "",
     ) {
         val createdAt = SystemClock.elapsedRealtimeNanos()
@@ -2107,7 +2110,14 @@ class HingeNativeConnectionBroker(
         private val sessionId = uuidBytes(UUID.randomUUID().toString())
         private val localChallenge = randomHex(16)
         private var peerChallenge = ""
+        // Only a local choice of a known target or a verified target code can
+        // initiate an outbound session from a protected device.
+        private val requireLocalCode get() = requiredPairingCode.isNotEmpty() &&
+            !(isOutbound && !reverseReply && expectedDeviceId.isNotBlank() && (manualConnect || remotePairingCode.isNotEmpty()))
         private var peerPairingRequired = false
+        private var requiresConfirmation = false
+        var targetConfirmed = false
+            private set
         private var pairingProofSent = false
         private var pairingAuthenticated = false
         private var pairingError = ""
@@ -2390,12 +2400,7 @@ class HingeNativeConnectionBroker(
             }
             when (frame.type) {
                 HingeProtocol.sessionInit, HingeProtocol.sessionAck -> {
-                    acceptPeerIdentity(frame.payload)
-                    if (closed) return
-                    if (frame.type == HingeProtocol.sessionInit) {
-                        sendJson(HingeProtocol.sessionAck, identityPayload(true))
-                    }
-                    tryCompleteAuthentication()
+                    acceptPeerIdentity(frame.payload, frame.type == HingeProtocol.sessionAck)
                 }
                 HingeProtocol.heartbeatPing -> if (!lowPowerStandby) {
                     sendFrame(HingeProtocol.heartbeatPong, ByteArray(0))
@@ -2405,7 +2410,7 @@ class HingeNativeConnectionBroker(
             }
         }
 
-        private fun acceptPeerIdentity(payload: ByteArray) {
+        private fun acceptPeerIdentity(payload: ByteArray, ack: Boolean) {
             val json = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return
             // Phones share files through their own short-lived listener, never a workspace session.
             if (json.optString("platform").trim().equals("android", true)) {
@@ -2420,28 +2425,37 @@ class HingeNativeConnectionBroker(
                 targetId,
                 identity?.deviceId,
             )
-            if (mismatchField != null) {
+            if (mismatchField != null || (peer != null && !sameDeviceId(deviceId, peer?.deviceId))) {
                 diagnostics.log("identity_mismatch_rejected", mapOf("field" to mismatchField))
                 close(false, "identity_mismatch", reconnect = false)
                 return
             }
 
-            if (deviceId.isEmpty() || sameDeviceId(deviceId, identity?.deviceId)) return
+            if (isReady || deviceId.isEmpty() || sameDeviceId(deviceId, identity?.deviceId)) return
             peerManualConnect = json.opt("manualConnect") == true
             val capabilities = mutableListOf<String>()
             json.optJSONArray("capabilities")?.let { array ->
                 for (index in 0 until array.length()) capabilities += array.optString(index)
             }
-            peerPairingRequired = json.optBoolean("pairingRequired", false)
-            peerChallenge = json.optString("pairingChallenge").trim().lowercase()
+            val required = json.optBoolean("pairingRequired")
+            val confirms = PAIRING_CONFIRMATION in capabilities
+            val challenge = json.optString("pairingChallenge").trim().lowercase()
+            if ((peer != null && (required != peerPairingRequired || confirms != requiresConfirmation ||
+                    challenge != peerChallenge)) ||
+                (isOutbound && remotePairingCode.isNotEmpty() && !required) ||
+                (isOutbound && requiredPairingCode.isNotEmpty() && !requireLocalCode && !manualConnect && !confirms)
+            ) {
+                rejectPairing("配对设置已变化，请刷新后重新连接。")
+                return
+            }
+            peerPairingRequired = required
+            requiresConfirmation = confirms
+            peerChallenge = challenge
             val proof = json.optString("pairingProof")
-            pairingAuthenticated = requiredPairingCode.isEmpty() ||
-                verifyProof(requiredPairingCode, localChallenge, proof)
+            pairingAuthenticated = !requireLocalCode || verifyProof(requiredPairingCode, localChallenge, proof)
             pairingError = when {
-                requiredPairingCode.isNotEmpty() && !pairingAuthenticated ->
-                    "本机已设置配对码，但对方未提供正确配对码。"
-                peerPairingRequired && remotePairingCode.isEmpty() ->
-                    "目标设备需要输入 6 位配对码。"
+                !pairingAuthenticated -> "本机已设置配对码，但对方未提供正确配对码。"
+                required && remotePairingCode.isEmpty() -> "请连接并输入对方的配对码。"
                 else -> ""
             }
             peer = NativePeer(
@@ -2451,7 +2465,7 @@ class HingeNativeConnectionBroker(
                 model = json.optString("model"),
                 platform = json.optString("platform", "unknown"),
                 capabilities = capabilities.distinct(),
-                pairingRequired = peerPairingRequired,
+                pairingRequired = required || json.optBoolean("pairingEnabled"),
                 maxPayloadSize = json.optInt(
                     "maxPayloadSize",
                     HingeProtocol.legacyMaxPayloadSize,
@@ -2463,28 +2477,57 @@ class HingeNativeConnectionBroker(
                     }
                 },
             )
-            emitPeer()
-            onPeerIdentified(this, peer!!)
+            if (!isOutbound && requireLocalCode && confirms) {
+                // A listener must verify the client's proof before returning its own.
+                if (!ack) return
+                sendJson(HingeProtocol.sessionAck, identityPayload(ack = true, accepted = pairingAuthenticated))
+                if (!pairingAuthenticated) {
+                    rejectPairing(pairingError)
+                    return
+                }
+            } else if (!ack) {
+                sendJson(HingeProtocol.sessionAck, identityPayload(ack = true))
+            } else if (isOutbound && required && confirms) {
+                targetConfirmed = json.opt("pairingAccepted") == true &&
+                    verifyProof(remotePairingCode, localChallenge, proof)
+                if (!targetConfirmed) {
+                    rejectPairing(pairingError.ifEmpty { "配对码不正确，请重新输入。" })
+                    return
+                }
+            }
+            tryCompleteAuthentication()
+        }
+
+        private fun rejectPairing(message: String) {
+            pairingError = message
+            if (isOutbound && expectedDeviceId.isNotBlank()) {
+                if (remotePairingCode.isNotEmpty()) confirmedCodes.remove(expectedDeviceId.lowercase(), remotePairingCode)
+                val route = peerConfigs[expectedDeviceId]
+                if (peerPairingRequired && route != null && !route.pairingRequired &&
+                    peerConfigs.replace(expectedDeviceId, route, route.copy(pairingRequired = true))
+                ) savePeerConfigs()
+            }
+            close(false, "pairing_rejected", reconnect = false)
         }
 
         private fun tryCompleteAuthentication() {
             val deviceId = peer?.deviceId ?: return
-            if (closed || isReady) return
-            if (requiredPairingCode.isNotEmpty() && !pairingAuthenticated) return
-            if (peerPairingRequired && !pairingProofSent) return
+            if (closed || isReady || !pairingAuthenticated) return
+            if (peerPairingRequired && (!pairingProofSent || (requiresConfirmation && !targetConfirmed))) return
             synchronized(manualDisconnects) {
                 if (registeredPairingGeneration != pairingGeneration) return
-                val disconnectedAt = manualDisconnects[deviceId]
+                val disconnectedAt = manualDisconnects[deviceId.lowercase()]
                 if (disconnectedAt != null) {
                     if (!canResumeManuallyDisconnectedDevice(isOutbound, manualConnect, peerManualConnect, createdAt, disconnectedAt)) {
                         close(manual = false, reason = "manual_disconnect_suppressed", reconnect = false)
                         return
                     }
-                    manualDisconnects.remove(deviceId)
+                    manualDisconnects.remove(deviceId.lowercase())
                 }
                 if (closed) return
                 pairingError = ""
                 isReady = true
+                emitPeer()
                 authFuture?.cancel(false)
                 updateState(if (lowPowerStandby) "suspended" else "connected")
             }
@@ -2623,15 +2666,20 @@ class HingeNativeConnectionBroker(
             return powerManager?.isInteractive ?: true
         }
 
-        private fun identityPayload(ack: Boolean = false): JSONObject {
+        private fun identityPayload(ack: Boolean = false, accepted: Boolean? = null): JSONObject {
             val current = identity ?: NativeIdentity("", "Android 设备", "", "")
             val capabilities = JSONArray()
                 .put(HingeProtocol.compressionCapability)
                 .put(HingeProtocol.streamingFileHashCapability)
                 .put(HingeProtocol.fileSaveResultCapability)
                 .put("file-conflict-choice-v1")
-            val proof = if (ack) createProof(remotePairingCode, peerChallenge) else ""
-            if (peerPairingRequired && proof.isNotEmpty()) pairingProofSent = true
+                .put(PAIRING_CONFIRMATION)
+            val proof = when {
+                accepted == true -> createProof(requiredPairingCode, peerChallenge)
+                ack && accepted == null && peerPairingRequired -> createProof(remotePairingCode, peerChallenge)
+                else -> ""
+            }
+            if (accepted == null && proof.isNotEmpty()) pairingProofSent = true
             return JSONObject().apply {
                 put("deviceId", current.deviceId)
                 put("name", current.name)
@@ -2642,7 +2690,9 @@ class HingeNativeConnectionBroker(
                 put("maxPayloadSize", HingeProtocol.maxPayloadSize)
                 put("manualConnect", isOutbound && manualConnect)
                 put("targetDeviceId", expectedDeviceId)
-                put("pairingRequired", requiredPairingCode.isNotEmpty())
+                put("pairingEnabled", requiredPairingCode.isNotEmpty())
+                put("pairingRequired", requireLocalCode)
+                if (accepted != null) put("pairingAccepted", accepted)
                 put("pairingChallenge", localChallenge)
                 put("pairingProof", proof)
             }
@@ -2681,10 +2731,7 @@ class HingeNativeConnectionBroker(
             "capabilities" to value.capabilities,
             "pairingRequired" to value.pairingRequired,
             "maxPayloadSize" to value.maxPayloadSize,
-            "pairingAuthenticated" to (
-                pairingAuthenticated &&
-                    (!value.pairingRequired || pairingProofSent)
-                ),
+            "pairingAuthenticated" to isReady,
             "pairingError" to pairingError.ifEmpty { null },
             "remoteAddress" to address,
         )

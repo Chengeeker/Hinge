@@ -44,7 +44,7 @@ class ReverseConnectionTest {
                 .apply { isAccessible = true }.newInstance(*args)
         ReflectionHelpers.setField(broker, "identity", construct("NativeIdentity", "phone", "Phone", "", ""))
         val peers = ReflectionHelpers.getField<MutableMap<String, Any>>(broker, "peerConfigs")
-        peers["desktop"] = construct("NativePeerConfig", "desktop", address, 52831, "")
+        peers["desktop"] = construct("NativePeerConfig", "desktop", address, 52831, false)
         trust = File(context.filesDir, "trust_store.json")
         trust.writeText("""[{"deviceId":"desktop","trustState":"trusted"}]""")
     }
@@ -106,11 +106,55 @@ class ReverseConnectionTest {
         assertTrue(broker.isManuallyDisconnected("desktop"))
     }
 
+    @Test fun theNetworkNeverRequestsInputOrResumesASuppressedAutomaticSession() {
+        assertTrue(canReplyToReverseRequest(false, false, false, false, true))
+        assertTrue(canReplyToReverseRequest(true, true, false, false, false))
+        assertFalse(canReplyToReverseRequest(true, true, false, false, true))
+        assertFalse(canReplyToReverseRequest(true, false, false, false, false))
+        for (automatic in listOf(true, false)) {
+            assertFalse(canReplyToReverseRequest(automatic, true, true, false, false))
+            assertFalse(canReplyToReverseRequest(automatic, true, false, true, false))
+        }
+        broker.disconnectDevice("DESKTOP")
+        assertTrue(broker.isManuallyDisconnected("desktop"))
+    }
+
+    @Test fun anUpgradeKeepsEndpointsButDropsLegacyRemoteCodesAndUnverifiedReconnects() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("native_connection_service", Context.MODE_PRIVATE)
+        prefs.edit().putString("local_pairing_code", "654321").putString("peer_configs", """
+            [{"deviceId":"desktop","address":"$address","port":52831,"remotePairingCode":"123456"},
+             {"deviceId":"other","address":"192.0.2.11","port":52839,"remotePairingCode":""}]
+        """.trimIndent()).commit()
+        ReflectionHelpers.getField<MutableMap<String, Any>>(broker, "peerConfigs").clear()
+        ReflectionHelpers.callInstanceMethod<Unit>(broker, "loadPeerConfigs")
+        val stored = prefs.getString("peer_configs", "")!!
+        assertFalse(stored.contains("remotePairingCode"))
+        assertFalse(stored.contains("123456"))
+        assertEquals("654321", prefs.getString("local_pairing_code", ""))
+        val rows = org.json.JSONArray(stored)
+        val routes = (0 until rows.length()).map { rows.getJSONObject(it) }.associateBy { it.getString("deviceId") }
+        assertEquals(52839, routes.getValue("other").getInt("port"))
+        assertEquals(address, routes.getValue("desktop").getString("address"))
+        assertTrue(routes.getValue("desktop").getBoolean("pairingRequired"))
+        broker.requestReverseConnection("phone", "desktop", address)
+        assertTrue(pending.isEmpty())
+        assertFalse(broker.canAutoConnect("desktop", true))
+        assertTrue(broker.canAutoConnect("other", false))
+        val codes = ReflectionHelpers.getField<MutableMap<String, String>>(broker, "confirmedCodes")
+        codes["desktop"] = "123456"
+        assertTrue(broker.canAutoConnect("DESKTOP", true))
+        assertFalse(broker.canAutoConnect("other", true))
+        broker.updateLocalPairingCode("654321")
+        assertFalse(broker.canAutoConnect("other", false))
+        assertTrue(codes.isEmpty())
+    }
+
     @Test fun healthySessionIsNeitherProbedNorReplaced() {
         val type = Class.forName("com.hinge.office.HingeNativeConnectionBroker\$NativeConnection")
-        val connection = type.declaredConstructors.single { it.parameterCount == 9 }
+        val connection = type.declaredConstructors.single { it.parameterCount == 10 }
             .apply { isAccessible = true }
-            .newInstance(broker, "session", null, address, 52831, false, "", false, "")
+            .newInstance(broker, "session", null, address, 52831, false, "", false, false, "")
         ReflectionHelpers.setField(connection, "state", "connected")
         ReflectionHelpers.setField(connection, "isReady", true)
         val live = ReflectionHelpers.getField<MutableMap<String, Any>>(broker, "connections")

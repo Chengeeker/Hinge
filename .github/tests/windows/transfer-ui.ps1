@@ -115,6 +115,50 @@ function Find-HingeControl([string]$id) {
     throw "Missing Hinge control $id"
 }
 
+function Test-AppInformation {
+    foreach ($key in 'checkUpdates','licenses','privacy','about') {
+        $condition = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::AutomationIdProperty, "Navigation.$key")
+        if ($window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)) {
+            throw "Duplicate sidebar destination: $key"
+        }
+    }
+    $last = Find-HingeControl 'SettingsPage.AboutButton'
+    $last.SetFocus()
+    Start-Sleep -Milliseconds 500
+    Save-TransferView 'app-information'
+    foreach ($entry in @(
+        @{ Id = 'About'; Label = '关于应用'; Back = 'AboutPage.BackToSettingsButton' },
+        @{ Id = 'Licenses'; Label = '开放源代码许可'; Back = 'AppDocumentPage.BackToSettingsButton' },
+        @{ Id = 'Privacy'; Label = '隐私政策'; Back = 'AppDocumentPage.BackToSettingsButton' },
+        @{ Id = 'CheckUpdates'; Label = '检查更新'; Back = 'UpdateDialog.Close' }
+    )) {
+        $button = Find-HingeControl "SettingsPage.$($entry.Id)Button"
+        if ($button.Current.Name -ne $entry.Label -or !$button.Current.IsEnabled) { throw "Bad entry $($entry.Id)" }
+        $button.SetFocus()
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $back = Find-HingeControl $entry.Back
+        if ($entry.Id -in 'Licenses','Privacy') {
+            $body = Find-HingeControl 'AppDocumentPage.Paragraphs'
+            $listItem = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+            for ($i = 0; $i -lt 30; $i++) {
+                $first = $body.FindFirst([Windows.Automation.TreeScope]::Descendants, $listItem)
+                if ($first) { break }
+                Start-Sleep -Milliseconds 150
+            }
+            if (!$first -or $first.Current.Name -match '读取失败') { throw "Unreadable document $($entry.Id)" }
+            if ($entry.Id -eq 'Licenses') { [void](Find-HingeControl 'AppDocumentPage.Component') }
+        }
+        Save-TransferView "settings-$($entry.Id)"
+        $back.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 500
+        [void](Find-HingeControl 'SettingsPage.TransferSettingsButton')
+    }
+    Assert-PreservedTransfers $true
+    Write-Output 'Verified Settings entries, About, offline notices and privacy, update dialog, return navigation and retained transfers.'
+}
+
 function Test-PairingSettings {
     $settings = Find-HingeControl 'Navigation.settings'
     $pattern = $null
@@ -123,6 +167,7 @@ function Test-PairingSettings {
     } else {
         $settings.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
+    Test-AppInformation
     Invoke-TransferButton '^传输与连接设置$'
     $box = Find-HingeControl 'TransferSettingsPage.PairingCodeTextBox'
     $save = Find-HingeControl 'TransferSettingsPage.SavePairingCodeButton'

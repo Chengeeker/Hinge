@@ -1,8 +1,10 @@
 """Drive only the two disposable AVDs made by the transfer-check job."""
 import hashlib
+import ipaddress
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess as sp
 import time
 import xml.etree.ElementTree as ET
@@ -31,6 +33,7 @@ class Phone:
             "-camera-front", "none", "-camera-back", "none",
         ], stdout=sp.DEVNULL)
         self.verified = False
+        self.samples = set()
 
     def adb(self, *args, timeout=20):
         return sp.check_output(["adb", "-s", self.serial, *args], timeout=timeout).decode().strip()
@@ -45,11 +48,28 @@ class Phone:
         assert self.adb("emu", "avd", "name").splitlines()[0] == self.name
         assert self.adb("shell", "getprop ro.kernel.qemu") == "1"
         self.verified = True
+        assert not self.files(), "Expected a clean test AVD before any transfer"
         self.adb("shell", "wm size 900x2000; wm density 360; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
         self.adb("shell", "cmd wifi connect-network AndroidWifi open")
         result = self.adb("install", "--no-streaming", APK, timeout=90)
         assert "Success" in result, result
-        print(self.name, self.adb("shell", "ip -4 addr show wlan0"))
+
+    def wifi(self):
+        """Boot completion and the connect command can both precede the DHCP lease."""
+        until = time.monotonic() + 45
+        retry = time.monotonic() + 15
+        while time.monotonic() < until:
+            state = self.adb("shell", "ip -4 addr show wlan0 2>/dev/null || true")
+            match = re.search(r"\binet ([\d.]+/\d+)\b", state)
+            if match:
+                address = ipaddress.IPv4Interface(match[1])
+                print(self.name, "Wi-Fi ready", address)
+                return address
+            if time.monotonic() >= retry:
+                self.adb("shell", "svc wifi enable; cmd wifi connect-network AndroidWifi open")
+                retry = until
+            time.sleep(1)
+        raise RuntimeError(f"{self.name} did not receive a Wi-Fi address")
 
     def capture(self, label):
         assert self.verified
@@ -86,8 +106,27 @@ class Phone:
                           f"--es android.intent.extra.TEXT {text} -n {ACTIVITY}")
 
     def files(self):
-        lines = self.adb("shell", r"find /sdcard/Download/Hinge -type f -exec sha256sum {} \;")
+        lines = self.adb("shell", r"[ ! -d /sdcard/Download/Hinge ] || "
+                         r"find /sdcard/Download/Hinge -type f -exec sha256sum {} \;")
         return {name.strip(): sha for sha, name in (s.split(maxsplit=1) for s in lines.splitlines())}
+
+    def clean_samples(self):
+        if not self.verified or not self.samples:
+            return
+        assert self.adb("emu", "avd", "name").splitlines()[0] == self.name
+        assert self.adb("shell", "getprop ro.kernel.qemu") == "1"
+        removed = 0
+        for path, sha in self.files().items():
+            if sha not in self.samples or not re.fullmatch(
+                r"/sdcard/Download/Hinge/(?:文件/分享文本|(?:文件|Test)/from-desktop)(?: \(\d+\))?\.txt", path
+            ):
+                continue
+            # Recheck the exact test file. Never clear the folder or unrelated names.
+            name = shlex.quote(path)
+            self.adb("shell", f'test "$(sha256sum {name} | cut -c1-64)" = {sha} && rm {name}')
+            removed += 1
+        assert not self.files(), f"{self.name} has unexpected remaining files"
+        print(self.name, "removed verified samples:", removed, "remaining: 0")
 
     def close(self):
         if self.verified:
@@ -101,6 +140,7 @@ def nearby(sender, receiver, sample, *, again=False, reject=False):
     receiver.tap("继续接收" if again else "接收附近文件")
     label = receiver.find(r"设备码 [0-9A-Fa-f]{8}").get("text")
     sender.share(sample)
+    sender.find("发送到")
     sender.find(label)
     if not again:
         receiver.find("对方找不到我？")
@@ -110,6 +150,7 @@ def nearby(sender, receiver, sample, *, again=False, reject=False):
             receiver.tap("对方找不到我？")
             receiver.find("开启临时热点")
             receiver.capture("first-help")
+    receiver.samples.add(digest(sample))
     sender.tap(label)
     code = r"\d{3} \d{3}"
     receiver.find("核对数字（可选）")
@@ -151,12 +192,7 @@ def rejoin_wifi(phone):
     phone.adb("shell", "svc wifi enable")
     time.sleep(2)
     phone.adb("shell", "cmd wifi connect-network AndroidWifi open")
-    for _ in range(30):
-        if "inet " in phone.adb("shell", "ip -4 addr show wlan0 2>/dev/null || true"):
-            break
-        time.sleep(0.5)
-    else:
-        raise AssertionError("Wi-Fi did not reconnect")
+    phone.wifi()
     phone.tap("连接电脑")
     phone.find("已保留 1 项，选择电脑后发送。")
     phone.tap("连接诊断")
@@ -176,6 +212,7 @@ def desktop(phone):
     port = phone.adb("forward", "tcp:0", "tcp:52831")
     assert port.isdigit()
     peer = Path(__file__).parent / "bin/Release/net8.0/TransferPeer.dll"
+    phone.samples.update(map(digest, ["ordinary-one", "ordinary-two", "original", "keep", "replace", "skip"]))
     proc = sp.Popen(["dotnet", str(peer), port])
     try:
         phone.find("测试电脑")
@@ -230,6 +267,8 @@ def main():
         a, b = phones
         for phone in phones:
             phone.ready()
+        left, right = a.wifi(), b.wifi()
+        assert left.network == right.network and left.ip != right.ip, (left, right)
         b.adb("shell", f"am start -W -n {ACTIVITY} -a android.intent.action.MAIN")
         b.find("接收附近文件")
         b.capture("home")
@@ -254,11 +293,20 @@ def main():
     except Exception:
         for phone in phones:
             if phone.verified:
+                print(phone.name, phone.adb("shell", "ip -4 addr show wlan0 || true"))
                 phone.capture(phone.name + "-failure")
         raise
     finally:
+        errors = []
         for phone in phones:
-            phone.close()
+            try:
+                phone.clean_samples()
+            except Exception as error:
+                errors.append(error)
+            finally:
+                phone.close()
+        if errors:
+            raise RuntimeError(f"AVD cleanup failed: {errors}")
 
 
 if __name__ == "__main__":

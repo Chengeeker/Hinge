@@ -132,9 +132,9 @@ internal object PhoneAllianceWire {
         val raw = accept(listener, ::selected) {
             val elapsed = System.nanoTime() - invitedAt
             if (byNetworkName && easy == null && elapsed >= 18_000_000_000L)
-                throw IOException("对方未能按网络名加入直连。可以用系统分享，或改用直连地址重试。")
+                throw IOException("对方未能加入直连。请确认对方已开启接收，或点「用系统分享」。")
             if (!wlan && elapsed >= 30_000_000_000L)
-                throw IOException("已发出邀请，但对方未能连上本机。请检查直连地址或改用 Hinge 接收。")
+                throw IOException("已发出邀请，但对方未能连上本机。请让对方重新开启接收，或点「用系统分享」。")
         }
         val address = raw.inetAddress
         phase("send_secure")

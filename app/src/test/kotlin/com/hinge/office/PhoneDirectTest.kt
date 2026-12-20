@@ -11,44 +11,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhoneDirectTest {
-    @Test fun authorizedLookupIsLimitedToTheP2pDeviceBehindThisGroup() {
-        for (iface in listOf("p2p0", "p2p-p2p0-1", "p2p-wlan0-2")) assertTrue(directDeviceAvailable(iface))
-        for (iface in listOf(null, "wlan0", "p2p1", "p2p0 ", "tun0", "eth0", "p2p-fake-0", "p2p0\nwlan0")) {
-            assertFalse(directDeviceAvailable(iface))
-        }
-    }
-
-    @Test fun parseOnlyOneValidDeviceAddressFromTheBoundedLinkReply() {
-        val row = "38: p2p0: <BROADCAST,MULTICAST,UP> mtu 1500 state UP\\    " +
-            "link/ether 02:AB:CD:EF:00:11 brd ff:ff:ff:ff:ff:ff\n"
-        assertEquals("02:ab:cd:ef:00:11", directAddressFromLink(row))
-        for (device in listOf("wlan0", "p2p-p2p0-0", "tun0")) {
-            assertNull(directAddressFromLink(row.replace("p2p0", device)))
-        }
-        for (value in listOf("02:00:00:00:00:00", "ff:ff:ff:ff:ff:ff", "01:00:00:00:00:01", "00:00:00:00:00:00",
-            "02:ab:cd:ef:00", "02:ab:cd:ef:00:11:22")) {
-            assertNull(directAddressFromLink(row.replace("02:AB:CD:EF:00:11", value)))
-        }
-        assertNull(directAddressFromLink(row + row))
-        assertNull(directAddressFromLink(row.replace("link/ether", "link/none")))
-        assertNull(directAddressFromLink(row + " ".repeat(2048)))
-    }
-
-    @Test fun acceptCommonKeyboardFormatsWithoutTruncatingInvalidAddresses() {
-        val expected = "02:ab:cd:ef:00:11"
-        assertEquals(expected, directAddressInput(" 02：ab:cd：ef:00：11 "))
-        assertEquals(expected, directAddressInput("02abcdef0011"))
-        assertEquals(expected, directAddressInput("02-ab-cd-ef-00-11"))
-        assertFalse(PhoneRadioFrame.realAddress(directAddressInput("02abcdef001122")))
-        assertFalse(PhoneRadioFrame.realAddress(directAddressInput("020000000000")))
-    }
-
     @Test fun usePublicGroupAddressOnlyWhenTheDeviceAddressIsUnavailable() {
         val session = "02:ab:cd:ef:00:11"
         assertEquals(session, directHostMac(null, session))
         assertEquals(session, directHostMac("02:00:00:00:00:00", session))
         assertEquals("02:ab:cd:ef:00:22", directHostMac("02:ab:cd:ef:00:22", session))
         assertNull(directHostMac("02:00:00:00:00:00", "00:00:00:00:00:00"))
+        for (invalid in listOf("02abcdef0011", "02-ab-cd-ef-00-11", "02:ab:cd:ef:00:11 ", "ff:ff:ff:ff:ff:ff")) {
+            assertEquals(session, directHostMac(invalid, session))
+            assertNull(directHostMac(null, invalid))
+        }
         assertNull(directHostMac(null, null))
     }
 

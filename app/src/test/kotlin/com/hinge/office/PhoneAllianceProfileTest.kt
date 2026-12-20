@@ -91,7 +91,29 @@ class PhoneAllianceProfileStorageTest {
         assertEquals("新名称", reset.displayName("新名称"))
         assertEquals(reset.detectedBrand, reset.brandId)
         assertFalse(PhonePreferences(context).alliance)
-        assertFalse(PhonePreferences(context).autoAddress)
+        assertFalse(PhonePreferences(context).enhancedOnly)
+    }
+
+    @Test fun upgradeRemovesOnlyTheRetiredPreferenceAndPreservesVendorSettings() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = context.getSharedPreferences("phone_direct", Context.MODE_PRIVATE)
+        for (oldValue in listOf(true, false)) {
+            store.edit().putBoolean("auto_address", oldValue).putBoolean("direct", true)
+                .putBoolean("alliance", true).putBoolean("enhanced_only", true)
+                .putString("share_name", "旅行手机").putInt("share_brand", 42)
+                .putString("unrelated", "keep").apply()
+            val expected = store.all - "auto_address"
+            repeat(2) {
+                val preferences = PhonePreferences(context)
+                assertTrue(preferences.direct)
+                assertTrue(preferences.alliance)
+                assertTrue(preferences.enhancedOnly)
+                assertEquals(expected, store.all)
+            }
+            val profile = PhoneAllianceProfile(context)
+            assertEquals("旅行手机", profile.alias)
+            assertEquals(42, profile.brandId)
+        }
     }
 }
 

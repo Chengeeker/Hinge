@@ -25,11 +25,6 @@
     "path": "licenses/desktop-network.txt"
   },
   {
-    "name": "Shizuku API 13.1.5",
-    "license": "MIT",
-    "path": "licenses/shizuku-api.txt"
-  },
-  {
     "name": "Easy Share 1.0.7 · CatShare",
     "license": "MIT",
     "path": "licenses/easy-share.txt"

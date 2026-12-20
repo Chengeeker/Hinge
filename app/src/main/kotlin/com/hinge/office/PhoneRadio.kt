@@ -163,7 +163,7 @@ internal class PhoneRadio(private val context: Context) {
 
     /** Only the selected peer gets the credentials of this temporary group. */
     suspend fun invite(peer: RadioPeer, group: DirectGroup, port: Int, senderId: String,
-                       senderName: String, fileCount: Int, resolveAddress: suspend () -> String?,
+                       senderName: String, fileCount: Int, publicAddress: String?,
                        currentFrequency: suspend () -> Int, serverPin: String?,
                        onName: (String) -> Unit = {}): RadioInviteResult {
         require(context.radioGranted(false))
@@ -241,9 +241,9 @@ internal class PhoneRadio(private val context: Context) {
             }
             val easy = if (alliance && EasyShareFrame.enhanced(status))
                 EasyShareSession.fresh(requireNotNull(serverPin)) else null
-            // A known SSID-based client never needs the local device address.
-            // No user-facing prompt is allowed inside this narrow GATT window.
-            val mac = if (alliance && easy == null) resolveAddress() else null
+            // Easy Share joins by SSID. Only legacy peers may use an address
+            // supplied by Android for this group, never one from a previous session.
+            val mac = if (alliance && easy == null) directOwnerMac(publicAddress) else null
             val byName = alliance && mac == null
             val nativeVivo = frame.nativeVivo(vivo, status)
             if (nativeVivo) delay(600)

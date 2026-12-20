@@ -189,7 +189,7 @@ class PhoneRadioTest {
         assertThrows(Exception::class.java) { receiver.read(hinge, "", true) }
     }
 
-    @Test fun networkNameSelectorIsOptInAndCannotReplaceAnEnteredAddressOrHingePin() {
+    @Test fun networkNameSelectorCannotOverrideAPublicAddressOrHingePin() {
         val receiver = PhoneRadioKey()
         val sender = PhoneRadioKey()
         val status = json(receiver.status("", true)).apply {
@@ -212,6 +212,23 @@ class PhoneRadioTest {
         assertThrows(IllegalArgumentException::class.java) {
             sender.write(json(receiver.status(pin, false)), pin, group, port, null, id, byNetworkName = true)
         }
+    }
+
+    @Test fun networkNameSelectorStillRequiresAnAvailableKeyedVendorAndSenderId() {
+        val receiver = PhoneRadioKey()
+        val sender = PhoneRadioKey()
+        fun legacy() = json(receiver.status("", true)).apply {
+            remove("catShare")
+            remove("catShareCrypto")
+        }
+        fun invite(status: JSONObject, senderId: String = "bc11", expectedPin: String = "") =
+            sender.write(status, expectedPin, group, port, null, senderId, byNetworkName = true)
+        assertThrows(IllegalArgumentException::class.java) { invite(legacy().put("state", 1)) }
+        assertThrows(IllegalArgumentException::class.java) { invite(legacy(), " ") }
+        assertThrows(IllegalArgumentException::class.java) { invite(legacy(), expectedPin = pin) }
+        assertThrows(IllegalArgumentException::class.java) { invite(legacy().put("pin", pin)) }
+        assertThrows(Exception::class.java) { invite(legacy().apply { remove("key") }) }
+        assertThrows(IllegalArgumentException::class.java) { invite(legacy().put("key", "")) }
     }
 
     @Test fun scanRepliesFitLegacyBleWithoutSplittingUtf8OrCarryingControls() {

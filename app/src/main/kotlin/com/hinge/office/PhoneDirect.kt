@@ -189,7 +189,7 @@ internal class PhoneDirect(context: Context) : Closeable {
     suspend fun join(group: DirectGroup): Pair<Inet4Address, PhoneLink> {
         val request = DirectAttempt(group, false)
         val (path, host) = establish(request)
-        val owner = host ?: throw IOException("未取得 Wi-Fi 直连地址")
+        val owner = host ?: throw IOException("未能连接发送手机，请让对方重新发送")
         val source = path.sourceFor(owner) ?: throw IOException("未取得本次 Wi-Fi 直连的网络接口")
         val network = withContext(Dispatchers.IO) { groupNetwork(request.established?.iface, source.local) }
         return owner to PhoneLink(source.local, source.prefix, network)
@@ -210,16 +210,6 @@ internal class PhoneDirect(context: Context) : Closeable {
     }
 
     fun ownerMac(): String? = if (closed.get()) null else hostPath?.mac
-
-    fun supportsAddressLookup() = !closed.get() && hostPath != null &&
-        attempt?.let { it.hosting && it.vendor && directDeviceAvailable(it.established?.iface) } == true
-
-    @RequiresApi(29)
-    suspend fun authorizedOwnerMac(): String? {
-        if (!supportsAddressLookup()) return null
-        requireCurrentHost()
-        return DirectAddressAccess.read()
-    }
 
     // The system can retire an idle group while a system prompt is visible.
     @RequiresApi(29)

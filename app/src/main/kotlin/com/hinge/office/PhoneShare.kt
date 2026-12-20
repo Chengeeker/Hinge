@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -64,7 +63,6 @@ internal class PhoneShare(
         private set
     var senderBrand by mutableStateOf<String?>(null)
         private set
-    private var addressFallback: RadioPeer? = null
     private var lastHost: PhoneDirect? = null
     var systemShareNotice by mutableStateOf("")
         private set
@@ -105,12 +103,6 @@ internal class PhoneShare(
     private var receiverId: String? = null
     private var allianceSend = false
     val waitingForAlliance get() = stage == PhoneStage.Waiting && allianceSend
-    private class AddressRequest(job: Job, val manager: String?, val read: suspend () -> String?) {
-        val answer = CompletableDeferred<String>(job)
-    }
-    private var addressRequest by mutableStateOf<AddressRequest?>(null)
-    val addressManager get() = addressRequest?.manager
-    val needsAddress get() = stage == PhoneStage.Connecting && addressRequest != null
     private var desktopSend = false
     var stopAfterCurrent by mutableStateOf(false)
         private set
@@ -219,7 +211,6 @@ internal class PhoneShare(
     private var offeredToVendor = false
     val canSystemShare get() = !fromTile && shortcut == null && files.isNotEmpty() && !partial &&
         (stage == PhoneStage.Choose || (canReselect && allianceSend && !offeredToVendor))
-    val canRetryAddress get() = canSystemShare && stage == PhoneStage.Failed && addressFallback != null
 
     private suspend fun awaitPreviousHost() {
         val old = lastHost ?: return
@@ -251,14 +242,6 @@ internal class PhoneShare(
                 if (files === rows && stage == PhoneStage.Preparing) stage = PhoneStage.Choose
             }
         }
-    }
-
-    @RequiresApi(29)
-    fun retryWithAddress() {
-        val target = addressFallback ?: return
-        if (!canRetryAddress) return
-        reselect()
-        sendRadio(target, askForAddress = true)
     }
 
     fun chooseAnother() {
@@ -426,7 +409,7 @@ internal class PhoneShare(
     }
 
     @RequiresApi(29)
-    fun sendRadio(target: RadioPeer, askForAddress: Boolean = false) {
+    fun sendRadio(target: RadioPeer) {
         val model = model ?: return
         shortcut?.let { if (target.kind != RadioKind.Hinge || !it.matches(target.token, target.hint)) return }
         if (stage != PhoneStage.Choose || !model.initialized || !model.foreground ||
@@ -460,7 +443,7 @@ internal class PhoneShare(
                         }
                     } else PhoneDirect(context).use { link ->
                         onUi(job) { lastHost = link }
-                        sendDirect(job, target, rows, server, link, id, askForAddress)
+                        sendDirect(job, target, rows, server, link, id)
                     }
                 }
             }
@@ -473,15 +456,9 @@ internal class PhoneShare(
 
     @RequiresApi(29)
     private suspend fun sendDirect(job: Job, target: RadioPeer, rows: List<ShareRow>, server: ServerSocket,
-                                   link: PhoneDirect, id: String, askForAddress: Boolean) {
+                                   link: PhoneDirect, id: String) {
         val vendor = target.kind == RadioKind.Alliance
         val group = link.host(target.vivo, vendor = vendor)
-        // A manual retry can wait for input. Finish it before opening the Bluetooth connection.
-        val supplied = if (vendor && askForAddress) {
-            link.ownerMac() ?: directOwnerMac(preferences.mac) ?: requestDirectAddress(job,
-                if (link.supportsAddressLookup()) DirectAddressAccess.manager(context) else null,
-                link::authorizedOwnerMac)
-        } else null
         onUi(job) {
             connection = if (vendor)
                 "正在邀请 $peer。如系统询问是否允许 Hinge 访问互传联盟服务，请核对设备后选择。"
@@ -489,15 +466,10 @@ internal class PhoneShare(
         }
         (if (vendor) PhoneTls.create() else null).use { identity ->
             val invitation = PhoneRadio(context).invite(target, group, server.localPort, id,
-                localName, rows.size, resolveAddress = {
-                    check(vendor)
-                    supplied ?: link.ownerMac() ?: directOwnerMac(preferences.mac) ?:
-                        if (preferences.autoAddress && link.supportsAddressLookup())
-                            autoAddress(job, link::authorizedOwnerMac) else null
-                }, currentFrequency = link::requireCurrentHost, serverPin = identity?.pin
+                localName, rows.size, publicAddress = if (vendor) link.ownerMac() else null,
+                currentFrequency = link::requireCurrentHost, serverPin = identity?.pin
             ) { title -> onUi(job) { peer = title } }
             onUi(job) {
-                if (invitation.byNetworkName && invitation.easy == null) addressFallback = target
                 connection = when {
                     invitation.easy != null -> "正在与 $peer 建立增强连接"
                     invitation.byNetworkName -> "正在等待 $peer 按网络名加入直连"
@@ -509,7 +481,6 @@ internal class PhoneShare(
                     { link.acceptsClient(it) }, beforeOffer = {
                         onUi(job) {
                             offeredToVendor = true
-                            addressFallback = null
                             stage = PhoneStage.Waiting
                         }
                     },
@@ -517,7 +488,6 @@ internal class PhoneShare(
                     nativeVivo = invitation.nativeVivo, easy = invitation.easy,
                     byNetworkName = invitation.byNetworkName, brandId = profile.brandId,
                     phase = { step ->
-                        if (step == "send_secure") onUi(job) { addressFallback = null }
                         HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to step))
                     }
                 ) { i, count, saved -> progress(job, i, count, saved, false) }
@@ -544,7 +514,6 @@ internal class PhoneShare(
         check(stage == PhoneStage.Choose && files.isNotEmpty())
         allianceSend = kind != RadioKind.Hinge
         offeredToVendor = false
-        addressFallback = null
         systemShareNotice = ""
         peer = label
         notice = ""
@@ -552,73 +521,6 @@ internal class PhoneShare(
         batch = UUID.randomUUID().toString()
         stage = PhoneStage.Connecting
         connection = if (kind == RadioKind.Wlan) "正在协商同网络互传" else "正在建立 Wi-Fi 直连"
-    }
-
-    private suspend fun autoAddress(job: Job, read: suspend () -> String?): String? {
-        fun allowed() = preferences.autoAddress && preferences.alliance && stage == PhoneStage.Connecting &&
-            allianceSend && inForeground && unlocked()
-        job.ensureActive()
-        if (!allowed()) return null
-        val current = directOwnerMac(read())
-        job.ensureActive()
-        if (current == null || !allowed()) return null
-        HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to "send_auto_address"))
-        return current
-    }
-
-    // Called only for the selected vendor peer when Android masked the address.
-    // Never store the resolved address on the phone or reuse it for another group.
-    internal suspend fun requestDirectAddress(
-        job: Job, manager: String? = null, read: suspend () -> String? = { null },
-    ): String {
-        job.ensureActive()
-        fun active() = stage == PhoneStage.Connecting && allianceSend && preferences.alliance
-        if (manager != null) autoAddress(job, read)?.let { return it }
-        val pending = AddressRequest(job, manager, read)
-        val until = SystemClock.elapsedRealtime() + 60_000L
-        try {
-            onUi(job) {
-                check(active() && addressRequest == null) { "本次直连已结束" }
-                confirmDeadline = until
-                addressRequest = pending
-            }
-            HingeDiagnostics.from(context).log("phone_alliance", mapOf("step" to "send_needs_address"))
-            return withTimeoutOrNull(until - SystemClock.elapsedRealtime()) { pending.answer.await() }
-                ?: throw IOException("临时直连已过期，请重新选择设备")
-        } finally {
-            pending.answer.cancel()
-            withContext(NonCancellable + Dispatchers.Main.immediate) {
-                if (addressRequest === pending) addressRequest = null
-            }
-        }
-    }
-
-    suspend fun useAddressManager(
-        authorize: suspend (String) -> String? = DirectAddressAccess::authorize,
-    ): String? {
-        val pending = addressRequest ?: return null
-        val manager = pending.manager ?: return null
-        fun current() = addressRequest === pending && pending.answer.isActive &&
-            needsAddress && preferences.alliance && canConfirm()
-        if (!current()) return null
-        authorize(manager)?.let { return it }
-        // The permission callback can arrive just before the activity resumes.
-        withTimeoutOrNull(2500L) { snapshotFlow { inForeground }.first { it } }
-        if (!current()) return "请回到 Hinge 后重试。"
-        preferences.enableAutoAddress(true)
-        val resolved = try { directOwnerMac(pending.read()) }
-            catch (_: IOException) { null }
-            catch (_: SecurityException) { null }
-        if (resolved == null) return "无法取得当前直连地址，请检查 $manager 或重新选择设备。"
-        if (!current()) return null
-        pending.answer.complete(resolved)
-        return null
-    }
-
-    fun continueWithAddress(input: String) {
-        if (!needsAddress || !preferences.alliance || !canConfirm()) return
-        val current = directOwnerMac(directAddressInput(input)) ?: return
-        addressRequest?.answer?.complete(current)
     }
 
     // This decision authorizes one temporary connection only. The actual file
@@ -880,7 +782,6 @@ internal class PhoneShare(
     }
 
     fun reselect() {
-        if (needsAddress) stopTransfer()
         if (!canReselect) return
         // A verified recipient stays pinned on a partial retry. Explicit
         // reselection is still available if the other phone has changed.
@@ -897,9 +798,7 @@ internal class PhoneShare(
         partial = false
         allianceSend = false
         offeredToVendor = false
-        addressFallback = null
         systemShareNotice = ""
-        addressRequest = null
         desktopSend = false
         desktopResults = emptyList()
         resultTitle = ""
@@ -910,8 +809,6 @@ internal class PhoneShare(
         if (stage !in setOf(PhoneStage.Sending, PhoneStage.Receiving, PhoneStage.Waiting, PhoneStage.Connecting)) return
         ++epoch
         operation?.cancel()
-        addressRequest?.answer?.cancel()
-        addressRequest = null
         notice = "已停止传输"
         describeInterruption()
         failCurrent(notice)
@@ -996,7 +893,6 @@ internal class PhoneShare(
         confirmDeadline = 0L
         decision?.complete(false)
         decision = null
-        addressRequest?.answer?.cancel()
         operation?.cancel()
         operation = null
         failCurrent("已取消")
@@ -1025,9 +921,7 @@ internal class PhoneShare(
         receiverId = null
         allianceSend = false
         offeredToVendor = false
-        addressFallback = null
         systemShareNotice = ""
-        addressRequest = null
         partial = false
         resultTitle = ""
         receivePaths = emptyList()

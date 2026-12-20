@@ -697,6 +697,7 @@ internal class PhoneShare(
 
     private fun progress(job: Job, i: Int, count: Long, saved: File?, incoming: Boolean, external: PhoneItem? = null) {
         lastActivity = SystemClock.elapsedRealtime()
+        if (incoming && saved != null) context.indexReceivedFile(saved)
         var completed: ShareRow? = null
         onUi(job) {
             if (external != null) allianceItem = external

@@ -619,6 +619,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             }
             val senders = mutableMapOf<String, String>()
             relay.receive(File(path), trusted, journal, schedule, fileReady = { id, file ->
+                activity.indexReceivedFile(file)
                 journal[id] = file.path
                 withContext(storage) { atomicWrite(File(activity.filesDir, "compose-relay-received.json"), JSONObject(journal).toString()) }
                 withContext(Dispatchers.Main) {

@@ -110,6 +110,29 @@ class Phone:
                          r"find /sdcard/Download/Hinge -type f -exec sha256sum {} \;")
         return {name.strip(): sha for sha, name in (s.split(maxsplit=1) for s in lines.splitlines())}
 
+    def check_index(self):
+        # Read MediaStore as another app would. Do not request a scan from the test.
+        expected = {}
+        for path in self.files():
+            name = shlex.quote(path)
+            real = self.adb("shell", f"realpath {name}")
+            expected[real] = int(self.adb("shell", f"stat -c %s {name}"))
+        assert expected
+        query = ("content query --uri content://media/external/file --projection _data:_size "
+                 + "--where " + shlex.quote("relative_path LIKE 'Download/Hinge/%'"))
+        deadline = time.monotonic() + 15
+        while True:
+            result = self.adb("shell", query)
+            indexed = {path: int(size) for path, size in
+                       re.findall(r"_data=([^\n]+?), _size=(\d+)", result)}
+            missing = {path: size for path, size in expected.items() if indexed.get(path) != size}
+            if not missing:
+                print(self.name, "indexed received files with correct sizes:", len(expected))
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"{self.name} missing or stale MediaStore rows: {missing}, {result}")
+            time.sleep(0.5)
+
     def clean_samples(self):
         if not self.verified or not self.samples:
             return
@@ -289,6 +312,8 @@ def main():
         assert int(re.findall(r"\d+", send.get("bounds"))[3]) <= int(re.findall(r"\d+", receive.get("bounds"))[1])
         a.capture("large-home")
         nearby(b, a, "large")
+        for phone in phones:
+            phone.check_index()
         print("Passed nearby, repeat, collision, reverse, refusal, desktop and large font transfer checks.")
     except Exception:
         for phone in phones:

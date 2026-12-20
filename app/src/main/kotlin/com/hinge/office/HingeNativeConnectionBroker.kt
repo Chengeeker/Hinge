@@ -1502,6 +1502,7 @@ class HingeNativeConnectionBroker(
             else PhoneWire.publish(transfer.tempFile, checkNotNull(transfer.finalFile.parentFile), transfer.fileName)
             runCatching { HingeStandby.saved(appContext, connection.peer?.deviceId.orEmpty()) }
             runCatching { sendIncomingSaveResult(connection, transfer) }
+            appContext.indexReceivedFile(saved)
             runCatching { HingeFileTransferNotifier.cancelProgress(appContext, transfer.finalFile.absolutePath.hashCode()) }
             logIncomingTransferTiming(transfer, "completed")
             diagnostics.log(

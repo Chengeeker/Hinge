@@ -124,8 +124,23 @@ function Test-AppInformation {
         }
     }
     $last = Find-HingeControl 'SettingsPage.AboutButton'
-    $last.SetFocus()
-    Start-Sleep -Milliseconds 500
+    # Off-screen controls are invokable via UI Automation. Exercise the real
+    # settings scroll surface too, so a clipped last group can't pass the test.
+    $node = $last
+    $scroll = $null
+    while ($node -and $node.Current.ProcessId -eq $app.Id) {
+        if ($node.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll) -and
+            $scroll.Current.VerticallyScrollable) { break }
+        $node = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($node)
+        $scroll = $null
+    }
+    if ($scroll) { $scroll.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, 100) }
+    Start-Sleep -Milliseconds 600
+    $top = Find-HingeControl 'SettingsPage.CheckUpdatesButton'
+    if ($last.Current.IsOffscreen -or $top.Current.IsOffscreen -or
+        $last.Current.BoundingRectangle.Bottom -gt $window.Current.BoundingRectangle.Bottom) {
+        throw 'Application information cannot be reached by scrolling Settings'
+    }
     Save-TransferView 'app-information'
     foreach ($entry in @(
         @{ Id = 'About'; Label = '关于应用'; Back = 'AboutPage.BackToSettingsButton' },

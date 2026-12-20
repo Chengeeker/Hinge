@@ -1,6 +1,6 @@
 # Hinge · Android 3.11.2 / Windows 3.4.1
 
-2026-12-18 · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.11.2) · [上一正式版 3.1.0](https://github.com/Chengeeker/Hinge/releases/tag/v3.1.0)
+2026-12-18 · [历史源码](https://github.com/Chengeeker/Hinge/tree/v3.11.2) · [上一正式版 3.1.0](https://github.com/Chengeeker/Hinge/releases/tag/v3.1.0)
 
 建议手机和电脑一起更新，以便在两端编辑同一条笔记或待办时及时发现冲突。工作区数据保存在手机上。本次不包含待命助手。
 
@@ -22,13 +22,9 @@
 - 手机可以在局域网唤醒支持网络唤醒的电脑。关机后能否唤醒取决于网卡及主板设置。
 - Windows 可将公网远控服务部署到自己的 Cloudflare 账户。手机在局域网连接一次电脑桌面即可同步配置。外出访问时电脑需开机、联网并运行 Hinge。详见[配置与流量说明](https://github.com/Chengeeker/Hinge/blob/v3.11.2/docs/REMOTE_ACCESS.md)。
 
-## 下载与安装
+## 版本归档
 
-| 平台 | 下载 | 适用场景 |
-| --- | --- | --- |
-| Android 3.11.2（248） | [ARM64 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.11.2/Hinge-3.11.2-Android-arm64.apk) | 沿用原包名和签名，可直接覆盖安装 |
-| Windows 3.4.1 | [x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v3.11.2/Hinge-3.4.1-Windows-x64-Setup.exe) | 推荐使用，支持资源管理器集成 |
-| Windows 3.4.1 | [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v3.11.2/Hinge-3.4.1-Windows-x64-Portable.zip) | 解压到独立目录后运行 Hinge.exe |
+本版更新记录已合并到 [Hinge 3.14.0](CHANGELOG_v3.14.0.md)。如需安装，请前往 [3.14.0 发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.0)。下方校验值仅对应历史文件。
 
 两端构建及定向测试通过。Android 已验证覆盖安装，并在模拟器复测工作区交互。Windows 端的断线重试和编辑冲突已通过自动化测试，尚未完成双端联机实测。
 

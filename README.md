@@ -3,14 +3,14 @@
 Hinge 是一个局域网优先的 Android + Windows 跨设备工作台，支持文件传输、双向远控，以及在电脑上查看手机工作区数据。
 
 - 项目地址：[github.com/Chengeeker/Hinge](https://github.com/Chengeeker/Hinge)
-- Windows `3.4.1` · [x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v3.11.2/Hinge-3.4.1-Windows-x64-Setup.exe) · [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v3.11.2/Hinge-3.4.1-Windows-x64-Portable.zip)
-- Android `3.11.2` · [arm64-v8a 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.11.2/Hinge-3.11.2-Android-arm64.apk)
-- Android 使用 Kotlin / Jetpack Compose。[版本约定](docs/VERSIONING.md)列出发行版和主线构建的区别。
+- Windows `3.14.0` · [x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Windows-x64-Setup.exe) · [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Windows-x64-Portable.zip)
+- Android `3.14.0` · [arm64-v8a 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Android-arm64.apk)
+- Android 使用 Kotlin / Jetpack Compose。[版本约定](docs/VERSIONING.md)说明两端如何统一版本号和分别管理内部构建号。
 - 许可证：[MIT](LICENSE)
-- [中文更新日志与文件校验](docs/CHANGELOG_v3.11.2.md) · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.11.2)
+- [中文更新日志与文件校验](docs/CHANGELOG_v3.14.0.md) · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.0)
 - 3.0.0 完整变更：[v3.0.0 中文更新日志](docs/CHANGELOG_v3.0.0.md)
 
-以上下载链接对应正式版 v3.11.2。主线支持手动检查正式版或预发行版，并可离线查看开放源代码许可和隐私政策。Windows 3.6.6 起，检查更新、开放源代码许可、隐私政策和关于应用都在「设置 → 应用信息」。Android 3.12.0、Windows 3.5.0 起支持 Cloud Relay 断点恢复和空闲退避。
+Android 和 Windows 从 3.14.0 起共用一个版本号，在同一发行页下载。在 Android 的「设置 → 关于与支持」或 Windows 的「设置 → 应用信息」中，可以检查正式版或预发行版，也能离线阅读开放源代码许可和隐私政策。Android 3.12.0、Windows 3.5.0 起支持 Cloud Relay 断点恢复和空闲退避。
 
 ## 这是什么
 
@@ -23,7 +23,7 @@ Hinge 不依赖账号或 Hinge 官方云服务。设备发现、会话和文件�
 - 原生体验：Windows 桌面端与系统文件、托盘和资源管理器集成，媒体文件交给 Windows 默认关联应用打开；Android 使用 Kotlin、Jetpack Compose 和 Android 原生服务；
 - 事实优先：Mock、回环测试和真实手机验收分开记录，不把自动化测试当作所有机型都已验证。
 
-## 在主线版本中发送文件
+## 发送文件
 
 从手机首页、相册或系统分享进入「发送到」，都能查看清单、添加或移除文件、选择收件人。已发现的常用电脑可直接点名称连接并发送，也可以单独排队。首次传给新电脑时，点「连接电脑」后在目标旁选「连接并发送」。从连接页返回或取消输码会保留已选文件。电脑向手机发送可用设备卡、托盘、资源管理器右键或拖放。已连接电脑传文件无需打开附近接收。电脑搜不到手机时，可点「按 IP 查找」，输入手机 Wi-Fi 详情里的 IPv4 地址，找到后核对名称再连接。
 
@@ -68,7 +68,7 @@ Android 10 及以上支持系统直接分享。新版 Hinge 手机之间成功�
 - 文本消息与文件传输；支持无线 ADB 纯文本剪贴板同步，不使用 Shizuku 或 Cloud Relay；安卓设置提供独立的无线 ADB 配对与剪贴板同步入口，连接 ADB 且双端允许同步后生效；
 - Android 首页的传输记录按收件人和批次展示文件。可取消单项或整批中尚在排队的文件。清理已结束的记录会保留排队、传输中和待核对的任务，不删除文件。
 - 前台服务、通知和厂商后台保活设置引导；
-- Android 支持低功耗待命，Windows 右键发送时可通过 BLE Companion presence 请求恢复局域网连接。BLE 只负责唤醒。Android 主线从系统分享进入时先选接收设备，选中离线电脑后可等待上线，已配置中转时也能选择尝试上传。
+- Android 支持低功耗待命，Windows 右键发送时可通过 BLE Companion presence 请求恢复局域网连接。BLE 只负责唤醒。Android 从系统分享进入时先选接收设备，选中离线电脑后可等待上线，已配置中转时也能选择尝试上传。
 - 统一的跨端协议、传输模型和测试基线。
 
 ### Android
@@ -142,11 +142,11 @@ Android 首页、工作区和设置使用卡片底色与留白分组，去掉功
 
 ### Android
 
-下载 [Hinge-3.11.2-Android-arm64.apk](https://github.com/Chengeeker/Hinge/releases/download/v3.11.2/Hinge-3.11.2-Android-arm64.apk) 覆盖安装。首次运行时按系统提示授予日历、照片/视频、通知和后台运行相关权限；“通知历史”还需要在 Android 系统的“通知访问”设置中明确允许 Hinge，并在工作区内开启采集；短信转发会额外引导申请 `RECEIVE_SMS` 和 `READ_SMS`，彩信还需要对应的 MMS/WAP 权限。Hinge 只观察授权之后的新消息，不扫描历史收件箱；通知历史正文只保存在应用私有数据库。若要使用 Windows 右键发送的自动唤醒，请先在 Windows 设置中开启 BLE 配对广播，再在 Android“保活设置”中完成 Companion 设备关联；未完成关联时仍可点击常驻通知手动唤醒。部分 Android/厂商/安装来源可能拒绝高敏感短信权限，此时仍会保留系统允许的实时广播路径。若设备使用严格的电池策略，还需要把应用加入后台高耗电或锁定后台清单。
+下载 [Hinge-3.14.0-Android-arm64.apk](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Android-arm64.apk) 覆盖安装。首次运行时按系统提示授予日历、照片/视频、通知和后台运行相关权限；“通知历史”还需要在 Android 系统的“通知访问”设置中明确允许 Hinge，并在工作区内开启采集；短信转发会额外引导申请 `RECEIVE_SMS` 和 `READ_SMS`，彩信还需要对应的 MMS/WAP 权限。Hinge 只观察授权之后的新消息，不扫描历史收件箱；通知历史正文只保存在应用私有数据库。若要使用 Windows 右键发送的自动唤醒，请先在 Windows 设置中开启 BLE 配对广播，再在 Android“保活设置”中完成 Companion 设备关联；未完成关联时仍可点击常驻通知手动唤醒。部分 Android/厂商/安装来源可能拒绝高敏感短信权限，此时仍会保留系统允许的实时广播路径。若设备使用严格的电池策略，还需要把应用加入后台高耗电或锁定后台清单。
 
 ### Windows
 
-推荐下载 [Hinge-3.4.1-Windows-x64-Setup.exe](https://github.com/Chengeeker/Hinge/releases/download/v3.11.2/Hinge-3.4.1-Windows-x64-Setup.exe)。这是自包含 EXE 安装器，安装时可以选择目标目录；为了注册 Windows 11 第一层资源管理器菜单，首次安装会请求一次管理员确认，仅把随安装器提供的 Hinge 公钥证书加入本机受信任人，签名私钥不会随包分发。
+推荐下载 [Hinge-3.14.0-Windows-x64-Setup.exe](https://github.com/Chengeeker/Hinge/releases/download/v3.14.0/Hinge-3.14.0-Windows-x64-Setup.exe)。这是自包含 EXE 安装器，安装时可以选择目标目录；为了注册 Windows 11 第一层资源管理器菜单，首次安装会请求一次管理员确认，仅把随安装器提供的 Hinge 公钥证书加入本机受信任人，签名私钥不会随包分发。
 
 若要启用右键发送时的 BLE 自动唤醒，请在 Hinge 设置中开始 BLE 配对广播，并在 Android“保活设置”中完成 Companion 关联。BLE 自动唤醒不是文件传输通道；Windows 和 Android 仍通过局域网 TCP 传输文件，BLE 不可用时可使用 Android 常驻通知作为兜底。
 
@@ -156,7 +156,7 @@ Android 首页、工作区和设置使用卡片底色与留白分组，去掉功
 
 Windows 和 Android 先在局域网互相信任。两端填写同一个 HTTPS 服务根地址和同一把文件加密密钥，使用管理员令牌分别注册。加密密钥只留在设备上。更换服务前请先收完旧文件，换地址后重新注册。新存储不会自动带入旧任务。
 
-主线客户端遇到临时网络错误会有限重试。上传中断后，向相同设备重新发送未修改的同一文件，Relay 2.0 可跳过已确认的分块。空闲时收件检查会逐步放慢，最长间隔通常为五分钟。剪贴板同步仍走无线 ADB 本地通道。
+客户端遇到临时网络错误会有限重试。上传中断后，向相同设备重新发送未修改的同一文件，Relay 2.0 可跳过已确认的分块。空闲时收件检查会逐步放慢，最长间隔通常为五分钟。剪贴板同步仍走无线 ADB 本地通道。
 
 Cloud Relay 只做异步文件中转：当 LAN 会话可用时仍走原有 TCP；没有 LAN 时，文件等待接收端轮询，Android 被系统完全停止时不会承诺即时唤醒。部署、API、更新同步和密钥边界见独立项目的 [README](https://github.com/Chengeeker/Hinge-Relay#readme) 与 [协议说明](protocol/cloud-relay.md)。
 

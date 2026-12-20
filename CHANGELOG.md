@@ -1,11 +1,18 @@
 # Changelog
 
+## [Hinge 3.14.0 · Android 和 Windows](docs/CHANGELOG_v3.14.0.md) · 2026-12-20
+
+- 两端从本版起使用同一版本号。新日志合并了 Android 3.11.2 和 Windows 3.4.1 的更新记录。
+- 发送文件时可以先选内容再选设备。传输记录按批次整理，手机之间传输中断后可以补发未完成的文件。
+- 设置中可检查正式版或预发行版，也能查看开放源代码许可和隐私政策。Windows 会根据安装方式推荐安装器或便携 ZIP。
+- [下载双端正式版](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.0) · [核对文件校验值](docs/CHANGELOG_v3.14.0.md#文件校验)
+
 ## [Android 3.11.2 和 Windows 3.4.1](docs/CHANGELOG_v3.11.2.md) · 2026-12-18
 
 - 笔记支持按笔记本整理、置顶、搜索和勾选清单。待办支持截止日期、重要标记、备注和步骤。
 - 新建后自动显示刚保存的记录。手机切换单栏和分栏时保留搜索与筛选。电脑重连同一台受信手机后可重试保存，内容冲突时可另存副本。
 - Android 手机间可直接互传文件。已绑定电脑的蓝牙唤醒和断线重连由手机主应用处理。
-- 本次正式版还包含下方的局域网开机和自建公网远控功能。[下载双端正式版](https://github.com/Chengeeker/Hinge/releases/tag/v3.11.2)
+- 本次正式版还包含下方的局域网开机和自建公网远控功能。[历史源码](https://github.com/Chengeeker/Hinge/tree/v3.11.2)
 
 ## 主线 · Android 3.10.0 和 Windows 3.3.0
 

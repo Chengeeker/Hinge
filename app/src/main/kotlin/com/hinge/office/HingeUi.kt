@@ -212,6 +212,14 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             routes = arrayListOf("手机互传")
         }
     }
+    LaunchedEffect(model.wakeTileOpen) {
+        if (model.wakeTileOpen) {
+            model.wakeTileOpen = false
+            if (model.tilePanel?.stage == PhoneStage.Visible) model.tilePanel = null
+            settingsDialog = ""
+            routes = arrayListOf("手机控制电脑")
+        }
+    }
 
     val floating = model.settings["floatingCapsuleNavigation"] == true
     val reducedMotion = rememberGlassReducedMotion(model.activity)
@@ -314,7 +322,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                     "已连接的机型", "连接设备" -> DevicesPage(model, target.page, ::openFromList, sendAction)
                                     "工作区" -> OriginalWorkspace(model, ::openFromList)
                                     "设置" -> OriginalSettings(model) {
-                                        if (it in listOf("连接安全", "存储路径", "关于", "电脑访问权限")) settingsDialog = it
+                                        if (it in listOf("连接安全", "存储路径", "关于")) settingsDialog = it
                                         else openFromList(it)
                                     }
                                     "笔记", "待办" -> OriginalNotes(model, target.page == "待办", noteAction, workspace,
@@ -445,7 +453,6 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         if (model.receivedFiles.isNotEmpty()) ReceivedFileDialog(model, model.receivedFiles) { navigate("传输记录") }
     }
     when(settingsDialog){
-        "电脑访问权限" -> WorkspacePermissions(model) { settingsDialog = "" }
         "连接安全"->PairingSettings(model){settingsDialog=""}
         "存储路径"->StorageDialog(model){settingsDialog=""}
         "关于"->AboutDialog(model){settingsDialog=""}
@@ -491,6 +498,7 @@ internal fun HingePushedPage(model: HingeModel, route: String, active: Boolean, 
                 "剪贴板同步" -> ClipboardSyncPage(model, open)
                 "手机控制电脑" -> PhoneRemoteSettings(model, open)
                 "公网远控" -> TunnelSettings(model, active, open)
+                "权限管理" -> OriginalPermissionsPage(model)
                 "连接与保活" -> OriginalKeepAlive(model)
                 "手机互传" -> PhoneSharingSettings(model)
                 "短信同步" -> OriginalSms(model)

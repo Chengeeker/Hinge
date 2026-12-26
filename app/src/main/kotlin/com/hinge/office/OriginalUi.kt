@@ -345,17 +345,15 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     @Composable fun row(title:String,subtitle:String?,icon:String,target:String=title,action:()->Unit={open(target)})=OriginalRow(title,subtitle,"Symbols.${icon}_rounded",40.dp,action=action,titleStyle=MaterialTheme.typography.bodyLarge,endPadding=16.dp)
     section("常规") {
         row("个性化",null,"palette")
-        row("配对码（可选）", if (model.settings.text("localPairingCode").isEmpty()) "已关闭 · 电脑连接本机无需填码" else "已开启 · 电脑连接本机时验证", "password", "连接安全")
+        row("配对码（可选）", if (model.settings.text("localPairingCode").isEmpty()) "已关闭" else "已开启", "password", "连接安全")
         row("存储设置",null,"folder_special","存储路径")
     }
     section("手机服务") {
-        row("手机互传","附近发现、兼容厂商互传与自动接收","nearby_share")
-        row("电脑访问权限","按需选择日历、媒体、文件和通知","devices")
+        row("手机互传",null,"nearby_share")
         row("投屏与远控",null,"cast")
-        row("无线 ADB","用于投屏、剪贴板等功能","adb")
-        row("剪贴板同步","同步手机与电脑之间复制的文字","content_paste")
+        row("无线 ADB",null,"adb")
+        row("剪贴板同步",null,"content_paste")
         row("Cloud Relay",if(model.settings["cloudRelay"].asMap().text("deviceToken").isEmpty()) "未配置" else null,"cloud")
-        row("保活设置",null,"shield","连接与保活")
         row("默认应用",null,"open_in_new")
         row("短信同步",null,"sms")
     }
@@ -363,6 +361,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     val clickFeedback = LocalHingeSettingsClickFeedback.current
     val appInfo = dev.chengeeker.appinfo.rememberAppInfo(model.activity) { clickFeedback(infoView) }
     section("关于与支持") {
+        row("权限管理", null, "admin_panel_settings")
         row("检查更新", null, "system_update", action = appInfo.check)
         row("开放源代码许可", null, "description", action = appInfo.licenses)
         row("隐私政策", null, "privacy_tip", action = appInfo.privacy)

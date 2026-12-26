@@ -1,6 +1,4 @@
 <resources>
     <string name="app_name">Hinge 待命助手</string>
     <string name="module_description">仅用于 Hinge。为已绑定电脑提供按需唤醒、空闲省电与收件状态。请勿勾选系统框架。</string>
-    <string name="tile_name">打开 Hinge</string>
-    <string name="tile_missing">未找到原签名 Hinge</string>
 </resources>

@@ -101,6 +101,13 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+        <service android:name=".WakeComputerTile" android:label="远程开机"
+            android:icon="@drawable/ic_wake_computer"
+            android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <service android:name=".PhoneReceiveService" android:exported="false"
             android:foregroundServiceType="connectedDevice" />
         <service

@@ -96,4 +96,20 @@ class WakeOnLanTest {
             assertThrows(IllegalStateException::class.java) { WakeOnLan.withTarget(rows, "Alpha", target) }
         }
     }
+
+    @Test fun parseWakeTargetsFiltersUntrustedAndSortsByLastSeen() {
+        val older = mapOf(
+            "deviceId" to "pc-1", "name" to "Office", "trustState" to "trusted", "platform" to "windows",
+            "lastSeen" to 100L, "wakeOnLan" to mapOf("mac" to mac, "address" to target.address),
+        )
+        val newer = mapOf(
+            "deviceId" to "pc-2", "name" to "Home", "trustState" to "trusted", "platform" to "windows",
+            "lastSeen" to 200L, "wakeOnLan" to mapOf("mac" to "00-11-22-33-44-55", "address" to "192.168.10.20"),
+        )
+        val revoked = older + mapOf("deviceId" to "pc-3", "trustState" to "revoked", "lastSeen" to 300L)
+        val missingMac = older + mapOf("deviceId" to "pc-4", "wakeOnLan" to mapOf("address" to "192.168.10.30"))
+        val parsed = parseWakeTargets(listOf(older, newer, revoked, missingMac))
+        assertEquals(listOf("pc-2", "pc-1"), parsed.map { it.deviceId })
+        assertEquals("00:11:22:33:44:55", parsed.first().target.mac)
+    }
 }

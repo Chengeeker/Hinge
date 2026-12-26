@@ -32,6 +32,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     internal val phone = PhoneShare(this)
     internal var tilePanel by mutableStateOf<PhoneShare?>(null)
     internal var tileSettings by mutableStateOf(false)
+    internal var wakeTileOpen by mutableStateOf(false)
     var message by mutableStateOf("")
     var desktop by mutableStateOf<Map<String, Any?>>(emptyMap())
     var initialized by mutableStateOf(false)

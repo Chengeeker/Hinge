@@ -10,7 +10,52 @@ import androidx.compose.ui.unit.dp
 internal enum class StandbySwitch { Module, Notification }
 
 @Composable
-fun OriginalKeepAlive(model: HingeModel) {
+fun OriginalPermissionsPage(model: HingeModel) {
+    val permissionOptions = remember {
+        listOf(
+            Triple("日历", "hasCalendarPermission", "requestCalendarPermission"),
+            Triple("相册", "hasPhotosPermission", "requestPhotosPermission"),
+            Triple("视频与音频", "hasMediaPermission", "requestMediaPermission"),
+            Triple("浏览所有文件", "hasAllFilesAccess", "openAllFilesAccessSettings"),
+            Triple("收件通知", "hasNotificationPermission", "requestNotificationPermission"),
+        )
+    }
+    var permRevision by remember { mutableIntStateOf(0) }
+    var allowed by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(model.foreground, permRevision) {
+        if (model.foreground) {
+            allowed = permissionOptions.filter { model.api.call(it.second) == true }.map { it.second }.toSet()
+        }
+    }
+    OriginalKeepAlive(model, header = {
+        AppearanceSection("电脑访问权限") {
+            permissionOptions.forEach { (title, check, request) ->
+                val granted = check in allowed
+                val icon = when (check) {
+                    "hasCalendarPermission" -> "calendar_month"
+                    "hasPhotosPermission" -> "photo_library"
+                    "hasMediaPermission" -> "perm_media"
+                    "hasAllFilesAccess" -> "folder_open"
+                    else -> "notifications"
+                }
+                KeepAliveAction(
+                    title = title,
+                    icon = icon,
+                    summary = if (granted) "已允许" else "未允许",
+                    enabled = !granted,
+                    actionLabel = if (granted) null else "授权",
+                    showArrow = !granted,
+                ) {
+                    model.run { model.api.call(request); permRevision++ }
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+    })
+}
+
+@Composable
+fun OriginalKeepAlive(model: HingeModel, header: (@Composable ColumnScope.() -> Unit)? = null) {
     var status by remember { mutableStateOf<Map<String, Any?>>(emptyMap()) }
     var revision by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -60,7 +105,7 @@ fun OriginalKeepAlive(model: HingeModel) {
                 }
             }
         }
-    })
+    }, header = header)
 }
 
 @Composable
@@ -69,6 +114,7 @@ internal fun KeepAliveContent(
     busy: Boolean,
     onToggle: (StandbySwitch, Boolean) -> Unit,
     onAction: (String) -> Unit,
+    header: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val loaded = status["standbyLoaded"] == true
     val active = loaded && status["standbyModule"] == true
@@ -78,6 +124,7 @@ internal fun KeepAliveContent(
     var confirmRemoval by remember { mutableStateOf(false) }
 
     OriginalPage(topPadding = 12.dp) {
+        header?.invoke(this)
         AppearanceSection("待命方式") {
             AppearanceToggle("Xposed 模块", "extension", active, enabled = loaded && ready, summary = when {
                 status.isEmpty() -> "正在检查当前进程…"

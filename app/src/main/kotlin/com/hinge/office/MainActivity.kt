@@ -330,6 +330,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
             model.tileSettings = true
             return
         }
+        if (intent.action == WAKE_TILE_OPEN) {
+            model.wakeTileOpen = true
+            return
+        }
         if (intent.action == NEARBY_VIEW) {
             PhoneTileSession.showIfRunning(model)
             return

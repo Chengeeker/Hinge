@@ -276,6 +276,26 @@ internal fun connectionChoices(ready: List<ShareRow>, nearby: List<ShareRow>, hi
                     } }
                 }
             }
+            Spacer(Modifier.height(20.dp))
+            var wakeTileState by remember { mutableStateOf(if (android.os.Build.VERSION.SDK_INT >= 33) TileAddition.Ready else TileAddition.Manual) }
+            HingeSettingsCard {
+                OriginalRow(
+                    when (wakeTileState) {
+                        TileAddition.Ready -> "添加远程开机磁贴"
+                        TileAddition.Pending -> "等待系统确认"
+                        TileAddition.Added -> "已添加远程开机磁贴"
+                        TileAddition.Exists -> "远程开机磁贴已在控制中心"
+                        TileAddition.Declined -> "重新添加远程开机磁贴"
+                        TileAddition.Manual -> "下拉控制中心添加「远程开机」磁贴"
+                    },
+                    icon = "Symbols.power_settings_new_rounded",
+                    iconColor = MaterialTheme.colorScheme.primary,
+                    action = if (wakeTileState.canAdd) ({
+                        wakeTileState = TileAddition.Pending
+                        model.activity.requestWakeTile { wakeTileState = it }
+                    }) else null,
+                )
+            }
         }
     }
 }

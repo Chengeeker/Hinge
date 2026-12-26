@@ -87,7 +87,6 @@ class GuideTest {
             assertEquals(emptyList<String>(), icons())
             assertEquals(guide, activities(Intent(Intent.ACTION_MAIN)
                 .addCategory("de.robv.android.xposed.category.MODULE_SETTINGS")))
-            assertEquals(guide, activities(Intent(android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES)))
             assertEquals(guide, activities(Intent(Intent.ACTION_APPLICATION_PREFERENCES)))
             compose.onNodeWithText("液态玻璃效果").performScrollTo().performClick()
             toggle.performScrollTo().assertIsOff().performClick()

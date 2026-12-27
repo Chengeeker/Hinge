@@ -102,7 +102,13 @@ internal fun WorkspaceList(
     var query by state::query
     var notebook by state::notebook
     var view by state::view
+    var selectedTag by rememberSaveable(tasks) { mutableStateOf<String?>(null) }
+    var sortMode by rememberSaveable(tasks) { mutableStateOf(NoteSortMode.UpdatedDesc) }
+    var showSortMenu by remember { mutableStateOf(false) }
     val books = remember(rows, tasks) { if (tasks) emptyList() else rows.notebooks() }
+    val allTags = remember(rows, tasks) {
+        if (tasks) emptyList() else rows.flatMap { extractNoteTags(it.text("content")) }.distinct().sorted()
+    }
     val focus = LocalFocusManager.current
     fun create() {
         focus.clearFocus()
@@ -128,8 +134,16 @@ internal fun WorkspaceList(
         return
     }
     val scroll = rememberLazyGridState(state.firstIndex, state.firstOffset)
-    val groups = remember(tasks, rows, today, query, notebook, view) {
-        workspaceGroups(tasks, rows, today, query, notebook, view)
+    val groups = remember(tasks, rows, today, query, notebook, view, selectedTag, sortMode) {
+        val raw = workspaceGroups(tasks, rows, today, query, notebook, view)
+        if (tasks) raw else raw.mapValues { (_, list) ->
+            val filtered = if (selectedTag == null) list else list.filter { selectedTag in extractNoteTags(it.text("content")) }
+            when (sortMode) {
+                NoteSortMode.UpdatedDesc -> filtered
+                NoteSortMode.TitleAsc -> filtered.sortedWith(compareByDescending<WorkspaceRow> { it["pinned"] == true }.thenBy { it.displayTitle().lowercase() })
+                NoteSortMode.UpdatedAsc -> filtered.sortedWith(compareByDescending<WorkspaceRow> { it["pinned"] == true }.thenBy { it.number("updatedAt") })
+            }
+        }.filterValues { it.isNotEmpty() }
     }
     if (active) {
         LaunchedEffect(scroll, state) {
@@ -192,28 +206,63 @@ internal fun WorkspaceList(
                                 contentDescription = if (tasks) "搜索待办" else "搜索笔记"
                             },
                         )
-                        if ((tasks && rows.isNotEmpty()) || books.isNotEmpty()) {
-                            Row(Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (tasks) {
-                                    TaskView.entries.forEach { filter ->
-                                        val count = remember(filter, rows, today) { rows.count { filter.accepts(it, today) } }
-                                        WorkspaceFilter(filter.label, count, view == filter) {
+                        if ((tasks && rows.isNotEmpty()) || books.isNotEmpty() || allTags.isNotEmpty()) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (tasks) {
+                                        TaskView.entries.forEach { filter ->
+                                            val count = remember(filter, rows, today) { rows.count { filter.accepts(it, today) } }
+                                            WorkspaceFilter(filter.label, count, view == filter) {
+                                                focus.clearFocus()
+                                                view = filter
+                                            }
+                                        }
+                                    } else {
+                                        val bookCounts = remember(rows) { rows.groupingBy { it.text("notebook").trim() }.eachCount() }
+                                        WorkspaceFilter("全部", rows.size, notebook == null && selectedTag == null) {
                                             focus.clearFocus()
-                                            view = filter
+                                            notebook = null
+                                            selectedTag = null
+                                        }
+                                        (books + "").forEach { book ->
+                                            val count = bookCounts[book] ?: 0
+                                            if (count > 0) WorkspaceFilter(workspaceBookLabel(book), count, notebook == book) {
+                                                focus.clearFocus()
+                                                notebook = book
+                                            }
+                                        }
+                                        allTags.forEach { tag ->
+                                            FilterChip(
+                                                selected = selectedTag == tag,
+                                                onClick = {
+                                                    focus.clearFocus()
+                                                    selectedTag = if (selectedTag == tag) null else tag
+                                                },
+                                                shape = MaterialTheme.shapes.large,
+                                                label = { Text("#$tag", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            )
                                         }
                                     }
-                                } else {
-                                    val bookCounts = remember(rows) { rows.groupingBy { it.text("notebook").trim() }.eachCount() }
-                                    WorkspaceFilter("全部", rows.size, notebook == null) {
-                                        focus.clearFocus()
-                                        notebook = null
-                                    }
-                                    (books + "").forEach { book ->
-                                        val count = bookCounts[book] ?: 0
-                                        if (count > 0) WorkspaceFilter(workspaceBookLabel(book), count, notebook == book) {
-                                            focus.clearFocus()
-                                            notebook = book
+                                }
+                                if (!tasks && rows.size > 1) {
+                                    Box {
+                                        IconButton(onClick = { showSortMenu = true }) {
+                                            HIcon("Symbols.sort_rounded", "排序方式", size = 20.dp)
+                                        }
+                                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }, modifier = Modifier.hingeWindowTapFeedback()) {
+                                            NoteSortMode.entries.forEach { mode ->
+                                                DropdownMenuItem(
+                                                    text = { Text(mode.label) },
+                                                    trailingIcon = if (sortMode == mode) ({ HIcon("Symbols.check_rounded", size = 18.dp, color = colors.primary) }) else null,
+                                                    onClick = { sortMode = mode; showSortMenu = false },
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -287,13 +336,15 @@ private fun NotebookPreview(
     val colors = MaterialTheme.colorScheme
     val title = remember(row) { row.displayTitle() }
     val preview = remember(content, title, query) {
-        val lines = content.lineSequence().filter { it.isNotBlank() }
-            .map { line -> workspaceCheckLine(line)?.let { (if (it.done) "☑ " else "☐ ") + it.text } ?: line.trim() }
+        val lines = content.lineSequence()
+            .map(::stripMarkdownForPreview)
+            .filter { it.isNotBlank() }
             .dropWhile { it == title }
         val found = if (query.isBlank()) null else lines.firstOrNull { it.contains(query, true) }
         if (found == null) lines.take(3).joinToString("\n")
         else found.drop((found.indexOf(query, ignoreCase = true) - 16).coerceAtLeast(0))
     }
+    val tags = remember(content) { extractNoteTags(content).take(3) }
     val checks = remember(content) { content.lineSequence().mapNotNull(::workspaceCheckLine).toList() }
     val updated = remember(row, today) {
         row.number("updatedAt").takeIf { it > 0 }?.let {
@@ -323,8 +374,12 @@ private fun NotebookPreview(
                 Text(preview, Modifier.padding(end = 10.dp, bottom = 10.dp), maxLines = 3, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium)
             }
-            val meta = listOfNotNull(row.text("notebook").takeIf { it.isNotBlank() }, updated,
-                if (checks.isEmpty()) null else "清单 ${checks.count { it.done }}/${checks.size}")
+            val meta = listOfNotNull(
+                row.text("notebook").takeIf { it.isNotBlank() },
+                updated,
+                if (checks.isEmpty()) null else "清单 ${checks.count { it.done }}/${checks.size}",
+                tags.takeIf { it.isNotEmpty() }?.joinToString(" ") { "#$it" },
+            )
             if (meta.isNotEmpty()) Text(meta.joinToString("  ·  "), Modifier.padding(end = 10.dp),
                 style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (pinned) colors.onSecondaryContainer else colors.onSurfaceVariant)

@@ -152,10 +152,12 @@ internal data class UnifiedCalendarEvent(
     val etag: String = "",
     val davPath: String = "",
     val recurrenceRule: String = "",
+    val reminderMinutes: List<Int> = emptyList(),
     val mergedSources: List<String> = emptyList(),
     val duplicateCount: Int = 0,
     val possibleDuplicate: Boolean = false,
     val conflictNote: String = "",
+    val pendingSync: Boolean = false,
 ) {
     fun inclusiveDates(zone: ZoneId = ZoneId.systemDefault()): Pair<LocalDate, LocalDate> {
         val safeEnd = if (end != null && end > start) end - 1 else start
@@ -184,7 +186,11 @@ internal data class UnifiedCalendarEvent(
             eventColor = (row["eventColor"] as? Number)?.toLong(),
             timeZone = row["timeZone"]?.toString().orEmpty(),
             readOnly = row["readOnly"] != false,
+            etag = row["etag"]?.toString().orEmpty(),
+            davPath = row["davPath"]?.toString().orEmpty(),
             recurrenceRule = row["recurrenceRule"]?.toString().orEmpty(),
+            reminderMinutes = (row["reminderMinutes"] as? List<*>)?.mapNotNull { (it as? Number)?.toInt() }.orEmpty(),
+            pendingSync = row["pendingSync"] == true,
         )
     }
 }

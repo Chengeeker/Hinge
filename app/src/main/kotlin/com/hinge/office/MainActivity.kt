@@ -574,6 +574,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
             }
             "qiliEvents" -> readQiliEvents(result)
             "qiliCreateEvent" -> qiliCreateEvent(call, result)
+            "qiliUpdateEvent" -> qiliUpdateEvent(call, result)
+            "qiliDeleteEvent" -> qiliDeleteEvent(call, result)
+            "qiliExportIcs" -> qiliExportIcs(call, result)
+            "qiliImportIcs" -> qiliImportIcs(call, result)
+            "qiliWebState" -> qiliWebState(call, result)
+            "qiliGoogleAction" -> qiliGoogleAction(call, result)
+            "qiliRevokeDevice" -> qiliRevokeDevice(call, result)
             "hasPhotosPermission" -> result.success(hasPhotosPermission())
             "requestPhotosPermission" -> requestPhotosPermission(result)
             "hasMediaPermission" -> result.success(hasMediaPermission())
@@ -2770,6 +2777,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             "includeGoogle" to state.includeGoogle,
             "hiddenSourceIds" to state.hiddenSourceIds.toList(),
             "lastSyncMs" to state.lastSyncMs,
+            "pendingCount" to state.pendingCount,
         )
     }
 
@@ -2823,8 +2831,38 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     runOnUiThread { result.success(emptyList<Map<String, Any?>>()) }
                     return@execute
                 }
+                val client = QiliClient()
+                // Flush pending offline bidirectional mutations first before pulling remote state.
+                val pending = QiliStore.loadPending(this)
+                if (pending.isNotEmpty()) {
+                    val remaining = mutableListOf<QiliPendingMutation>()
+                    for (m in pending) {
+                        try {
+                            when (m.type) {
+                                "create" -> client.putEvent(account, m.uid, m.ics)
+                                "update" -> if (m.davPath.isNotBlank()) {
+                                    client.updateEvent(account, m.davPath, m.etag, m.ics)
+                                } else {
+                                    client.putEvent(account, m.uid, m.ics)
+                                }
+                                "delete" -> if (m.davPath.isNotBlank()) {
+                                    client.deleteEvent(account, m.davPath, m.etag)
+                                }
+                            }
+                        } catch (e: QiliSyncFailure) {
+                            if (e.conflict && m.type == "create") {
+                                // Already uploaded on another retry; drop cleanly.
+                            } else {
+                                remaining.add(m.copy(error = e.message.orEmpty()))
+                            }
+                        } catch (e: Exception) {
+                            remaining.add(m.copy(error = e.message.orEmpty()))
+                        }
+                    }
+                    QiliStore.savePending(this, remaining)
+                }
                 val now = System.currentTimeMillis()
-                val events = QiliClient().loadAllEvents(
+                val events = client.loadAllEvents(
                     account = account,
                     includePersonal = state.includePersonal,
                     includeGoogle = state.includeGoogle,
@@ -2848,9 +2886,46 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         "eventColor" to e.eventColor,
                         "timeZone" to e.timeZone,
                         "readOnly" to e.readOnly,
+                        "etag" to e.etag,
+                        "davPath" to e.davPath,
                         "recurrenceRule" to e.recurrenceRule,
+                        "reminderMinutes" to e.reminderMinutes,
                         "allDay" to e.allDay,
+                        "pendingSync" to false,
                     )
+                }.toMutableList()
+                // Overlay any still-pending offline mutations so user sees their changes immediately.
+                val stillPending = QiliStore.loadPending(this)
+                if (stillPending.isNotEmpty()) {
+                    val deletedUids = stillPending.filter { it.type == "delete" }.map { it.uid }.toSet()
+                    rows.removeAll { it["uid"]?.toString() in deletedUids }
+                    for (m in stillPending.filter { it.type == "create" || it.type == "update" }) {
+                        rows.removeAll { it["uid"]?.toString() == m.uid }
+                        rows.add(
+                            mapOf(
+                                "id" to m.uid,
+                                "uid" to m.uid,
+                                "sourceId" to "qili:personal",
+                                "sourceKind" to CalendarSourceKinds.QILI_PERSONAL,
+                                "title" to m.title,
+                                "start" to m.startMs,
+                                "end" to m.endMs,
+                                "location" to m.location,
+                                "description" to m.description,
+                                "calendarName" to "个人日历",
+                                "eventType" to "",
+                                "eventColor" to 0xFF185846L,
+                                "timeZone" to if (m.allDay) "UTC" else java.time.ZoneId.systemDefault().id,
+                                "readOnly" to false,
+                                "etag" to m.etag,
+                                "davPath" to m.davPath,
+                                "recurrenceRule" to m.rrule,
+                                "reminderMinutes" to m.reminderMinutes,
+                                "allDay" to m.allDay,
+                                "pendingSync" to true,
+                            ),
+                        )
+                    }
                 }
                 CalendarCache.saveQili(this, CalendarCache.ownerKey(state), rows)
                 runOnUiThread { result.success(rows) }
@@ -2874,18 +2949,263 @@ class MainActivity : androidx.activity.ComponentActivity() {
             ?: if (allDay) start + 86_400_000L else start + 3_600_000L
         val location = call.argument<String>("location")?.trim().orEmpty()
         val description = call.argument<String>("description")?.trim().orEmpty()
+        val rrule = call.argument<String>("rrule")?.trim().orEmpty()
+        val reminderMinutes = (call.argument<List<*>>("reminderMinutes"))?.mapNotNull { (it as? Number)?.toInt() }.orEmpty()
+        contentExecutor.execute {
+            val uid = "${UUID.randomUUID()}@hinge"
+            val ics = QiliIcal.buildEventIcs(uid, title, start, end, allDay, location, description, rrule, reminderMinutes)
+            try {
+                val account = QiliStore.tryLoadAccount(this)
+                    ?: throw QiliSyncFailure("请先登录栖历")
+                QiliClient().putEvent(account, uid, ics)
+                runOnUiThread { result.success(mapOf("queued" to false, "uid" to uid)) }
+            } catch (error: QiliSyncFailure) {
+                if (error.retryable) {
+                    QiliStore.enqueuePending(
+                        this,
+                        QiliPendingMutation(
+                            id = UUID.randomUUID().toString(),
+                            type = "create",
+                            uid = uid,
+                            ics = ics,
+                            title = title,
+                            startMs = start,
+                            endMs = end,
+                            allDay = allDay,
+                            location = location,
+                            description = description,
+                            rrule = rrule,
+                            reminderMinutes = reminderMinutes,
+                            error = error.message.orEmpty(),
+                        ),
+                    )
+                    runOnUiThread { result.success(mapOf("queued" to true, "uid" to uid)) }
+                } else {
+                    runOnUiThread { result.error("qili_create_failed", error.message ?: "保存到栖历失败", null) }
+                }
+            } catch (error: Exception) {
+                runOnUiThread { result.error("qili_create_failed", error.message ?: "保存到栖历失败", null) }
+            }
+        }
+    }
+
+    private fun qiliUpdateEvent(call: NativeCall, result: NativeResult) {
+        val uid = call.argument<String>("uid")?.trim().orEmpty()
+        val davPath = call.argument<String>("davPath")?.trim().orEmpty()
+        val etag = call.argument<String>("etag")?.trim().orEmpty()
+        val title = call.argument<String>("title")?.trim().orEmpty()
+        val start = call.argument<Number>("start")?.toLong() ?: 0L
+        if (uid.isBlank() || title.isBlank() || start <= 0L) {
+            result.error("invalid_argument", "编辑日程参数不完整", null)
+            return
+        }
+        val allDay = call.argument<Boolean>("allDay") == true
+        val end = call.argument<Number>("end")?.toLong()?.takeIf { it > start }
+            ?: if (allDay) start + 86_400_000L else start + 3_600_000L
+        val location = call.argument<String>("location")?.trim().orEmpty()
+        val description = call.argument<String>("description")?.trim().orEmpty()
+        val rrule = call.argument<String>("rrule")?.trim().orEmpty()
+        val reminderMinutes = (call.argument<List<*>>("reminderMinutes"))?.mapNotNull { (it as? Number)?.toInt() }.orEmpty()
         contentExecutor.execute {
             try {
                 val account = QiliStore.tryLoadAccount(this)
                     ?: throw QiliSyncFailure("请先登录栖历")
-                val uid = "${UUID.randomUUID()}@hinge"
-                val ics = QiliIcal.buildSimpleEvent(uid, title, start, end, allDay, location, description)
-                QiliClient().putEvent(account, uid, ics)
+                val client = QiliClient()
+                val remote = if (davPath.isNotBlank()) runCatching { client.getEvent(account, davPath) }.getOrNull() else null
+                val latestPath = remote?.path ?: davPath.ifBlank {
+                    "/dav/calendars/${java.net.URLEncoder.encode(account.username, "UTF-8").replace("+", "%20")}/personal/${QiliClient.sha256(uid)}.ics"
+                }
+                val latestTag = remote?.etag?.ifBlank { etag } ?: etag
+                val ics = QiliIcal.buildEventIcs(
+                    uid = uid,
+                    title = title,
+                    startMs = start,
+                    endMs = end,
+                    allDay = allDay,
+                    location = location,
+                    description = description,
+                    rrule = rrule,
+                    reminderMinutes = reminderMinutes,
+                    oldIcs = remote?.ics,
+                )
+                client.updateEvent(account, latestPath, latestTag, ics)
+                runOnUiThread { result.success(mapOf("queued" to false, "uid" to uid)) }
+            } catch (error: QiliSyncFailure) {
+                if (error.retryable) {
+                    val ics = QiliIcal.buildEventIcs(uid, title, start, end, allDay, location, description, rrule, reminderMinutes)
+                    QiliStore.enqueuePending(
+                        this,
+                        QiliPendingMutation(
+                            id = UUID.randomUUID().toString(),
+                            type = "update",
+                            uid = uid,
+                            davPath = davPath,
+                            etag = etag,
+                            ics = ics,
+                            title = title,
+                            startMs = start,
+                            endMs = end,
+                            allDay = allDay,
+                            location = location,
+                            description = description,
+                            rrule = rrule,
+                            reminderMinutes = reminderMinutes,
+                            error = error.message.orEmpty(),
+                        ),
+                    )
+                    runOnUiThread { result.success(mapOf("queued" to true, "uid" to uid)) }
+                } else {
+                    runOnUiThread { result.error("qili_update_failed", error.message ?: "更新日程失败", null) }
+                }
+            } catch (error: Exception) {
+                runOnUiThread { result.error("qili_update_failed", error.message ?: "更新日程失败", null) }
+            }
+        }
+    }
+
+    private fun qiliDeleteEvent(call: NativeCall, result: NativeResult) {
+        val uid = call.argument<String>("uid")?.trim().orEmpty()
+        val davPath = call.argument<String>("davPath")?.trim().orEmpty()
+        val etag = call.argument<String>("etag")?.trim().orEmpty()
+        if (uid.isBlank() || davPath.isBlank()) {
+            result.error("invalid_argument", "删除日程缺少标识", null)
+            return
+        }
+        contentExecutor.execute {
+            try {
+                val account = QiliStore.tryLoadAccount(this)
+                    ?: throw QiliSyncFailure("请先登录栖历")
+                QiliClient().deleteEvent(account, davPath, etag)
+                runOnUiThread { result.success(mapOf("queued" to false)) }
+            } catch (error: QiliSyncFailure) {
+                if (error.retryable) {
+                    QiliStore.enqueuePending(
+                        this,
+                        QiliPendingMutation(
+                            id = UUID.randomUUID().toString(),
+                            type = "delete",
+                            uid = uid,
+                            davPath = davPath,
+                            etag = etag,
+                            error = error.message.orEmpty(),
+                        ),
+                    )
+                    runOnUiThread { result.success(mapOf("queued" to true)) }
+                } else {
+                    runOnUiThread { result.error("qili_delete_failed", error.message ?: "删除日程失败", null) }
+                }
+            } catch (error: Exception) {
+                runOnUiThread { result.error("qili_delete_failed", error.message ?: "删除日程失败", null) }
+            }
+        }
+    }
+
+    private fun qiliExportIcs(call: NativeCall, result: NativeResult) {
+        val collectionId = call.argument<String>("collectionId")?.trim().orEmpty().ifBlank { "personal" }
+        contentExecutor.execute {
+            try {
+                val account = QiliStore.tryLoadAccount(this) ?: throw QiliSyncFailure("请先登录栖历")
+                val ics = QiliClient().exportCalendarIcs(account, collectionId)
+                runOnUiThread { result.success(ics) }
+            } catch (error: Exception) {
+                runOnUiThread { result.error("qili_export_failed", error.message ?: "导出失败", null) }
+            }
+        }
+    }
+
+    private fun qiliImportIcs(call: NativeCall, result: NativeResult) {
+        val icsText = call.argument<String>("ics").orEmpty()
+        if (icsText.isBlank()) {
+            result.error("invalid_argument", "文件内容为空", null)
+            return
+        }
+        contentExecutor.execute {
+            try {
+                val account = QiliStore.tryLoadAccount(this) ?: throw QiliSyncFailure("请先登录栖历")
+                val summary = QiliClient().importIcsEvents(account, icsText)
+                runOnUiThread {
+                    result.success(
+                        mapOf("added" to summary.added, "skipped" to summary.skipped, "failed" to summary.failed),
+                    )
+                }
+            } catch (error: Exception) {
+                runOnUiThread { result.error("qili_import_failed", error.message ?: "导入失败", null) }
+            }
+        }
+    }
+
+    private fun qiliWebState(call: NativeCall, result: NativeResult) {
+        val webPassword = call.argument<String>("password").orEmpty()
+        contentExecutor.execute {
+            try {
+                val state = QiliStore.load(this)
+                if (!state.isConfigured) throw QiliSyncFailure("请先登录栖历")
+                val client = QiliClient()
+                val (google, devices) = client.withWebSession(state.server, state.username, webPassword) { origin, cookie ->
+                    client.fetchWebState(origin, cookie)
+                }
+                runOnUiThread {
+                    result.success(
+                        mapOf(
+                            "google" to mapOf(
+                                "connected" to google.connected,
+                                "lastSyncMs" to google.lastSyncMs,
+                                "error" to google.error,
+                            ),
+                            "devices" to devices.map {
+                                mapOf("id" to it.id, "name" to it.name, "createdMs" to it.createdMs)
+                            },
+                        ),
+                    )
+                }
+            } catch (error: Exception) {
+                runOnUiThread { result.error("qili_web_failed", error.message ?: "读取管理状态失败", null) }
+            }
+        }
+    }
+
+    private fun qiliGoogleAction(call: NativeCall, result: NativeResult) {
+        val webPassword = call.argument<String>("password").orEmpty()
+        val action = call.argument<String>("action")?.trim().orEmpty() // "google" | "refresh" | "disconnect"
+        val url = call.argument<String>("url")?.trim().orEmpty()
+        if (action !in setOf("google", "refresh", "disconnect")) {
+            result.error("invalid_argument", "无效的订阅操作", null)
+            return
+        }
+        contentExecutor.execute {
+            try {
+                val state = QiliStore.load(this)
+                if (!state.isConfigured) throw QiliSyncFailure("请先登录栖历")
+                val client = QiliClient()
+                client.withWebSession(state.server, state.username, webPassword) { origin, cookie ->
+                    val payload = if (action == "google") org.json.JSONObject().put("url", url) else org.json.JSONObject()
+                    client.webAction(origin, cookie, action, payload)
+                }
                 runOnUiThread { result.success(true) }
             } catch (error: Exception) {
-                runOnUiThread {
-                    result.error("qili_create_failed", error.message ?: "保存到栖历失败", null)
+                runOnUiThread { result.error("qili_google_failed", error.message ?: "更新 Google 订阅失败", null) }
+            }
+        }
+    }
+
+    private fun qiliRevokeDevice(call: NativeCall, result: NativeResult) {
+        val webPassword = call.argument<String>("password").orEmpty()
+        val deviceId = call.argument<String>("deviceId")?.trim().orEmpty()
+        if (deviceId.isBlank()) {
+            result.error("invalid_argument", "缺少设备标识", null)
+            return
+        }
+        contentExecutor.execute {
+            try {
+                val state = QiliStore.load(this)
+                if (!state.isConfigured) throw QiliSyncFailure("请先登录栖历")
+                val client = QiliClient()
+                client.withWebSession(state.server, state.username, webPassword) { origin, cookie ->
+                    client.webAction(origin, cookie, "revoke", org.json.JSONObject().put("id", deviceId))
                 }
+                runOnUiThread { result.success(true) }
+            } catch (error: Exception) {
+                runOnUiThread { result.error("qili_revoke_failed", error.message ?: "撤销设备失败", null) }
             }
         }
     }

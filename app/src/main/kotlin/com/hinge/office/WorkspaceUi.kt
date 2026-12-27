@@ -62,8 +62,12 @@ import kotlin.math.roundToInt
     var loading by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf("") }
     var showQiliDialog by remember { mutableStateOf(false) }
-    var showCreateDialog by remember { mutableStateOf(false) }
+    var showEditor by remember { mutableStateOf(false) }
+    var editingEvent by remember { mutableStateOf<UnifiedCalendarEvent?>(null) }
     var inspectedEvent by remember { mutableStateOf<UnifiedCalendarEvent?>(null) }
+    var listView by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
 
     // Hydrate last-known cached events instantly before network/provider refresh runs.
     LaunchedEffect(Unit) {
@@ -91,6 +95,7 @@ import kotlin.math.roundToInt
                 val qiliDeferred = if (qiliEnabled) async {
                     try {
                         qiliRows = model.api.call("qiliEvents").asRows()
+                        qiliStatus = runCatching { model.api.call("qiliStatus").asMap() }.getOrDefault(qiliStatus)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -126,6 +131,7 @@ import kotlin.math.roundToInt
     }
 
     val qiliEnabled = qiliStatus["enabled"] == true
+    val pendingCount = qiliStatus.number("pendingCount").toInt()
     val hiddenSourceIds = remember(qiliStatus) {
         (qiliStatus["hiddenSourceIds"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet().orEmpty()
     }
@@ -133,10 +139,17 @@ import kotlin.math.roundToInt
         val combined = (qiliRows + phoneRows).map(UnifiedCalendarEvent::fromMap)
         CalendarEventDeduplicator.merge(combined, hiddenSourceIds)
     }
-    val eventsByDate = remember(mergedResult) {
+    val filteredEvents = remember(mergedResult, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) mergedResult.events
+        else mergedResult.events.filter {
+            it.title.contains(q, true) || it.location.contains(q, true) || it.description.contains(q, true)
+        }
+    }
+    val eventsByDate = remember(filteredEvents) {
         val map = HashMap<LocalDate, MutableList<UnifiedCalendarEvent>>()
         val zone = ZoneId.systemDefault()
-        for (event in mergedResult.events) {
+        for (event in filteredEvents) {
             val (startDate, endDate) = event.inclusiveDates(zone)
             var d = startDate
             while (!d.isAfter(endDate)) {
@@ -150,33 +163,105 @@ import kotlin.math.roundToInt
         map
     }
 
-    OriginalPage(model.settings["floatingCapsuleNavigation"] == true) {
-        // Clean compact header: summary on the left, subtle icon actions on the right. No filter strip!
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            val summary = buildList {
-                if (mergedResult.events.isNotEmpty()) add("${mergedResult.events.size} 条日程")
-                else if (!loading) add("暂无日程")
-                if (hiddenSourceIds.isNotEmpty()) add("已筛选")
-                if (mergedResult.nearMatchCount > 0) add("${mergedResult.nearMatchCount} 条疑似重复")
-            }.joinToString(" · ")
-            Text(
-                if (summary.isEmpty()) "正在读取日程" else summary,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (qiliEnabled || allowed == true) {
-                IconButton(onClick = { showCreateDialog = true }) { HIcon("Symbols.add_rounded", "新建日程") }
+    @Composable fun EventRow(event: UnifiedCalendarEvent, onClick: () -> Unit) {
+        val accent = event.eventColor?.takeIf { it != 0L }?.let { Color(it.toInt() or 0xFF000000.toInt()) } ?: MaterialTheme.colorScheme.primary
+        OriginalCard(Modifier.padding(bottom = 10.dp).clickable(onClick = onClick)) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(4.dp).height(36.dp).clip(RoundedCornerShape(2.dp)).background(accent))
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(event.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (event.pendingSync) {
+                            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(6.dp)) {
+                                Text("待同步", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                            }
+                        } else if (event.possibleDuplicate || event.conflictNote.isNotEmpty()) {
+                            Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = RoundedCornerShape(6.dp)) {
+                                Text(
+                                    if (event.conflictNote.isNotEmpty()) "有差异" else "疑似重复",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                    val time = if (event.allDay) "全天" else {
+                        val s = java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(Date(event.start))
+                        val e = if (event.end != null && event.end > event.start) "–${java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(Date(event.end))}" else ""
+                        s + e
+                    }
+                    val subtitle = buildList {
+                        add(time)
+                        if (event.location.isNotBlank()) add(event.location.trim())
+                        if (event.recurrenceRule.isNotBlank()) add(QiliIcal.describeRRule(event.recurrenceRule))
+                        if (event.reminderMinutes.isNotEmpty()) add("提醒")
+                    }.joinToString(" · ")
+                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (event.description.isNotBlank()) {
+                        Text(event.description.trim(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
-            IconButton(onClick = { revision++ }) { HIcon("Symbols.refresh_rounded", "刷新") }
-            IconButton(onClick = { showQiliDialog = true }) { HIcon("Symbols.tune_rounded", "来源与栖历") }
+        }
+    }
+
+    OriginalPage(model.settings["floatingCapsuleNavigation"] == true) {
+        if (searchOpen) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                leadingIcon = {
+                    IconButton(onClick = { searchOpen = false; searchQuery = "" }) {
+                        HIcon("Symbols.arrow_back_rounded", "关闭搜索", size = 20.dp)
+                    }
+                },
+                trailingIcon = if (searchQuery.isEmpty()) null else ({
+                    IconButton(onClick = { searchQuery = "" }) { HIcon("Symbols.close_rounded", "清空", size = 20.dp) }
+                }),
+                placeholder = { Text("搜索日程标题、地点或备注") },
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            )
+        } else {
+            // Balanced compact header: summary on left, 4 clean icon actions on right.
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                val summary = buildList {
+                    if (mergedResult.events.isNotEmpty()) add("${mergedResult.events.size} 条日程")
+                    else if (!loading) add("暂无日程")
+                    if (hiddenSourceIds.isNotEmpty()) add("已筛选")
+                    if (pendingCount > 0) add("待同步 $pendingCount")
+                }.joinToString(" · ")
+                Text(
+                    if (summary.isEmpty()) "正在读取日程" else summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = { searchOpen = true }) { HIcon("Symbols.search_rounded", "搜索日程") }
+                IconButton(onClick = { listView = !listView }) {
+                    HIcon(
+                        if (listView) "Symbols.calendar_view_month_rounded" else "Symbols.view_agenda_rounded",
+                        if (listView) "月视图" else "列表视图",
+                    )
+                }
+                if (qiliEnabled || allowed == true) {
+                    IconButton(onClick = { editingEvent = null; showEditor = true }) { HIcon("Symbols.add_rounded", "新建日程") }
+                }
+                IconButton(onClick = { showQiliDialog = true }) { HIcon("Symbols.tune_rounded", "日历管理") }
+            }
         }
         Spacer(Modifier.height(6.dp))
 
         if (allowed == false && !qiliEnabled && mergedResult.events.isEmpty()) {
-            PermissionCard(model, "Symbols.calendar_month_rounded", "需要日历读取权限", "只读系统日程；也可点右上角接入栖历。", "requestCalendarPermission") { revision++ }
+            PermissionCard(model, "Symbols.calendar_month_rounded", "需要日历读取权限", "也可点击右上角管理按钮直接登录栖历。", "requestCalendarPermission") { revision++ }
             Spacer(Modifier.height(8.dp))
         }
         if (failure.isNotEmpty()) {
@@ -184,94 +269,86 @@ import kotlin.math.roundToInt
             Spacer(Modifier.height(8.dp))
         }
         if (allowed != false || qiliEnabled || mergedResult.events.isNotEmpty()) {
-            OriginalCard {
-                Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${month.year}年${month.monthValue}月", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { month = month.minusMonths(1) }) { HIcon("Symbols.chevron_left_rounded", "上个月") }
-                        IconButton(onClick = { selected = LocalDate.now(); month = YearMonth.from(selected) }) { HIcon("Symbols.today_rounded", "回到今天") }
-                        IconButton(onClick = { month = month.plusMonths(1) }) { HIcon("Symbols.chevron_right_rounded", "下个月") }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row { listOf("一", "二", "三", "四", "五", "六", "日").forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Text(it, style = MaterialTheme.typography.labelMedium) } } }
-                    Spacer(Modifier.height(6.dp))
-                    val first = month.atDay(1).minusDays((month.atDay(1).dayOfWeek.value - 1).toLong())
-                    repeat(6) { week ->
-                        Row {
-                            repeat(7) { day ->
-                                val date = first.plusDays((week * 7 + day).toLong())
-                                val chosen = date == selected
-                                val today = date == LocalDate.now()
-                                val scheme = MaterialTheme.colorScheme
-                                val background by androidx.compose.animation.animateColorAsState(
-                                    if (chosen) scheme.primary else Color.Transparent,
-                                    androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.LinearEasing),
-                                    label = "calendar-day",
-                                )
-                                Box(
-                                    Modifier.weight(1f).height(48.dp).padding(3.dp).clip(RoundedCornerShape(16.dp)).background(background)
-                                        .then(if (today && !chosen) Modifier.border(1.5.dp, scheme.primary, RoundedCornerShape(16.dp)) else Modifier)
-                                        .clickable { selected = date; month = YearMonth.from(date) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text("${date.dayOfMonth}", color = if (chosen) scheme.onPrimary else if (date.month == month.month) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = .45f), fontWeight = if (chosen || today) FontWeight.W700 else null)
-                                        Spacer(Modifier.height(3.dp))
-                                        Box(Modifier.size(5.dp).background(if (eventsByDate.containsKey(date)) if (chosen) scheme.onPrimary else scheme.primary else Color.Transparent, CircleShape))
-                                    }
-                                }
-                            }
+            if (listView || searchQuery.isNotBlank()) {
+                val sortedDays = eventsByDate.keys.sorted()
+                val todayDate = LocalDate.now()
+                val displayDays = if (searchQuery.isNotBlank()) sortedDays else sortedDays.filter { !it.isBefore(todayDate.minusDays(7)) }.ifEmpty { sortedDays }
+                if (loading) HingeLinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 8.dp))
+                if (displayDays.isEmpty()) {
+                    OriginalEmpty(
+                        "Symbols.calendar_month_rounded",
+                        if (searchQuery.isNotBlank()) "未找到匹配的日程" else "暂无日程",
+                        "",
+                    )
+                } else {
+                    displayDays.forEach { day ->
+                        val header = when (day) {
+                            todayDate -> "今天 · ${day.monthValue}月${day.dayOfMonth}日"
+                            todayDate.plusDays(1) -> "明天 · ${day.monthValue}月${day.dayOfMonth}日"
+                            else -> "${day.year}年${day.monthValue}月${day.dayOfMonth}日"
+                        }
+                        Text(
+                            header,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (day == todayDate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 6.dp, top = 10.dp, bottom = 6.dp),
+                        )
+                        eventsByDate[day].orEmpty().forEach { ev ->
+                            EventRow(ev) { inspectedEvent = ev }
                         }
                     }
-                    if (loading) HingeLinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
                 }
-            }
-            Spacer(Modifier.height(16.dp))
-            OriginalCard {
-                Column(Modifier.padding(20.dp)) {
-                    Text("${selected.monthValue}月${selected.dayOfMonth}日", style = MaterialTheme.typography.titleLarge)
-                    Spacer(Modifier.height(10.dp))
-                    val list = eventsByDate[selected].orEmpty()
-                    if (list.isEmpty()) Text("这一天没有日程", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    list.forEach { event ->
-                        val accent = event.eventColor?.takeIf { it != 0L }?.let { Color(it.toInt() or 0xFF000000.toInt()) } ?: MaterialTheme.colorScheme.primary
-                        OriginalCard(Modifier.padding(bottom = 10.dp).clickable { inspectedEvent = event }) {
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(Modifier.width(4.dp).height(38.dp).clip(RoundedCornerShape(2.dp)).background(accent))
-                                Spacer(Modifier.width(14.dp))
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(event.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                        if (event.possibleDuplicate || event.conflictNote.isNotEmpty()) {
-                                            Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = RoundedCornerShape(6.dp)) {
-                                                Text(
-                                                    if (event.conflictNote.isNotEmpty()) "有差异" else "疑似重复",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                )
-                                            }
+            } else {
+                OriginalCard {
+                    Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${month.year}年${month.monthValue}月", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { month = month.minusMonths(1) }) { HIcon("Symbols.chevron_left_rounded", "上个月") }
+                            IconButton(onClick = { selected = LocalDate.now(); month = YearMonth.from(selected) }) { HIcon("Symbols.today_rounded", "回到今天") }
+                            IconButton(onClick = { month = month.plusMonths(1) }) { HIcon("Symbols.chevron_right_rounded", "下个月") }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row { listOf("一", "二", "三", "四", "五", "六", "日").forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Text(it, style = MaterialTheme.typography.labelMedium) } } }
+                        Spacer(Modifier.height(6.dp))
+                        val first = month.atDay(1).minusDays((month.atDay(1).dayOfWeek.value - 1).toLong())
+                        repeat(6) { week ->
+                            Row {
+                                repeat(7) { day ->
+                                    val date = first.plusDays((week * 7 + day).toLong())
+                                    val chosen = date == selected
+                                    val today = date == LocalDate.now()
+                                    val scheme = MaterialTheme.colorScheme
+                                    val background by androidx.compose.animation.animateColorAsState(
+                                        if (chosen) scheme.primary else Color.Transparent,
+                                        androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.LinearEasing),
+                                        label = "calendar-day",
+                                    )
+                                    Box(
+                                        Modifier.weight(1f).height(48.dp).padding(3.dp).clip(RoundedCornerShape(16.dp)).background(background)
+                                            .then(if (today && !chosen) Modifier.border(1.5.dp, scheme.primary, RoundedCornerShape(16.dp)) else Modifier)
+                                            .clickable { selected = date; month = YearMonth.from(date) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("${date.dayOfMonth}", color = if (chosen) scheme.onPrimary else if (date.month == month.month) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = .45f), fontWeight = if (chosen || today) FontWeight.W700 else null)
+                                            Spacer(Modifier.height(3.dp))
+                                            Box(Modifier.size(5.dp).background(if (eventsByDate.containsKey(date)) if (chosen) scheme.onPrimary else scheme.primary else Color.Transparent, CircleShape))
                                         }
                                     }
-                                    val time = if (event.allDay) "全天" else {
-                                        val s = java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(Date(event.start))
-                                        val e = if (event.end != null && event.end > event.start) "–${java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(Date(event.end))}" else ""
-                                        s + e
-                                    }
-                                    val subtitle = buildList {
-                                        add(time)
-                                        if (event.location.isNotBlank()) add(event.location.trim())
-                                    }.joinToString(" · ")
-                                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (event.description.isNotBlank()) {
-                                        Text(event.description.trim(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
                                 }
                             }
                         }
+                        if (loading) HingeLinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                OriginalCard {
+                    Column(Modifier.padding(20.dp)) {
+                        Text("${selected.monthValue}月${selected.dayOfMonth}日", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(10.dp))
+                        val list = eventsByDate[selected].orEmpty()
+                        if (list.isEmpty()) Text("这一天没有日程", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        list.forEach { event -> EventRow(event) { inspectedEvent = event } }
                     }
                 }
             }
@@ -279,7 +356,21 @@ import kotlin.math.roundToInt
     }
 
     inspectedEvent?.let { event ->
-        CalendarEventDetailDialog(event) { inspectedEvent = null }
+        CalendarEventDetailSheet(
+            model = model,
+            event = event,
+            onEdit = {
+                inspectedEvent = null
+                editingEvent = event
+                showEditor = true
+            },
+            onDeleted = { msg ->
+                inspectedEvent = null
+                if (msg.isNotEmpty()) model.message = msg
+                revision++
+            },
+            close = { inspectedEvent = null },
+        )
     }
     if (showQiliDialog) {
         QiliSettingsDialog(
@@ -294,340 +385,20 @@ import kotlin.math.roundToInt
             onFilterChanged = { updatedStatus -> qiliStatus = updatedStatus },
         ) { showQiliDialog = false }
     }
-    if (showCreateDialog) {
-        CreateCalendarEventDialog(model, selected, qiliEnabled, allowed == true, onCreated = { revision++ }) { showCreateDialog = false }
+    if (showEditor) {
+        CalendarEventEditorSheet(
+            model = model,
+            initialDate = selected,
+            editing = editingEvent,
+            qiliEnabled = qiliEnabled,
+            phoneAllowed = allowed == true,
+            onSaved = { msg ->
+                if (msg.isNotEmpty()) model.message = msg
+                revision++
+            },
+            close = { showEditor = false; editingEvent = null },
+        )
     }
-}
-
-@Composable private fun CalendarEventDetailDialog(event: UnifiedCalendarEvent, close: () -> Unit) {
-    val (startDate, endDate) = event.inclusiveDates()
-    val timeText = if (event.allDay) {
-        if (startDate == endDate) "$startDate · 全天" else "$startDate – $endDate · 全天"
-    } else {
-        val fmt = java.text.SimpleDateFormat("M月d日 HH:mm", java.util.Locale.CHINA)
-        val s = fmt.format(Date(event.start))
-        val e = if (event.end != null && event.end > event.start) " – ${fmt.format(Date(event.end))}" else ""
-        s + e
-    }
-    val sourcesText = if (event.mergedSources.isNotEmpty()) event.mergedSources.joinToString("、")
-    else CalendarSourceKinds.displayLabel(event.sourceKind, event.calendarName)
-    HingeAlertDialog(
-        onDismissRequest = close,
-        title = { Text(event.title) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(timeText, style = MaterialTheme.typography.bodyMedium)
-                if (event.location.isNotBlank()) Text("地点：${event.location.trim()}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (event.description.isNotBlank()) Text(event.description.trim(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("来源：$sourcesText${if (event.readOnly) "（只读）" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f))
-                if (event.possibleDuplicate) Text("提示：存在同名且时间相近（≤15 分钟）的另一条日程，未自动合并。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-                if (event.conflictNote.isNotEmpty()) Text("提示：${event.conflictNote}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-            }
-        },
-        confirmButton = { TextButton(onClick = close) { Text("关闭") } },
-    )
-}
-
-@Composable internal fun QiliSettingsDialog(
-    model: HingeModel,
-    sources: List<CalendarSourceDescriptor> = emptyList(),
-    onChanged: () -> Unit = {},
-    onFilterChanged: (Map<String, Any?>) -> Unit = {},
-    close: () -> Unit,
-) {
-    var status by remember { mutableStateOf<Map<String,Any?>>(emptyMap()) }
-    var server by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var includePersonal by remember { mutableStateOf(true) }
-    var includeGoogle by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-
-    LaunchedEffect(Unit) {
-        val loaded = runCatching { model.api.call("qiliStatus").asMap() }.getOrDefault(emptyMap())
-        status = loaded
-        server = loaded.text("server")
-        username = loaded.text("username")
-        includePersonal = loaded["includePersonal"] != false
-        includeGoogle = loaded["includeGoogle"] != false
-    }
-
-    val connected = status["enabled"] == true
-    val hiddenIds = (status["hiddenSourceIds"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet().orEmpty()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val dupNames = remember(sources) { sources.groupingBy { it.displayName }.eachCount() }
-    val seenNameIndex = mutableMapOf<String, Int>()
-
-    ModalBottomSheet(
-        onDismissRequest = { if (!busy) close() },
-        sheetState = sheetState,
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .hingeWindowTapFeedback()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(bottom = 16.dp),
-        ) {
-            // Top bar: back/dismiss anchored at top-left, paired with concise title.
-            Row(
-                Modifier.fillMaxWidth().padding(start = 8.dp, end = 24.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(enabled = !busy, onClick = close) {
-                    HIcon("Symbols.arrow_back_rounded", "取消")
-                }
-                Spacer(Modifier.width(4.dp))
-                Text("日历来源", style = MaterialTheme.typography.titleLarge)
-            }
-
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (sources.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            "显示的日历",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        sources.forEach { src ->
-                            val visible = src.sourceId !in hiddenIds
-                            val dotColor = src.color?.takeIf { it != 0L }?.let { Color(it.toInt() or 0xFF000000.toInt()) }
-                                ?: MaterialTheme.colorScheme.primary
-                            val idx = (seenNameIndex[src.displayName] ?: 0) + 1
-                            seenNameIndex[src.displayName] = idx
-                            val label = if ((dupNames[src.displayName] ?: 1) > 1) "${src.displayName} $idx" else src.displayName
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clickable(enabled = !busy) {
-                                        model.run {
-                                            val next = model.api.call(
-                                                "qiliSetSourceHidden",
-                                                mapOf("sourceId" to src.sourceId, "hidden" to visible),
-                                            ).asMap()
-                                            status = next
-                                            onFilterChanged(next)
-                                        }
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(Modifier.size(10.dp).background(dotColor, CircleShape))
-                                Spacer(Modifier.width(12.dp))
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    "${src.eventCount}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Switch(checked = visible, onCheckedChange = null, enabled = !busy)
-                            }
-                        }
-                    }
-                    HorizontalDivider()
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        if (connected) "栖历" else "栖历账号",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!connected) {
-                        HingeTextField(server, { server = it }, label = { Text("服务器地址") }, placeholder = { Text("https://qili.example.com") }, maxLines = 1, enabled = !busy)
-                        HingeTextField(username, { username = it }, label = { Text("用户名") }, maxLines = 1, enabled = !busy)
-                        HingeTextField(password, { password = it }, label = { Text("密码") }, placeholder = { Text("网页密码或设备密码") }, maxLines = 1, enabled = !busy, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(status.text("username"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val host = status.text("server").removePrefix("https://").trimEnd('/')
-                            val last = status.number("lastSyncMs")
-                            val sub = if (last > 0L) "$host · 同步于 ${java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(Date(last))}" else host
-                            Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(enabled = !busy) { includePersonal = !includePersonal },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("个人日历", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                            Switch(checked = includePersonal, onCheckedChange = null, enabled = !busy)
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(enabled = !busy) { includeGoogle = !includeGoogle },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Google 订阅", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                            Switch(checked = includeGoogle, onCheckedChange = null, enabled = !busy)
-                        }
-                    }
-                }
-                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                if (busy) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-
-            // Symmetrical 2-button bottom row — no L-shaped AlertDialog stacking.
-            Row(
-                Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (connected) {
-                    HingeOutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        enabled = !busy,
-                        onClick = {
-                            model.run {
-                                model.api.call("qiliLogout")
-                                onChanged()
-                                close()
-                            }
-                        },
-                    ) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
-                } else {
-                    HingeOutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        enabled = !busy,
-                        onClick = close,
-                    ) { Text("取消") }
-                }
-                HingeFilledButton(
-                    modifier = Modifier.weight(1f),
-                    enabled = !busy && (connected || (server.isNotBlank() && username.isNotBlank() && password.isNotEmpty())),
-                    onClick = {
-                        busy = true
-                        error = ""
-                        model.run {
-                            try {
-                                if (!connected) {
-                                    model.api.call(
-                                        "qiliLogin",
-                                        mapOf(
-                                            "server" to server.trim(),
-                                            "username" to username.trim(),
-                                            "password" to password,
-                                            "includePersonal" to true,
-                                            "includeGoogle" to true,
-                                        ),
-                                    )
-                                } else {
-                                    model.api.call(
-                                        "qiliUpdateOptions",
-                                        mapOf(
-                                            "includePersonal" to includePersonal,
-                                            "includeGoogle" to includeGoogle,
-                                        ),
-                                    )
-                                }
-                                onChanged()
-                                close()
-                            } catch (e: Exception) {
-                                error = e.message.orEmpty()
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text(if (connected) "保存" else "登录") }
-            }
-        }
-    }
-}
-
-@Composable private fun CreateCalendarEventDialog(
-    model: HingeModel,
-    selectedDate: LocalDate,
-    qiliEnabled: Boolean,
-    phoneAllowed: Boolean,
-    onCreated: () -> Unit,
-    close: () -> Unit,
-) {
-    var title by remember { mutableStateOf("") }
-    var location by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var allDay by remember { mutableStateOf(false) }
-    var saveToQili by remember { mutableStateOf(qiliEnabled) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-
-    HingeAlertDialog(
-        onDismissRequest = { if (!busy) close() },
-        title = { Text("新建日程") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("日期：$selectedDate", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                HingeTextField(title, { title = it }, label = { Text("标题") }, maxLines = 1, enabled = !busy)
-                HingeTextField(location, { location = it }, label = { Text("地点（可选）") }, maxLines = 1, enabled = !busy)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(allDay, { allDay = it }, enabled = !busy)
-                    Text("全天", style = MaterialTheme.typography.bodyMedium)
-                }
-                if (qiliEnabled) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(saveToQili, { saveToQili = it }, enabled = !busy && phoneAllowed)
-                        Text("直接保存到栖历 · 个人日历", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    if (saveToQili) {
-                        HingeTextField(description, { description = it }, label = { Text("备注（可选）") }, maxLines = 3, enabled = !busy)
-                    }
-                }
-                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
-        },
-        confirmButton = {
-            HingeFilledButton(enabled = !busy && title.isNotBlank(), onClick = {
-                busy = true; error = ""
-                val zone = ZoneId.systemDefault()
-                val startMs = if (allDay) selectedDate.atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
-                else selectedDate.atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
-                val endMs = if (allDay) startMs + 86_400_000L else startMs + 3_600_000L
-                model.run {
-                    try {
-                        if (saveToQili && qiliEnabled) {
-                            model.api.call("qiliCreateEvent", mapOf(
-                                "title" to title.trim(),
-                                "start" to startMs,
-                                "end" to endMs,
-                                "allDay" to allDay,
-                                "location" to location.trim(),
-                                "description" to description.trim(),
-                            ))
-                            onCreated()
-                        } else {
-                            model.api.call("calendarCreate", mapOf(
-                                "title" to title.trim(),
-                                "start" to startMs,
-                                "end" to endMs,
-                                "allDay" to allDay,
-                                "location" to location.trim(),
-                            ))
-                        }
-                        close()
-                    } catch (e: Exception) {
-                        error = e.message.orEmpty()
-                    } finally {
-                        busy = false
-                    }
-                }
-            }) { Text(if (saveToQili && qiliEnabled) "保存" else "在手机日历中创建") }
-        },
-        dismissButton = { TextButton(enabled = !busy, onClick = close) { Text("取消") } },
-    )
 }
 
 @Composable fun PhotoImage(model:HingeModel,uri:String,modifier:Modifier=Modifier,preview:Boolean=false,albumCover:Boolean=false) {

@@ -372,7 +372,6 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         row("无线 ADB",null,"adb")
         row("剪贴板同步",null,"content_paste")
         row("Cloud Relay",if(model.settings["cloudRelay"].asMap().text("deviceToken").isEmpty()) "未配置" else null,"cloud")
-        row("栖历日历", if (QiliStore.load(model.activity).isConfigured) "已连接" else "未配置", "calendar_month", "栖历日历")
         row("默认应用",null,"open_in_new")
         row("短信同步",null,"sms")
     }

@@ -34,7 +34,10 @@ internal class QiliAccount(val server: String, val username: String, val secret:
 
 internal data class QiliCollection(val id: String, val path: String, val name: String, val color: Long?, val readOnly: Boolean)
 internal data class QiliRemoteEvent(val path: String, val etag: String, val ics: String)
-internal class QiliSyncFailure(message: String, val retryable: Boolean = false) : Exception(message)
+internal data class QiliImportSummary(val added: Int, val skipped: Int, val failed: Int)
+internal data class QiliDeviceInfo(val id: String, val name: String, val createdMs: Long)
+internal data class QiliGoogleInfo(val connected: Boolean, val lastSyncMs: Long, val error: String)
+internal class QiliSyncFailure(message: String, val retryable: Boolean = false, val conflict: Boolean = false) : Exception(message)
 
 /**
  * Direct HTTPS CalDAV client for Qili (栖历), matching Qili's DavClient.kt security contract:
@@ -202,6 +205,136 @@ internal class QiliClient(
         }
     }
 
+    fun getEvent(account: QiliAccount, davPath: String): QiliRemoteEvent = safeCall {
+        val origin = normalizeOrigin(account.server)
+        val req = Request.Builder().url(origin + davPath)
+            .header("Authorization", Credentials.basic(account.username, account.secret, Charsets.UTF_8))
+            .get()
+            .build()
+        execute(req, 200) { response ->
+            val etag = response.header("ETag")?.takeIf(strongTag::matches).orEmpty()
+            val body = response.body?.string().orEmpty()
+            if (body.isBlank()) throw QiliSyncFailure("服务器未返回日程内容")
+            QiliRemoteEvent(davPath, etag, body)
+        }
+    }
+
+    fun updateEvent(account: QiliAccount, davPath: String, etag: String, ics: String): QiliRemoteEvent = safeCall {
+        val origin = normalizeOrigin(account.server)
+        if (ics.toByteArray().size > MAX_ICS) throw QiliSyncFailure("单条日程超过 512 KiB，未上传")
+        val builder = Request.Builder().url(origin + davPath)
+            .header("Authorization", Credentials.basic(account.username, account.secret, Charsets.UTF_8))
+            .put(ics.toRequestBody("text/calendar; charset=utf-8".toMediaType()))
+        if (etag.isNotBlank()) builder.header("If-Match", etag)
+        execute(builder.build(), 200, 201, 204) { response ->
+            val nextTag = response.header("ETag")?.takeIf(strongTag::matches).orEmpty()
+            QiliRemoteEvent(davPath, nextTag, ics)
+        }
+    }
+
+    fun deleteEvent(account: QiliAccount, davPath: String, etag: String) = safeCall {
+        val origin = normalizeOrigin(account.server)
+        val builder = Request.Builder().url(origin + davPath)
+            .header("Authorization", Credentials.basic(account.username, account.secret, Charsets.UTF_8))
+            .delete()
+        if (etag.isNotBlank()) builder.header("If-Match", etag)
+        execute(builder.build(), 200, 204, 404) {}
+    }
+
+    fun exportCalendarIcs(account: QiliAccount, collectionId: String): String = safeCall {
+        val collections = listCollections(account)
+        val col = collections.firstOrNull { it.id.equals(collectionId, ignoreCase = true) }
+            ?: throw QiliSyncFailure("未找到目标日历集合：$collectionId")
+        val events = listEvents(account, col)
+        QiliIcal.mergeCalendarIcs(events.map { it.ics })
+    }
+
+    fun importIcsEvents(account: QiliAccount, icsText: String): QiliImportSummary {
+        val items = QiliIcal.splitCalendarIcs(icsText)
+        var added = 0
+        var skipped = 0
+        var failed = 0
+        for ((uid, eventIcs) in items) {
+            try {
+                putEvent(account, uid, eventIcs)
+                added++
+            } catch (e: QiliSyncFailure) {
+                if (e.conflict) skipped++ else failed++
+            } catch (_: Exception) {
+                failed++
+            }
+        }
+        return QiliImportSummary(added, skipped, failed)
+    }
+
+    /**
+     * Execute a one-shot Qili web API operation using a temporary session cookie.
+     * Never stores the web password or session cookie.
+     */
+    fun <T> withWebSession(server: String, username: String, webPassword: String, block: (origin: String, cookie: String) -> T): T = safeCall {
+        val origin = normalizeOrigin(server)
+        val user = Normalizer.normalize(username.trim(), Normalizer.Form.NFC)
+        if (webPassword.isEmpty()) throw QiliSyncFailure("请输入栖历网页密码")
+        fun api(path: String, json: JSONObject? = null, cookie: String? = null): Request {
+            val b = Request.Builder().url("$origin/api/$path")
+            if (json != null) {
+                b.header("Origin", origin)
+                b.post(json.toString().toRequestBody(jsonMedia))
+            }
+            if (cookie != null) b.header("Cookie", cookie)
+            return b.build()
+        }
+        val salt = execute(api("salt"), 200) { it.smallJson().getString("salt") }
+        if (!hex64.matches(salt)) throw QiliSyncFailure("服务器未返回有效的登录参数")
+        val spec = PBEKeySpec(webPassword.toCharArray(), "qili:v1:$salt:${user.lowercase(Locale.ROOT)}".toByteArray(), 600_000, 256)
+        val proof = try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded.hex()
+        } finally {
+            spec.clearPassword()
+        }
+        val cookie = execute(api("login", JSONObject().put("username", user).put("password", proof)), 200) { response ->
+            response.headers("Set-Cookie").map { it.substringBefore(';') }
+                .singleOrNull { Regex("__Host-qili=[a-f0-9]{64}").matches(it) }
+                ?: throw QiliSyncFailure("网页登录失败，请确认填写的是网页密码")
+        }
+        try {
+            block(origin, cookie)
+        } finally {
+            runCatching { execute(api("logout", JSONObject(), cookie), 200) {} }
+        }
+    }
+
+    fun fetchWebState(origin: String, cookie: String): Pair<QiliGoogleInfo, List<QiliDeviceInfo>> = safeCall {
+        val now = System.currentTimeMillis()
+        val req = Request.Builder().url("$origin/api/state?start=$now&end=${now + 86_400_000L}")
+            .header("Cookie", cookie).get().build()
+        execute(req, 200) { resp ->
+            val obj = resp.smallJson()
+            val gObj = obj.optJSONObject("google")
+            val google = if (gObj == null) QiliGoogleInfo(false, 0L, "")
+            else QiliGoogleInfo(true, gObj.optLong("lastSync", 0L), gObj.optString("error", ""))
+            val devicesArr = obj.optJSONArray("devices")
+            val devices = buildList {
+                if (devicesArr != null) {
+                    for (i in 0 until devicesArr.length()) {
+                        val d = devicesArr.optJSONObject(i) ?: continue
+                        add(QiliDeviceInfo(d.optString("id"), d.optString("name"), d.optLong("created", 0L)))
+                    }
+                }
+            }
+            google to devices
+        }
+    }
+
+    fun webAction(origin: String, cookie: String, action: String, payload: JSONObject = JSONObject()) = safeCall {
+        val req = Request.Builder().url("$origin/api/$action")
+            .header("Origin", origin)
+            .header("Cookie", cookie)
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        execute(req, 200) {}
+    }
+
     private fun isDeviceKey(account: QiliAccount): Boolean {
         val collection = "/dav/calendars/${encodeComponent(account.username)}/personal/"
         val req = Request.Builder().url(account.server + collection)
@@ -225,7 +358,7 @@ internal class QiliClient(
                 400 -> QiliSyncFailure("服务器拒绝了该请求（400）")
                 401 -> QiliSyncFailure(if (request.method == "POST") "栖历用户名或密码不正确" else "栖历设备授权无效，请重新登录")
                 403 -> QiliSyncFailure("栖历拒绝访问或写入，请检查授权和站点防护")
-                409, 412 -> QiliSyncFailure("其他设备已修改该日程，请刷新后重试", true)
+                409, 412 -> QiliSyncFailure("其他设备已修改该日程，请刷新后重试", retryable = false, conflict = true)
                 429 -> QiliSyncFailure("请求过于频繁，请稍后再试", true)
                 in 300..399 -> QiliSyncFailure("服务器发生重定向，请填写最终的 HTTPS 地址")
                 in 500..599 -> QiliSyncFailure("栖历服务暂时不可用，请稍后重试", true)

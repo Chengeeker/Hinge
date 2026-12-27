@@ -26,6 +26,7 @@ internal data class QiliParsedEvent(
     val rDatesMs: List<Long>,
     val recurrenceIdMs: Long? = null,
     val cancelled: Boolean = false,
+    val reminderMinutes: List<Int> = emptyList(),
     val overrides: List<QiliParsedEvent> = emptyList(),
 )
 
@@ -112,6 +113,7 @@ internal object QiliIcal {
             etag = etag,
             davPath = davPath,
             recurrenceRule = master.rrule,
+            reminderMinutes = src.reminderMinutes,
         )
 
         val recurring = master.rrule.isNotBlank() || master.rDatesMs.isNotEmpty()
@@ -163,19 +165,99 @@ internal object QiliIcal {
         allDay: Boolean,
         location: String,
         description: String,
+    ): String = buildEventIcs(
+        uid = uid,
+        title = title,
+        startMs = startMs,
+        endMs = endMs,
+        allDay = allDay,
+        location = location,
+        description = description,
+    )
+
+    /**
+     * Build or round-trip update an RFC 5545 VEVENT while preserving unknown fields,
+     * VTIMEZONE blocks, EXDATE/RDATE/ATTENDEE properties, and bumping SEQUENCE on edits.
+     */
+    fun buildEventIcs(
+        uid: String,
+        title: String,
+        startMs: Long,
+        endMs: Long,
+        allDay: Boolean,
+        location: String,
+        description: String,
+        rrule: String = "",
+        reminderMinutes: List<Int> = emptyList(),
+        oldIcs: String? = null,
     ): String {
         require(uid.isNotBlank() && title.isNotBlank())
         val safeEnd = if (endMs > startMs) endMs else if (allDay) startMs + DAY_MS else startMs + 3_600_000L
         val now = clockFormat.format(Instant.now().atZone(utc)) + "Z"
+        val cleanRule = rrule.trim().removePrefix("RRULE:").trim()
+        val replaced = setOf(
+            "UID", "DTSTAMP", "LAST-MODIFIED", "DTSTART", "DTEND", "DURATION",
+            "SUMMARY", "LOCATION", "DESCRIPTION", "RRULE", "SEQUENCE",
+        )
+        val preservedTimezones = mutableListOf<String>()
+        val preservedProps = mutableListOf<String>()
+        var sequence = 0
+        var hasCreated = false
+        if (!oldIcs.isNullOrBlank()) {
+            val unfolded = oldIcs.removePrefix("\uFEFF").replace(Regex("\\r?\\n[ \\t]"), "").lines()
+            var inTz = false
+            var inMaster = false
+            var inAlarm = false
+            var masterSeen = false
+            val candidateEvent = mutableListOf<String>()
+            var candidateHasRecId = false
+            for (raw in unfolded) {
+                val line = raw.trimEnd('\r')
+                if (line.isBlank()) continue
+                when (line.uppercase(Locale.ROOT)) {
+                    "BEGIN:VTIMEZONE" -> { inTz = true; preservedTimezones.add(line) }
+                    "END:VTIMEZONE" -> { preservedTimezones.add(line); inTz = false }
+                    "BEGIN:VEVENT" -> { inMaster = true; inAlarm = false; candidateEvent.clear(); candidateHasRecId = false }
+                    "END:VEVENT" -> {
+                        if (inMaster && !candidateHasRecId && !masterSeen) {
+                            masterSeen = true
+                            for (pLine in candidateEvent) {
+                                val prop = Prop(pLine)
+                                when (prop.name) {
+                                    "SEQUENCE" -> sequence = prop.value.trim().toIntOrNull()?.plus(1) ?: 1
+                                    "CREATED" -> { hasCreated = true; preservedProps.add(pLine) }
+                                    !in replaced -> preservedProps.add(pLine)
+                                }
+                            }
+                        }
+                        inMaster = false
+                        inAlarm = false
+                    }
+                    "BEGIN:VALARM" -> if (inMaster) inAlarm = true
+                    "END:VALARM" -> if (inMaster) inAlarm = false
+                    else -> when {
+                        inTz -> preservedTimezones.add(line)
+                        inMaster && !inAlarm -> {
+                            if (Prop(line).name == "RECURRENCE-ID") candidateHasRecId = true
+                            candidateEvent.add(line)
+                        }
+                    }
+                }
+            }
+            if (sequence == 0) sequence = 1
+        }
         val lines = mutableListOf(
             "BEGIN:VCALENDAR",
             "VERSION:2.0",
             "PRODID:-//Hinge//Qili Calendar//ZH",
-            "BEGIN:VEVENT",
-            "UID:${escape(uid.trim())}",
-            "DTSTAMP:$now",
-            "LAST-MODIFIED:$now",
         )
+        lines.addAll(preservedTimezones)
+        lines.add("BEGIN:VEVENT")
+        lines.add("UID:${escape(uid.trim())}")
+        lines.add("DTSTAMP:$now")
+        if (!hasCreated) lines.add("CREATED:$now")
+        lines.add("LAST-MODIFIED:$now")
+        lines.add("SEQUENCE:$sequence")
         if (allDay) {
             val s = Instant.ofEpochMilli(startMs).atZone(utc).toLocalDate()
             val e = Instant.ofEpochMilli(safeEnd).atZone(utc).toLocalDate().let { if (it <= s) s.plusDays(1) else it }
@@ -190,9 +272,149 @@ internal object QiliIcal {
         lines.add("SUMMARY:${escape(title.trim())}")
         if (location.isNotBlank()) lines.add("LOCATION:${escape(location.trim())}")
         if (description.isNotBlank()) lines.add("DESCRIPTION:${escape(description.trim())}")
+        if (cleanRule.isNotBlank()) lines.add("RRULE:$cleanRule")
+        lines.addAll(preservedProps)
+        for (min in reminderMinutes.distinct().sorted().filter { it >= 0 }) {
+            lines.add("BEGIN:VALARM")
+            lines.add("ACTION:DISPLAY")
+            lines.add("DESCRIPTION:${escape(title.trim())}")
+            lines.add("TRIGGER:${formatAlarmTrigger(min)}")
+            lines.add("END:VALARM")
+        }
         lines.add("END:VEVENT")
         lines.add("END:VCALENDAR")
         return lines.joinToString("\r\n", postfix = "\r\n", transform = ::fold)
+    }
+
+    fun formatAlarmTrigger(minutesBefore: Int): String {
+        val m = minutesBefore.coerceAtLeast(0)
+        return when {
+            m == 0 -> "PT0S"
+            m % 1440 == 0 -> "-P${m / 1440}D"
+            m % 60 == 0 -> "-PT${m / 60}H"
+            else -> "-PT${m}M"
+        }
+    }
+
+    fun describeRRule(rrule: String): String {
+        if (rrule.isBlank()) return "不重复"
+        val parts = rrule.removePrefix("RRULE:").split(';').mapNotNull {
+            val kv = it.split('=', limit = 2)
+            if (kv.size == 2) kv[0].trim().uppercase(Locale.ROOT) to kv[1].trim() else null
+        }.toMap()
+        val interval = parts["INTERVAL"]?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+        val freq = when (parts["FREQ"]?.uppercase(Locale.ROOT)) {
+            "DAILY" -> if (interval == 1) "每天" else "每 $interval 天"
+            "WEEKLY" -> if (interval == 1) "每周" else "每 $interval 周"
+            "MONTHLY" -> if (interval == 1) "每月" else "每 $interval 月"
+            "YEARLY" -> if (interval == 1) "每年" else "每 $interval 年"
+            else -> return "自定义重复"
+        }
+        val suffix = when {
+            parts["COUNT"] != null -> " · 共 ${parts["COUNT"]} 次"
+            parts["UNTIL"] != null -> " · 截止 ${parts["UNTIL"]?.take(8)}"
+            else -> ""
+        }
+        return "${freq}重复$suffix"
+    }
+
+    fun describeReminder(minutes: Int?): String = when {
+        minutes == null || minutes < 0 -> "不提醒"
+        minutes == 0 -> "日程开始时"
+        minutes < 60 -> "提前 $minutes 分钟"
+        minutes % 1440 == 0 -> "提前 ${minutes / 1440} 天"
+        minutes % 60 == 0 -> "提前 ${minutes / 60} 小时"
+        else -> "提前 $minutes 分钟"
+    }
+
+    /** Split a multi-event .ics file into per-UID standalone VCALENDAR strings for CalDAV PUT import. */
+    fun splitCalendarIcs(ics: String): List<Pair<String, String>> {
+        val unfolded = ics.removePrefix("\uFEFF").replace(Regex("\\r?\\n[ \\t]"), "").lines()
+        val timezones = linkedMapOf<String, List<String>>()
+        val eventsByUid = linkedMapOf<String, MutableList<List<String>>>()
+        var inTz = false
+        var inEvent = false
+        val buffer = mutableListOf<String>()
+        var tzId = ""
+        var uid = ""
+        for (raw in unfolded) {
+            val line = raw.trimEnd('\r')
+            if (line.isBlank()) continue
+            when (line.uppercase(Locale.ROOT)) {
+                "BEGIN:VTIMEZONE" -> { inTz = true; tzId = ""; buffer.clear(); buffer.add(line) }
+                "END:VTIMEZONE" -> {
+                    buffer.add(line)
+                    if (tzId.isNotBlank()) timezones[tzId] = buffer.toList()
+                    inTz = false
+                }
+                "BEGIN:VEVENT" -> { inEvent = true; uid = ""; buffer.clear(); buffer.add(line) }
+                "END:VEVENT" -> {
+                    buffer.add(line)
+                    if (uid.isNotBlank()) eventsByUid.getOrPut(uid) { mutableListOf() }.add(buffer.toList())
+                    inEvent = false
+                }
+                else -> if (inTz || inEvent) {
+                    val p = Prop(line)
+                    if (inTz && p.name == "TZID") tzId = p.value.trim()
+                    if (inEvent && p.name == "UID" && uid.isBlank()) uid = unescape(p.value.trim())
+                    buffer.add(line)
+                }
+            }
+        }
+        return eventsByUid.map { (id, blocks) ->
+            val usedTz = hashSetOf<String>()
+            for (block in blocks) {
+                for (l in block) {
+                    Prop(l).param("TZID")?.takeIf { it in timezones }?.let(usedTz::add)
+                }
+            }
+            val out = mutableListOf("BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Hinge//Qili Calendar//ZH")
+            usedTz.forEach { out.addAll(timezones[it].orEmpty()) }
+            blocks.forEach { out.addAll(it) }
+            out.add("END:VCALENDAR")
+            id to out.joinToString("\r\n", postfix = "\r\n", transform = ::fold)
+        }
+    }
+
+    /** Merge multiple single-event VCALENDAR resources into a single backup .ics file. */
+    fun mergeCalendarIcs(icsList: List<String>): String {
+        val timezones = linkedMapOf<String, List<String>>()
+        val events = mutableListOf<List<String>>()
+        for (ics in icsList) {
+            val unfolded = ics.removePrefix("\uFEFF").replace(Regex("\\r?\\n[ \\t]"), "").lines()
+            var inTz = false
+            var inEvent = false
+            val buffer = mutableListOf<String>()
+            var tzId = ""
+            for (raw in unfolded) {
+                val line = raw.trimEnd('\r')
+                if (line.isBlank()) continue
+                when (line.uppercase(Locale.ROOT)) {
+                    "BEGIN:VTIMEZONE" -> { inTz = true; tzId = ""; buffer.clear(); buffer.add(line) }
+                    "END:VTIMEZONE" -> {
+                        buffer.add(line)
+                        if (tzId.isNotBlank()) timezones[tzId] = buffer.toList()
+                        inTz = false
+                    }
+                    "BEGIN:VEVENT" -> { inEvent = true; buffer.clear(); buffer.add(line) }
+                    "END:VEVENT" -> { buffer.add(line); events.add(buffer.toList()); inEvent = false }
+                    else -> if (inTz || inEvent) {
+                        if (inTz && Prop(line).name == "TZID") tzId = Prop(line).value.trim()
+                        buffer.add(line)
+                    }
+                }
+            }
+        }
+        val out = mutableListOf("BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Hinge//Qili Calendar//ZH")
+        timezones.values.forEach { out.addAll(it) }
+        events.forEach { out.addAll(it) }
+        out.add("END:VCALENDAR")
+        return out.joinToString("\r\n", postfix = "\r\n", transform = ::fold)
+    }
+
+    private class RawEvent(val props: MutableList<Prop> = mutableListOf(), val alarmTriggersMin: MutableList<Int> = mutableListOf()) {
+        fun first(name: String) = props.firstOrNull { it.name == name }
+        fun text(name: String) = unescape(first(name)?.value.orEmpty())
     }
 
     private fun parseRawEvents(ics: String): List<RawEvent> {
@@ -207,10 +429,27 @@ internal object QiliIcal {
                 "END:VEVENT" -> { current?.let(list::add); current = null; inAlarm = false }
                 "BEGIN:VALARM" -> inAlarm = true
                 "END:VALARM" -> inAlarm = false
-                else -> if (current != null && !inAlarm) current.props.add(Prop(line))
+                else -> if (current != null) {
+                    val prop = Prop(line)
+                    if (inAlarm) {
+                        if (prop.name == "TRIGGER") {
+                            parseAlarmMinutesBefore(prop.value.trim())?.let { current.alarmTriggersMin.add(it) }
+                        }
+                    } else {
+                        current.props.add(prop)
+                    }
+                }
             }
         }
         return list
+    }
+
+    private fun parseAlarmMinutesBefore(raw: String): Int? {
+        if (raw == "PT0S" || raw == "P0D" || raw == "-PT0S" || raw == "0") return 0
+        if (!raw.startsWith("-P")) return null
+        val ms = parseDurationMs(raw.removePrefix("-"))
+        if (ms <= 0L) return null
+        return (ms / 60_000L).toInt()
     }
 
     private fun convert(raw: RawEvent): QiliParsedEvent {
@@ -249,6 +488,7 @@ internal object QiliIcal {
             rDatesMs = rDates,
             recurrenceIdMs = recMs,
             cancelled = raw.text("STATUS").equals("CANCELLED", true),
+            reminderMinutes = raw.alarmTriggersMin.distinct().sorted(),
         )
     }
 

@@ -200,4 +200,54 @@ class QiliCalendarTest {
         assertEquals(0xFF185846L, QiliClient.parseHexColor("#185846FF"))
         assertEquals(0xFF4285F4L, QiliClient.parseHexColor("#4285F4"))
     }
+
+    @Test
+    fun qiliIcal_roundTripsRRuleValarmAndPreservesUnknownFields() {
+        val start = Instant.parse("2026-12-27T06:00:00Z").toEpochMilli()
+        val end = start + 3_600_000L
+        val original = QiliIcal.buildEventIcs(
+            uid = "rt-1@hinge",
+            title = "周会",
+            startMs = start,
+            endMs = end,
+            allDay = false,
+            location = "会议室",
+            description = "议程",
+            rrule = "FREQ=WEEKLY",
+            reminderMinutes = listOf(15),
+        ) + ""
+        val withCustom = original.replace("END:VEVENT", "X-CUSTOM:keep-me\r\nEXDATE:20270103T060000Z\r\nEND:VEVENT")
+        val updated = QiliIcal.buildEventIcs(
+            uid = "rt-1@hinge",
+            title = "周会（更新）",
+            startMs = start,
+            endMs = end,
+            allDay = false,
+            location = "B室",
+            description = "新议程",
+            rrule = "FREQ=WEEKLY",
+            reminderMinutes = listOf(30),
+            oldIcs = withCustom,
+        )
+        assertTrue(updated.contains("X-CUSTOM:keep-me"))
+        assertTrue(updated.contains("SEQUENCE:1"))
+        val parsed = QiliIcal.parse(updated)
+        assertEquals("周会（更新）", parsed.title)
+        assertEquals("B室", parsed.location)
+        assertEquals(listOf(30), parsed.reminderMinutes)
+        assertEquals("每周重复", QiliIcal.describeRRule(parsed.rrule))
+        assertEquals("提前 30 分钟", QiliIcal.describeReminder(30))
+        assertEquals(1, parsed.exDatesMs.size)
+    }
+
+    @Test
+    fun qiliIcal_splitAndMergePreserveMultipleEvents() {
+        val start = Instant.parse("2026-12-27T06:00:00Z").toEpochMilli()
+        val a = QiliIcal.buildSimpleEvent("u1@test", "事件A", start, start + 3_600_000L, false, "", "")
+        val b = QiliIcal.buildSimpleEvent("u2@test", "事件B", start + 7_200_000L, start + 10_800_000L, false, "", "")
+        val merged = QiliIcal.mergeCalendarIcs(listOf(a, b))
+        val split = QiliIcal.splitCalendarIcs(merged)
+        assertEquals(2, split.size)
+        assertEquals(setOf("u1@test", "u2@test"), split.map { it.first }.toSet())
+    }
 }

@@ -138,6 +138,8 @@ public sealed class CloudRelayDeployment : IDisposable
         }
     }
 
+    public static string NormalizeAccountId(string input) => DesktopRelayDeployment.Account(input);
+
     public static string? ExtractManagedWorkerName(string? endpoint)
     {
         if (string.IsNullOrWhiteSpace(endpoint) || !Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var uri))

@@ -2607,7 +2607,7 @@ public sealed partial class MainWindow : Window
             var apiToken = tokenBox.Password.Trim();
             if (rememberBox.IsChecked == true)
             {
-                try { await SaveCloudflareDeployCredentialsAsync(DesktopRelayDeployment.Account(accountInput), apiToken); }
+                try { await SaveCloudflareDeployCredentialsAsync(CloudRelayDeployment.NormalizeAccountId(accountInput), apiToken); }
                 catch { /* Invalid account ID will be surfaced cleanly by Deploy/Upgrade below. */ }
             }
             else

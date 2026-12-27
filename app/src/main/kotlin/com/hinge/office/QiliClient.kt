@@ -28,7 +28,7 @@ import javax.net.ssl.SSLException
 import javax.xml.parsers.SAXParserFactory
 
 internal class QiliAccount(val server: String, val username: String, val secret: String) {
-    val key get() = sha256("$server\n$username")
+    val key get() = QiliClient.sha256("$server\n$username")
     override fun toString() = "QiliAccount(…)"
 }
 

@@ -554,7 +554,7 @@ public static class QiliIcal
             {
                 var yearProbe = new DateTime(year, 1, 1);
                 if (ToMs(yearProbe + tod) > untilMs || ToMs(yearProbe + tod) > windowEndMs) yield break;
-                var months = byMonth is { Count: > 0 } ? byMonth.Order() : [seedLocal.Month];
+                List<int> months = byMonth is { Count: > 0 } ? byMonth.Order().ToList() : [seedLocal.Month];
                 foreach (var month in months)
                 {
                     var candidates = MonthlyCandidates(year, month, seedLocal.Day, byDay, byMonthDay);

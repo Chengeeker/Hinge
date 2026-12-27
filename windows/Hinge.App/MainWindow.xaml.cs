@@ -2268,6 +2268,8 @@ public sealed partial class MainWindow : Window
         page.Register.Click += RegisterCloudRelay_Click;
         page.Test.Click += TestCloudRelay_Click;
         page.OneClickDeploy.Click += OneClickDeployCloudRelay_Click;
+        page.AuthorizePeer.Click += AuthorizePeerCloudRelay_Click;
+        page.PasteInvite.Click += PasteInviteCloudRelay_Click;
         UpdateCloudRelayPresenceUi();
     }
 
@@ -2554,13 +2556,33 @@ public sealed partial class MainWindow : Window
                 RelayEncryptionKey = deployed.RelayEncryptionKey
             });
             page.Status.Text = $"部署并注册成功！地址：{deployed.Endpoint}。";
+            string? inviteBundle = null;
+            try
+            {
+                var invite = await _cloudRelayClient.CreateInviteAsync(new CloudRelaySettings
+                {
+                    Enabled = true,
+                    Endpoint = deployed.Endpoint,
+                    DeviceToken = creds.DeviceToken,
+                    RelayEncryptionKey = deployed.RelayEncryptionKey
+                }, _localIdentity.DeviceId);
+                var inviteJson = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    endpoint = deployed.Endpoint,
+                    key = deployed.RelayEncryptionKey,
+                    inviteCode = invite.InviteCode,
+                    expiresAt = invite.ExpiresAt
+                });
+                inviteBundle = "hinge-relay-setup://v2/" + CloudRelayCrypto.ToBase64Url(System.Text.Encoding.UTF8.GetBytes(inviteJson));
+            }
+            catch { /* Fall back to v1 bundle if invite creation fails transiently. */ }
             var setupJson = System.Text.Json.JsonSerializer.Serialize(new
             {
                 endpoint = deployed.Endpoint,
                 key = deployed.RelayEncryptionKey,
                 adminToken = deployed.AdminToken
             });
-            var setupBundle = "hinge-relay-setup://v1/" + CloudRelayCrypto.ToBase64Url(System.Text.Encoding.UTF8.GetBytes(setupJson));
+            var setupBundle = inviteBundle ?? ("hinge-relay-setup://v1/" + CloudRelayCrypto.ToBase64Url(System.Text.Encoding.UTF8.GetBytes(setupJson)));
             var copyPanel = new StackPanel { Spacing = 10 };
             void CopyText(string value, string tip)
             {
@@ -2571,13 +2593,15 @@ public sealed partial class MainWindow : Window
             }
             copyPanel.Children.Add(new TextBlock
             {
-                Text = "Windows 已部署并完成本机注册。打开手机 Hinge → 设置 → Cloud Relay → 点击「粘贴导入包」再点「注册此设备」即可完成。\n\n临时部署 Token 仅在本次弹窗与输入框中保留，不会写入磁盘。",
+                Text = inviteBundle != null
+                    ? "Windows 已部署并完成本机注册。打开手机 Hinge → 设置 → Cloud Relay → 点击「粘贴导入/授权包」即可一键自动完成接入（10 分钟有效、用完即废）。\n\n之后随时可点页面顶部的「授权新设备」再次生成授权包，无需再找部署 Token。"
+                    : "Windows 已部署并完成本机注册。打开手机 Hinge → 设置 → Cloud Relay → 点击「粘贴导入/授权包」再点「注册此设备」即可完成。\n\n临时部署 Token 仅在本次弹窗与输入框中保留，不会写入磁盘。",
                 TextWrapping = TextWrapping.Wrap,
                 Style = (Style)Application.Current.Resources["HingeM3BodyVariantStyle"]
             });
             var row1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            var copyBundleBtn = new Button { Content = "复制手机导入包", Style = (Style)Application.Current.Resources["HingeM3FilledButtonStyle"] };
-            copyBundleBtn.Click += (_, _) => CopyText(setupBundle, "已复制手机导入包（含临时部署 Token）。请在手机端粘贴导入后及时清空剪贴板。");
+            var copyBundleBtn = new Button { Content = inviteBundle != null ? "复制一次性授权包" : "复制手机导入包", Style = (Style)Application.Current.Resources["HingeM3FilledButtonStyle"] };
+            copyBundleBtn.Click += (_, _) => CopyText(setupBundle, inviteBundle != null ? "已复制一次性授权包（10 分钟有效、用完即废）。" : "已复制手机导入包（含临时部署 Token）。请在手机端粘贴导入后及时清空剪贴板。");
             var copyEndpointBtn = new Button { Content = "复制地址" };
             copyEndpointBtn.Click += (_, _) => CopyText(deployed.Endpoint, "已复制 Relay 服务地址。");
             var copyKeyBtn = new Button { Content = "复制密钥" };
@@ -8785,6 +8809,102 @@ public sealed partial class MainWindow : Window
             fileRelayReady = _cloudRelaySettings.IsConfigured,
             ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         });
+    }
+
+    private async void AuthorizePeerCloudRelay_Click(object sender, RoutedEventArgs e)
+    {
+        var page = _cloudRelaySettingsPage;
+        if (page == null) return;
+        if (!_cloudRelaySettings.IsConfigured)
+        {
+            page.Status.Text = "请先部署并注册当前电脑，再授权新设备。";
+            return;
+        }
+        page.IsEnabled = false;
+        try
+        {
+            page.Status.Text = "正在生成一次性授权码（10 分钟有效、仅可使用一次）…";
+            var invite = await _cloudRelayClient.CreateInviteAsync(_cloudRelaySettings, _localIdentity.DeviceId);
+            var json = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                endpoint = _cloudRelaySettings.Endpoint,
+                key = _cloudRelaySettings.RelayEncryptionKey,
+                inviteCode = invite.InviteCode,
+                expiresAt = invite.ExpiresAt
+            });
+            var bundle = "hinge-relay-setup://v2/" + CloudRelayCrypto.ToBase64Url(System.Text.Encoding.UTF8.GetBytes(json));
+            var pkg = new DataPackage();
+            pkg.SetText(bundle);
+            Clipboard.SetContent(pkg);
+            page.Status.Text = "已生成并复制一次性授权包（10 分钟有效、用完即废）。请在手机 Hinge → 设置 → Cloud Relay 点击「粘贴导入包」完成接入。";
+        }
+        catch (CloudRelayException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            page.Status.Text = "当前中转服务尚未升级到 Hinge Relay 3.1（不支持一次性授权码）。升级 Worker 后即可免部署 Token 授权手机。";
+        }
+        catch (Exception ex)
+        {
+            page.Status.Text = $"生成授权包失败：{ex.Message}";
+        }
+        finally
+        {
+            page.IsEnabled = true;
+        }
+    }
+
+    private async void PasteInviteCloudRelay_Click(object sender, RoutedEventArgs e)
+    {
+        var page = _cloudRelaySettingsPage;
+        if (page == null) return;
+        page.IsEnabled = false;
+        try
+        {
+            var content = Clipboard.GetContent();
+            if (!content.Contains(StandardDataFormats.Text))
+            {
+                page.Status.Text = "剪贴板中没有文本内容。请先在已接入的手机上点击「授权新设备」。";
+                return;
+            }
+            var raw = (await content.GetTextAsync()).Trim();
+            const string v2Prefix = "hinge-relay-setup://v2/";
+            if (!raw.StartsWith(v2Prefix, StringComparison.Ordinal))
+            {
+                page.Status.Text = "剪贴板中没有有效的 Hinge Relay 授权包（hinge-relay-setup://v2/...）。";
+                return;
+            }
+            var decoded = System.Text.Encoding.UTF8.GetString(CloudRelayCrypto.FromBase64Url(raw[v2Prefix.Length..]));
+            using var doc = System.Text.Json.JsonDocument.Parse(decoded);
+            var root = doc.RootElement;
+            string endpoint = root.GetProperty("endpoint").GetString()!.Trim().TrimEnd('/');
+            string key = root.GetProperty("key").GetString()!.Trim();
+            string inviteCode = root.GetProperty("inviteCode").GetString()!.Trim();
+            CloudRelayCrypto.DecodeKey(key);
+            page.Endpoint.Text = endpoint;
+            page.Key.Text = key;
+            page.Status.Text = "正在使用一次性授权包注册本机…";
+            string relayDeviceId = CloudRelayCrypto.ComputeRelayDeviceId(key, _localIdentity.DeviceId);
+            var creds = await _cloudRelayClient.RegisterWithInviteAsync(
+                endpoint, inviteCode, relayDeviceId, _localIdentity.Name, "windows", Constants.AppVersion);
+            page.Enabled.Toggled -= CloudRelayEnabled_Toggled;
+            page.Enabled.IsOn = true;
+            page.Enabled.Toggled += CloudRelayEnabled_Toggled;
+            ApplyCloudRelaySettings(new CloudRelaySettings
+            {
+                Enabled = true,
+                Endpoint = endpoint,
+                DeviceToken = creds.DeviceToken,
+                RelayEncryptionKey = key
+            });
+            page.Status.Text = "已通过一次性授权包完成注册并启用！";
+        }
+        catch (Exception ex)
+        {
+            page.Status.Text = $"授权接入失败：{ex.Message}";
+        }
+        finally
+        {
+            page.IsEnabled = true;
+        }
     }
 
     private void UpdateCloudRelayPresenceUi()

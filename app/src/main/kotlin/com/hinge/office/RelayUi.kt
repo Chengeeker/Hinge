@@ -62,15 +62,61 @@ import java.security.SecureRandom
                 val clip = model.activity.getSystemService(android.content.ClipboardManager::class.java)
                     ?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
                 val imported = parseRelaySetupBundle(clip)
-                if (imported != null) {
-                    endpoint = imported.first
-                    key = imported.second
-                    admin = imported.third
-                    status = "已从剪贴板导入配置，点击「注册此设备」即可完成。"
-                } else {
-                    status = "剪贴板中没有有效的 Hinge Relay 导入包（可在电脑一键部署完成后复制）。"
+                when (imported) {
+                    is RelaySetupBundle.Invite -> {
+                        endpoint = imported.endpoint
+                        key = imported.key
+                        model.run {
+                            busy = true
+                            status = "已导入一次性授权包，正在接入中转服务…"
+                            try {
+                                val config = values()
+                                val issued = Relay(config, model.identity).registerWithInvite(imported.inviteCode)
+                                admin = ""
+                                model.saveSetting("cloudRelay", config + mapOf("deviceToken" to issued, "enabled" to true))
+                                status = "授权接入成功并已启用！"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                status = "授权接入失败：${e.message}"
+                            } finally { busy = false }
+                        }
+                    }
+                    is RelaySetupBundle.Legacy -> {
+                        endpoint = imported.endpoint
+                        key = imported.key
+                        admin = imported.adminToken
+                        status = "已从剪贴板导入配置，点击「注册此设备」即可完成。"
+                    }
+                    null -> {
+                        status = "剪贴板中没有有效的 Hinge Relay 授权包或导入包。"
+                    }
                 }
-            }){Text("粘贴导入包")}
+            }){Text("粘贴导入/授权包")}
+            if (token.isNotEmpty()) {
+                HingeOutlinedButton(enabled = !busy, onClick = {
+                    model.run {
+                        busy = true
+                        status = "正在生成一次性授权码（10 分钟有效）…"
+                        try {
+                            val (code, expiresAt) = Relay(values(), model.identity).createInvite()
+                            val json = org.json.JSONObject()
+                                .put("endpoint", endpoint.trim())
+                                .put("key", key.trim())
+                                .put("inviteCode", code)
+                                .put("expiresAt", expiresAt)
+                                .toString()
+                            val bundle = "hinge-relay-setup://v2/" + RelayCrypto.encode(json.toByteArray(Charsets.UTF_8))
+                            copyText(model, bundle)
+                            status = "已复制一次性授权包（10 分钟有效、用完即废）。请在另一台设备点击「粘贴授权包」。"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            status = "生成授权包失败：${e.message}"
+                        } finally { busy = false }
+                    }
+                }) { Text("授权新设备") }
+            }
         }
         Spacer(Modifier.height(12.dp));HingeTextField(admin,{admin=it},enabled=!busy,label={Text("部署 Token（仅注册时使用）")},supportingText={Text("仅用于注册，注册后使用设备令牌。")},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
         Spacer(Modifier.height(12.dp));@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -78,6 +124,7 @@ import java.security.SecureRandom
             HingeFilledButton(enabled = !busy, onClick = {
                 model.run {
                     busy = true
+                    status = "正在连接中转服务并注册…"
                     try {
                         require(endpoint.isNotBlank() && admin.isNotBlank() && key.isNotBlank()) {
                             "注册前请填写 Relay 地址、部署 Token 和 Relay 密钥。"
@@ -101,8 +148,9 @@ import java.security.SecureRandom
             HingeOutlinedButton(enabled = !busy, onClick = {
                 model.run {
                     busy = true
+                    status = "正在测试连接…"
                     try {
-                        val health = Relay(values(), model.identity).health()
+                        val health = Relay(values(), model.identity).health(fast = true)
                         val caps = if (health.capabilities.isNotEmpty()) " · ${health.capabilities.joinToString(", ")}" else ""
                         status = "Hinge Relay ${health.version} · API v1 可用$caps。"
                     } catch (e: CancellationException) {
@@ -137,14 +185,32 @@ import java.security.SecureRandom
     }
 }
 
-internal fun parseRelaySetupBundle(raw: String): Triple<String, String, String>? {
-    val prefix = "hinge-relay-setup://v1/"
-    if (!raw.startsWith(prefix)) return null
-    return runCatching {
-        val json = org.json.JSONObject(String(RelayCrypto.decode(raw.removePrefix(prefix)), Charsets.UTF_8))
-        val ep = relayEndpoint(json.getString("endpoint"))
-        val k = json.getString("key").trim().also { RelayCrypto.key(it) }
-        val adm = json.getString("adminToken").trim().also { require(it.length >= 8) }
-        Triple(ep, k, adm)
-    }.getOrNull()
+internal sealed interface RelaySetupBundle {
+    data class Invite(val endpoint: String, val key: String, val inviteCode: String, val expiresAt: Long) : RelaySetupBundle
+    data class Legacy(val endpoint: String, val key: String, val adminToken: String) : RelaySetupBundle
+}
+
+internal fun parseRelaySetupBundle(raw: String): RelaySetupBundle? {
+    val v2Prefix = "hinge-relay-setup://v2/"
+    if (raw.startsWith(v2Prefix)) {
+        return runCatching {
+            val json = org.json.JSONObject(String(RelayCrypto.decode(raw.removePrefix(v2Prefix)), Charsets.UTF_8))
+            val ep = relayEndpoint(json.getString("endpoint"))
+            val k = json.getString("key").trim().also { RelayCrypto.key(it) }
+            val code = json.getString("inviteCode").trim().also { require(it.length >= 32) }
+            val exp = json.optLong("expiresAt", 0L)
+            RelaySetupBundle.Invite(ep, k, code, exp)
+        }.getOrNull()
+    }
+    val v1Prefix = "hinge-relay-setup://v1/"
+    if (raw.startsWith(v1Prefix)) {
+        return runCatching {
+            val json = org.json.JSONObject(String(RelayCrypto.decode(raw.removePrefix(v1Prefix)), Charsets.UTF_8))
+            val ep = relayEndpoint(json.getString("endpoint"))
+            val k = json.getString("key").trim().also { RelayCrypto.key(it) }
+            val adm = json.getString("adminToken").trim().also { require(it.length >= 8) }
+            RelaySetupBundle.Legacy(ep, k, adm)
+        }.getOrNull()
+    }
+    return null
 }

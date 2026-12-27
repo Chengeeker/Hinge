@@ -57,6 +57,10 @@ public sealed record CloudRelayCredentials(
     string RelayDeviceId,
     string DeviceToken);
 
+public sealed record CloudRelayInvite(
+    string InviteCode,
+    long ExpiresAt);
+
 public sealed record CloudRelayUploadSession(
     string TransferId,
     string UploadId,

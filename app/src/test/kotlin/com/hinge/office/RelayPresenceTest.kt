@@ -46,14 +46,23 @@ class RelayPresenceTest {
         val key = randomKey()
         val rawJson = """{"endpoint":"https://hinge-relay-demo.example.workers.dev","key":"$key","adminToken":"abcdefghijklmnop"}"""
         val valid = "hinge-relay-setup://v1/" + RelayCrypto.encode(rawJson.toByteArray(Charsets.UTF_8))
-        val parsed = parseRelaySetupBundle(valid)
-        assertEquals("https://hinge-relay-demo.example.workers.dev", parsed?.first)
-        assertEquals(key, parsed?.second)
-        assertEquals("abcdefghijklmnop", parsed?.third)
+        val parsed = parseRelaySetupBundle(valid) as? RelaySetupBundle.Legacy
+        assertEquals("https://hinge-relay-demo.example.workers.dev", parsed?.endpoint)
+        assertEquals(key, parsed?.key)
+        assertEquals("abcdefghijklmnop", parsed?.adminToken)
+
+        val inviteCode = "a".repeat(43)
+        val v2Json = """{"endpoint":"https://hinge-relay-demo.example.workers.dev","key":"$key","inviteCode":"$inviteCode","expiresAt":1800000000}"""
+        val parsedV2 = parseRelaySetupBundle("hinge-relay-setup://v2/" + RelayCrypto.encode(v2Json.toByteArray(Charsets.UTF_8))) as? RelaySetupBundle.Invite
+        assertEquals("https://hinge-relay-demo.example.workers.dev", parsedV2?.endpoint)
+        assertEquals(key, parsedV2?.key)
+        assertEquals(inviteCode, parsedV2?.inviteCode)
 
         assertNull(parseRelaySetupBundle("not-a-bundle"))
         val badToken = """{"endpoint":"https://hinge-relay-demo.example.workers.dev","key":"$key","adminToken":"123"}"""
         assertNull(parseRelaySetupBundle("hinge-relay-setup://v1/" + RelayCrypto.encode(badToken.toByteArray(Charsets.UTF_8))))
+        val badInvite = """{"endpoint":"https://hinge-relay-demo.example.workers.dev","key":"$key","inviteCode":"short"}"""
+        assertNull(parseRelaySetupBundle("hinge-relay-setup://v2/" + RelayCrypto.encode(badInvite.toByteArray(Charsets.UTF_8))))
     }
 
     @Test

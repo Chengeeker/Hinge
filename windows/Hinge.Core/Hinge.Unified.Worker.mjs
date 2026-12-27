@@ -2148,7 +2148,7 @@ var bodyLimit = (options) => {
 };
 
 // src/lib/validation.ts
-var RELAY_VERSION = "3.0.0";
+var RELAY_VERSION = "3.1.0";
 var API_VERSION = 1;
 var CONFIG_SCHEMA_VERSION = 1;
 var PART_SIZE = 8 * 1024 * 1024;
@@ -2274,6 +2274,8 @@ var blobKey = (receiver, id) => `blobs/${receiver}/${id}.bin`;
 var inboxKey = (receiver, id) => `inbox/${receiver}/${id}.json`;
 var receiptKey = (sender, id) => `receipts/${sender}/${id}.json`;
 var acknowledgementKey = (receiver, id) => `acknowledgements/${receiver}/${id}.json`;
+var inviteKey = (hash) => `invites/${hash}.json`;
+var inviteUsedKey = (hash) => `inviteused/${hash}.json`;
 async function readJson(env, key) {
   const object = await env.BUCKET.get(key);
   if (!object) return null;
@@ -2463,7 +2465,7 @@ async function cleanupExpired(env) {
   const prior = await readJson(env, progressKey);
   const progress = {};
   let failed = false;
-  for (const prefix of ["inbox/", "transfers/", "receipts/", "acknowledgements/", "clipboard/", claims]) {
+  for (const prefix of ["inbox/", "transfers/", "receipts/", "acknowledgements/", "invites/", "inviteused/", "clipboard/", claims]) {
     try {
       const listed = await env.BUCKET.list({
         prefix,
@@ -2475,7 +2477,12 @@ async function cleanupExpired(env) {
         try {
           if (prefix === "inbox/") await expireInbox(env, key, now);
           else if (prefix === "transfers/") await expireTransfer(env, key, now);
-          else if (prefix === "clipboard/" || prefix === claims) {
+          else if (prefix === "invites/" || prefix === "inviteused/") {
+            const stored = await readJson(env, key);
+            if (!stored || !Number.isFinite(stored.expiresAt) || Number(stored.expiresAt) <= now) {
+              await env.BUCKET.delete(key);
+            }
+          } else if (prefix === "clipboard/" || prefix === claims) {
             const age = prefix === claims ? 120 : 3600;
             if (uploaded.getTime() <= (now - age) * 1e3) await env.BUCKET.delete(key);
           } else {
@@ -2521,6 +2528,8 @@ var jsonLimit = (maxSize) => bodyLimit({
 });
 var smallBody = jsonLimit(16 * 1024);
 app.use("/v1/register", smallBody);
+app.use("/v1/register/invite", smallBody);
+app.use("/v1/invites", smallBody);
 app.use("/v1/transfers", smallBody);
 app.use("/v1/transfers/:transferId/complete", jsonLimit(4 * 1024 * 1024));
 app.onError((cause, c) => {
@@ -2531,7 +2540,7 @@ app.onError((cause, c) => {
   return error(c, "relay operation failed", 500);
 });
 app.get("/v1/health", (c) => {
-  const capabilities = c.env.RELAY_CAPABILITIES ? c.env.RELAY_CAPABILITIES.split(",").map((s) => s.trim()).filter(Boolean) : c.env.HUB ? ["files-v1", "presence-v1", "signal-v1", "desktop-v1"] : ["files-v1"];
+  const capabilities = c.env.RELAY_CAPABILITIES ? c.env.RELAY_CAPABILITIES.split(",").map((s) => s.trim()).filter(Boolean) : c.env.HUB ? ["files-v1", "presence-v1", "signal-v1", "desktop-v1", "invite-v1"] : ["files-v1", "invite-v1"];
   return json(c, {
     service: "hinge-relay",
     relayVersion: RELAY_VERSION,
@@ -2565,6 +2574,25 @@ app.post("/v1/maintenance/cleanup", async (c) => {
   await cleanupExpired(c.env);
   return json(c, { ok: true });
 });
+async function registerNewDevice(c, body) {
+  const relayDeviceId = body?.relayDeviceId;
+  if (!isSafeId(relayDeviceId)) return error(c, "invalid relayDeviceId", 422);
+  const now = Math.floor(Date.now() / 1e3);
+  const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = base64Url(tokenBytes);
+  const record = {
+    version: 1,
+    relayDeviceId,
+    tokenHash: await sha256Hex(token),
+    name: safeName(body.name, "Hinge device"),
+    platform: safeName(body.platform, "unknown"),
+    clientVersion: safeName(body.clientVersion, "unknown"),
+    registeredAt: now,
+    lastSeen: now
+  };
+  await writeJson(c.env, deviceKey(relayDeviceId), record);
+  return json(c, { relayDeviceId, deviceToken: token, apiVersion: API_VERSION });
+}
 app.post("/v1/register", async (c) => {
   const adminAuth = verifyAdminToken(c.req.raw, c.env);
   if (adminAuth === "not_configured") {
@@ -2585,23 +2613,60 @@ app.post("/v1/register", async (c) => {
   } catch {
     return error(c, "invalid JSON body", 400);
   }
-  const relayDeviceId = body?.relayDeviceId;
-  if (!isSafeId(relayDeviceId)) return error(c, "invalid relayDeviceId", 422);
+  return registerNewDevice(c, body);
+});
+app.post("/v1/invites", async (c) => {
+  const issuer = await authenticateDevice(c.req.raw, c.env);
+  if (!issuer) return error(c, "device authentication failed", 401);
+  let body = {};
+  try {
+    const raw2 = await c.req.text();
+    if (raw2.trim().length > 0) body = JSON.parse(raw2);
+  } catch {
+    return error(c, "invalid JSON body", 400);
+  }
+  const requested = typeof body.ttlSeconds === "number" && Number.isFinite(body.ttlSeconds) ? Math.floor(body.ttlSeconds) : 600;
+  const ttlSeconds = Math.min(Math.max(requested, 60), 1800);
   const now = Math.floor(Date.now() / 1e3);
-  const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
-  const token = base64Url(tokenBytes);
-  const record = {
+  const expiresAt = now + ttlSeconds;
+  const inviteCode = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const hash = await sha256Hex(inviteCode);
+  await writeJson(c.env, inviteKey(hash), {
     version: 1,
-    relayDeviceId,
-    tokenHash: await sha256Hex(token),
-    name: safeName(body.name, "Hinge device"),
-    platform: safeName(body.platform, "unknown"),
-    clientVersion: safeName(body.clientVersion, "unknown"),
-    registeredAt: now,
-    lastSeen: now
-  };
-  await writeJson(c.env, deviceKey(relayDeviceId), record);
-  return json(c, { relayDeviceId, deviceToken: token, apiVersion: API_VERSION });
+    createdBy: issuer.relayDeviceId,
+    createdAt: now,
+    expiresAt
+  });
+  return json(c, { inviteCode, expiresAt });
+});
+app.post("/v1/register/invite", async (c) => {
+  const inviteCode = bearerToken(c.req.raw);
+  if (!inviteCode || inviteCode.length < 32 || inviteCode.length > 128) {
+    return json(c, { error: "Invite code is missing or invalid.", code: "invite_invalid" }, 401);
+  }
+  let body;
+  try {
+    body = await c.req.json();
+  } catch {
+    return error(c, "invalid JSON body", 400);
+  }
+  if (!isSafeId(body?.relayDeviceId)) return error(c, "invalid relayDeviceId", 422);
+  const hash = await sha256Hex(inviteCode);
+  const invite = await readJson(c.env, inviteKey(hash));
+  if (!invite || invite.version !== 1 || !Number.isFinite(invite.expiresAt)) {
+    return json(c, { error: "Invite code not found or already used.", code: "invite_invalid" }, 401);
+  }
+  const now = Math.floor(Date.now() / 1e3);
+  if (invite.expiresAt <= now) {
+    await c.env.BUCKET.delete(inviteKey(hash));
+    return json(c, { error: "Invite code has expired. Generate a new authorization code on an already-registered device.", code: "invite_expired" }, 410);
+  }
+  const claimed = await insertJson(c.env, inviteUsedKey(hash), { usedAt: now, expiresAt: invite.expiresAt });
+  if (!claimed) {
+    return json(c, { error: "Invite code has already been used.", code: "invite_used" }, 409);
+  }
+  await c.env.BUCKET.delete(inviteKey(hash));
+  return registerNewDevice(c, body);
 });
 app.get("/v1/devices/:relayDeviceId", async (c) => {
   const sender = await authenticateDevice(c.req.raw, c.env);

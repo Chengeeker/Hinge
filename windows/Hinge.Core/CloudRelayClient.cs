@@ -95,6 +95,60 @@ public sealed class CloudRelayClient : IDisposable
         return new CloudRelayCredentials(returnedId, token);
     }
 
+    public async Task<CloudRelayInvite> CreateInviteAsync(
+        CloudRelaySettings settings,
+        string localHingeDeviceId,
+        int ttlSeconds = 600,
+        CancellationToken cancellationToken = default)
+    {
+        string issuerRelay = CloudRelayCrypto.ComputeRelayDeviceId(
+            settings.RelayEncryptionKey,
+            localHingeDeviceId);
+        using var response = await SendAuthenticatedAsync(
+            HttpMethod.Post,
+            settings,
+            issuerRelay,
+            "/v1/invites",
+            JsonContent.Create(new { ttlSeconds }, options: JsonOptions),
+            cancellationToken);
+        using var document = await ReadJsonOrThrowAsync(response);
+        string inviteCode = RequiredString(document.RootElement, "inviteCode");
+        long expiresAt = document.RootElement.TryGetProperty("expiresAt", out var exp) && exp.TryGetInt64(out var val)
+            ? val : DateTimeOffset.UtcNow.ToUnixTimeSeconds() + ttlSeconds;
+        return new CloudRelayInvite(inviteCode, expiresAt);
+    }
+
+    public async Task<CloudRelayCredentials> RegisterWithInviteAsync(
+        string endpoint,
+        string inviteCode,
+        string relayDeviceId,
+        string deviceName,
+        string platform,
+        string clientVersion,
+        CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            BuildUri(endpoint, "/v1/register/invite"));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", inviteCode.Trim());
+        request.Content = JsonContent.Create(new
+        {
+            relayDeviceId,
+            name = deviceName,
+            platform,
+            clientVersion,
+        }, options: JsonOptions);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        using var response = await _httpClient.SendAsync(request, timeout.Token);
+        using var document = await ReadJsonOrThrowAsync(response);
+        string token = RequiredString(document.RootElement, "deviceToken");
+        string returnedId = RequiredString(document.RootElement, "relayDeviceId");
+        if (relayDeviceId != returnedId)
+            throw new InvalidDataException("服务返回的注册身份不一致。");
+        return new CloudRelayCredentials(returnedId, token);
+    }
+
     public async Task<bool> IsPeerRegisteredAsync(
         CloudRelaySettings settings,
         string localHingeDeviceId,

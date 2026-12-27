@@ -156,7 +156,8 @@ Hinge Relay 3.0 将原异步文件中转（API v1）与公网桌面远控合为�
 - **实时状态与信令（`GET /v1/presence`，WebSocket 升级）**：沿用 `Authorization: Bearer <deviceToken>` 与 `X-Hinge-Relay-Device`。载荷使用独立密钥 `HMAC-SHA256(RelayEncryptionKey, "Hinge-Relay-Presence-v1")` 与 AES-256-GCM 端到端加密，线格式为 `v1.<base64url(nonce12 || ciphertext || tag16)>`，AAD 为 `Hinge-Relay-Presence-v1|<senderRelayDeviceId>|<kind>`。支持 `presence`、`subscribe`、`query`、`signal`（如文件上传完成后发送 `inbox_hint` 触发接收端立即拉取）与 `"ping"` / `"pong"` 保活。HTTP 兜底 `GET /v1/presence?peers=id1,id2`。
 - **统一桌面隧道**：`GET /v1/desktop/host` 与 `GET /v1/desktop/phone?target=<hostRelayDeviceId>` 复用设备令牌鉴权；旧版 `/v1/host` 与 `/v1/phone`（`HOST_KEY`/`PHONE_KEY`）保持兼容。
 - **三态可达性**：客户端将对端状态区分为 `LAN_CONNECTED`（局域网已连接）、`RELAY_ONLINE`（公网在线 · 未连局域网）、`OFFLINE`（离线或休眠）。
-- **一键部署**：Windows 客户端内置 `Hinge.Unified.Worker.mjs`，通过 Cloudflare REST API 自动创建私有 R2 存储桶、Durable Object `HingeRelayHub`、随机 `RELAY_ADMIN_TOKEN` Secret、每小时 Cron 并完成本机注册。
+- **一键部署**：Windows 客户端内置 `Hinge.Unified.Worker.mjs`（3.1.0），通过 Cloudflare REST API 自动创建私有 R2 存储桶、Durable Object `HingeRelayHub`、随机 `RELAY_ADMIN_TOKEN` Secret、每小时 Cron 并完成本机注册。
+- **对称一次性设备授权（`invite-v1`）**：任意已注册设备可通过 `POST /v1/invites` 生成 10 分钟有效、单次使用的随机授权码（服务端仅存哈希，原子标记 `inviteused/{hash}.json` 防重放），导出 `hinge-relay-setup://v2/...` 导入包。另一端点击「粘贴导入/授权包」即可直接调用 `POST /v1/register/invite` 完成注册，无需保存或传递 `RELAY_ADMIN_TOKEN`。
 
 ## 6. 变更检查清单
 

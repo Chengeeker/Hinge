@@ -31,6 +31,7 @@
                     <TextBlock Text="粘贴 Cloudflare 账户 ID/控制台地址和临时 API 令牌，自动创建私有 R2 存储桶、实时状态与远控服务（Durable Object）及每小时清理任务，并完成本机注册。无需 Fork 仓库或命令行。" FontSize="14" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <local:HandCursorButton x:Name="OneClickDeployCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.OneClickDeployCloudRelayButton" Style="{StaticResource HingeM3FilledButtonStyle}" Content="一键部署到 Cloudflare" />
+                        <local:HandCursorButton x:Name="AuthorizePeerCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.AuthorizePeerCloudRelayButton" Content="授权新设备" />
                     </StackPanel>
                     <ProgressBar x:Name="CloudRelayDeployProgressBar" IsIndeterminate="True" Visibility="Collapsed" />
                     <TextBlock x:Name="CloudRelayPresenceStatusText" Text="实时状态通道：未连接" FontSize="13" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
@@ -49,6 +50,7 @@
                         <local:HandCursorButton x:Name="CopyCloudRelayKeyButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.CopyCloudRelayKeyButton" Content="复制密钥" />
                         <local:HandCursorButton x:Name="SaveCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.SaveCloudRelayButton" Content="保存配置" />
                         <local:HandCursorButton x:Name="RegisterCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.RegisterCloudRelayButton" Content="注册此设备" />
+                        <local:HandCursorButton x:Name="PasteInviteCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.PasteInviteCloudRelayButton" Content="粘贴授权包" />
                         <local:HandCursorButton x:Name="TestCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.TestCloudRelayButton" Content="测试连接" />
                     </StackPanel>
                     <TextBlock x:Name="CloudRelayStatusText" Text="未配置 Cloud Relay" FontSize="14" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />

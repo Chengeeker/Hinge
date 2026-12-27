@@ -53,14 +53,16 @@ internal class RelayRequest(
     val relayId: String?,
     val binary: Boolean,
     val limit: Int,
+    val connectTimeoutMs: Int = 15_000,
+    val readTimeoutMs: Int = 60_000,
 ) {
     fun execute(): ByteArray {
         val connection = url.openConnection() as HttpURLConnection
         try {
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 60_000
+            connection.connectTimeout = connectTimeoutMs
+            connection.readTimeout = readTimeoutMs
             if (token.isNotBlank()) connection.setRequestProperty("Authorization", "Bearer ${token.trim()}")
             if (relayId != null) connection.setRequestProperty("X-Hinge-Relay-Device", relayId)
             if (body != null) {
@@ -111,9 +113,16 @@ internal class Relay(
         identify: Boolean = true,
         binary: Boolean = false,
         limit: Int = 1024 * 1024,
+        retry: Boolean = true,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 60_000,
     ): ByteArray = withContext(Dispatchers.IO) {
-        val request = RelayRequest(URI(endpoint + path).toURL(), method, body, token, if (identify) local else null, binary, limit)
-        if (path == "/v1/register") exchange(request) else relayRetry { exchange(request) }
+        val request = RelayRequest(
+            URI(endpoint + path).toURL(), method, body, token, if (identify) local else null,
+            binary, limit, connectTimeoutMs, readTimeoutMs,
+        )
+        if (!retry || path == "/v1/register" || path == "/v1/register/invite" || path == "/v1/invites") exchange(request)
+        else relayRetry { exchange(request) }
     }
 
     suspend fun json(method: String, path: String, body: Map<String, Any?>? = null): Map<String, Any?> {
@@ -121,13 +130,36 @@ internal class Relay(
         return JSONObject(String(request(method, path, payload, limit = 4 * 1024 * 1024))).toMap()
     }
 
-    suspend fun health() = parseRelayHealth(request("GET", "/v1/health", token = "", identify = false, limit = 16 * 1024))
+    suspend fun health(fast: Boolean = false) = parseRelayHealth(
+        request(
+            "GET", "/v1/health", token = "", identify = false, limit = 16 * 1024,
+            retry = !fast,
+            connectTimeoutMs = if (fast) 8_000 else 15_000,
+            readTimeoutMs = if (fast) 12_000 else 60_000,
+        )
+    )
 
     suspend fun register(admin: String): String {
         require(admin.isNotBlank()) { "请输入管理员 Token" }
-        health()
+        health(fast = true)
         val data = mapOf("relayDeviceId" to local, "name" to device.text("name"), "platform" to "android", "clientVersion" to BuildConfig.VERSION_NAME)
-        val result = JSONObject(String(request("POST", "/v1/register", JSONObject(data).toString().toByteArray(), admin, false)))
+        val result = JSONObject(String(request("POST", "/v1/register", JSONObject(data).toString().toByteArray(), admin, false, retry = false, connectTimeoutMs = 8_000, readTimeoutMs = 15_000)))
+        require(result.getString("relayDeviceId") == local && result.getInt("apiVersion") == 1)
+        return result.getString("deviceToken").also { require(it.isNotBlank()) }
+    }
+
+    suspend fun createInvite(ttlSeconds: Int = 600): Pair<String, Long> {
+        val payload = JSONObject(mapOf("ttlSeconds" to ttlSeconds)).toString().toByteArray()
+        val result = JSONObject(String(request("POST", "/v1/invites", payload, retry = false, connectTimeoutMs = 8_000, readTimeoutMs = 15_000)))
+        val code = result.getString("inviteCode").also { require(it.isNotBlank()) }
+        val expiresAt = result.optLong("expiresAt", System.currentTimeMillis() / 1000 + ttlSeconds)
+        return code to expiresAt
+    }
+
+    suspend fun registerWithInvite(inviteCode: String): String {
+        require(inviteCode.isNotBlank()) { "授权码无效" }
+        val data = mapOf("relayDeviceId" to local, "name" to device.text("name"), "platform" to "android", "clientVersion" to BuildConfig.VERSION_NAME)
+        val result = JSONObject(String(request("POST", "/v1/register/invite", JSONObject(data).toString().toByteArray(), inviteCode.trim(), false, retry = false, connectTimeoutMs = 8_000, readTimeoutMs = 15_000)))
         require(result.getString("relayDeviceId") == local && result.getInt("apiVersion") == 1)
         return result.getString("deviceToken").also { require(it.isNotBlank()) }
     }

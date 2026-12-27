@@ -666,7 +666,7 @@ private fun AddWindowsAppSheet(
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
                 placeholder = { Text("搜索电脑应用") },
-                singleLine = true,
+                maxLines = 1,
             )
             when {
                 loading -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {

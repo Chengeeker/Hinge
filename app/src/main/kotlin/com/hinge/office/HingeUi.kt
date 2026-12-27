@@ -80,7 +80,7 @@ fun MainActivity.setComposeContent() = setContent {
         LocalOverscrollFactory provides null,
     ) {
         MaterialTheme(colorScheme = scheme, typography = hingeTypography(model.settings.number("fontWeightLevel").toInt(), scheme, if (model.settings["customFontWeight"] as? Boolean ?: (model.settings.number("fontWeightLevel").toInt() != 0)) model.settings.number("fontWeightDelta", hingeLegacyWeightDelta(model.settings.number("fontWeightLevel").toInt()).toLong()).toInt().coerceIn(-300, 300) else 0)) {
-            Surface(Modifier.fillMaxSize(), color = scheme.surface, contentColor = scheme.onSurface) {
+            Surface(Modifier.fillMaxSize().observeHingeInteractiveTap(model.activity::markInteractiveTap), color = scheme.surface, contentColor = scheme.onSurface) {
                 ProvideTextStyle(MaterialTheme.typography.bodyMedium, content)
             }
         }
@@ -122,6 +122,11 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     var photoAlbum by remember { mutableStateOf<Map<String, Any?>?>(null) }
     var photoSearchOpen by remember { mutableStateOf(false) }
     var photoSearchQuery by remember { mutableStateOf("") }
+    var activeGallery by remember { mutableStateOf<PhotoGalleryRequest?>(null) }
+    DisposableEffect(activeGallery != null) {
+        model.activity.galleryActive = activeGallery != null
+        onDispose { model.activity.galleryActive = false }
+    }
     val noteList = rememberSaveable(saver = WorkspaceListState.Saver) { WorkspaceListState() }
     val taskList = rememberSaveable(saver = WorkspaceListState.Saver) { WorkspaceListState() }
     val workspace = remember(model, noteList, taskList) { WorkspaceSession(model, noteList, taskList) }
@@ -171,6 +176,12 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
 
     fun openEmbedded(target: String, destinationTab: Int, nextMotion: PageMotion) {
         if (page == target && tab == destinationTab) return
+        if (page == "相册" && target != "相册") {
+            photoAlbum = null
+            photoSearchOpen = false
+            photoSearchQuery = ""
+            activeGallery = null
+        }
         motion = nextMotion
         tabDirection = if (destinationTab < tab) -1 else 1
         layer += if (nextMotion == PageMotion.Back) -1 else 1
@@ -258,12 +269,24 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     }
 
     fun backEmbedded() {
-        if (page !in rootTabs) openEmbedded(rootTabs[tab], tab, PageMotion.Back)
-        else if (page != "首页") openEmbedded("首页", 0, PageMotion.Back)
-        else model.run { model.api.call("moveTaskToBack") }
+        when {
+            page == "相册" && photoSearchOpen -> {
+                photoSearchOpen = false
+                photoSearchQuery = ""
+            }
+            page == "相册" && photoAlbum != null -> {
+                photoAlbum = null
+                photoSearchOpen = false
+                photoSearchQuery = ""
+            }
+            page !in rootTabs -> openEmbedded(rootTabs[tab], tab, PageMotion.Back)
+            page != "首页" -> openEmbedded("首页", 0, PageMotion.Back)
+            else -> model.run { model.api.call("moveTaskToBack") }
+        }
     }
 
-    BackHandler(enabled = !overlayPresent) { backEmbedded() }
+    val hideBottomBar = activeGallery != null || (basePage == "相册" && photoAlbum != null)
+    BackHandler(enabled = !overlayPresent && activeGallery == null) { backEmbedded() }
     val backdrop = rememberGlassBackdrop()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val listWidth = if (panes != null) maxWidth - (maxWidth - panes.listWidth) * reveal else maxWidth
@@ -272,9 +295,21 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             LocalSelectedPane provides front.takeIf { split && visibleRoutes.isNotEmpty() }) {
         Box(Modifier.width(listWidth).fillMaxHeight().clipToBounds()) {
             Scaffold(
-                modifier = if ((overlayPresent || workspace.editing != null) && !split) Modifier.clearAndSetSemantics {} else Modifier,
+                modifier = if (((overlayPresent || workspace.editing != null) && !split) || activeGallery != null) Modifier.clearAndSetSemantics {} else Modifier,
                 topBar = {
-                    HingePageBar(basePage, back = if (basePage in rootTabs) null else ({ backEmbedded() })) {
+                    HingeAlbumAwareTopBar(
+                        page = basePage,
+                        albumName = if (basePage == "相册") photoAlbum?.text("name").orEmpty() else "",
+                        searchOpen = basePage == "相册" && photoAlbum != null && photoSearchOpen,
+                        searchQuery = photoSearchQuery,
+                        back = if (basePage in rootTabs) null else ({ backEmbedded() }),
+                        onOpenSearch = { photoSearchOpen = true },
+                        onCloseSearch = {
+                            photoSearchOpen = false
+                            photoSearchQuery = ""
+                        },
+                        onSearchQueryChange = { photoSearchQuery = it },
+                    ) {
                         when (basePage) {
                             "笔记", "待办" -> IconButton(onClick = { noteAction++ }) {
                                 HIcon("Symbols.add_rounded", if (page == "笔记") "新建笔记" else "新建待办")
@@ -287,7 +322,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                     }
                 },
                 bottomBar = {
-                    if (!floating) NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    if (!floating && !hideBottomBar) NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         rootTabs.forEachIndexed { index, label ->
                             NavigationBarItem(selected = tab == index, onClick = { selectTab(index) },
                                 icon = { HIcon(listOf("Symbols.home_rounded", "Symbols.workspaces_rounded",
@@ -341,17 +376,19 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                             photoAlbum = next
                                             photoSearchOpen = false
                                             photoSearchQuery = ""
+                                            activeGallery = null
                                         },
                                         onCloseSearch = {
                                             photoSearchOpen = false
                                             photoSearchQuery = ""
                                         },
+                                        onGalleryChange = { activeGallery = it },
                                     )
                                 }
                             }
                         }
                     }
-                    if (floating) FloatingNavigation(model, tab, tabBacking, ::selectTab, rootVisible, Modifier.align(Alignment.BottomCenter))
+                    if (floating && !hideBottomBar) FloatingNavigation(model, tab, tabBacking, ::selectTab, rootVisible, Modifier.align(Alignment.BottomCenter))
                 }
             }
         }
@@ -361,11 +398,11 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             if (routes.isNotEmpty()) closeRoute(route)
             else if (page == route) backEmbedded()
         }
-        BackHandler(enabled = overlayPresent) {
+        BackHandler(enabled = overlayPresent && activeGallery == null) {
             if (!movingRoute) visibleRoutes.lastOrNull()?.let(::dismiss)
         }
         val detail = Modifier.align(Alignment.CenterEnd).width(rightWidth).fillMaxHeight()
-        Box(if (workspace.editing != null) detail.clearAndSetSemantics {} else detail) {
+        Box(if (workspace.editing != null || activeGallery != null) detail.clearAndSetSemantics {} else detail) {
             HingeRouteOverlay(routeTransition, rtl, reducedMotion) { route, active ->
                 if (route in embeddedPages) {
                     val activeAlbumName = if (route == "相册") photoAlbum?.text("name").orEmpty() else ""
@@ -384,55 +421,23 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                         }
                     }
                     Scaffold(topBar = {
-                        if (route == "相册" && photoAlbum != null && photoSearchOpen) {
-                            TopAppBar(
-                                expandedHeight = 56.dp,
-                                navigationIcon = {
-                                    IconButton(onClick = {
-                                        photoSearchOpen = false
-                                        photoSearchQuery = ""
-                                    }) { HIcon("Symbols.arrow_back_rounded", "关闭搜索") }
-                                },
-                                title = {
-                                    val focus = remember { FocusRequester() }
-                                    LaunchedEffect(Unit) { focus.requestFocus() }
-                                    androidx.compose.foundation.text.BasicTextField(
-                                        value = photoSearchQuery,
-                                        onValueChange = { photoSearchQuery = it },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.titleMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                                        decorationBox = { inner ->
-                                            Box(contentAlignment = Alignment.CenterStart) {
-                                                if (photoSearchQuery.isEmpty()) {
-                                                    Text("搜索文件名", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                                inner()
-                                            }
-                                        },
-                                    )
-                                },
-                                actions = {
-                                    if (photoSearchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { photoSearchQuery = "" }) { HIcon("Symbols.close_rounded", "清空") }
-                                    }
-                                    Spacer(Modifier.width(8.dp))
-                                },
-                                colors = TopAppBarDefaults.topAppBarColors(
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    scrolledContainerColor = MaterialTheme.colorScheme.surface,
-                                ),
-                            )
-                        } else {
-                            HingePageBar(if (activeAlbumName.isNotEmpty()) activeAlbumName else route, handleBack) {
-                                if (route == "笔记" || route == "待办") {
-                                    IconButton(onClick = { noteAction++ }) { HIcon("Symbols.add_rounded", "新建$route") }
-                                } else if (route == "已连接的机型" || route == "连接设备") {
-                                    IconButton(onClick = { model.refreshDiscovery() }) { HIcon("Symbols.refresh_rounded", "刷新设备发现") }
-                                } else if (route == "相册" && photoAlbum != null) {
-                                    IconButton(onClick = { photoSearchOpen = true }) { HIcon("Symbols.search_rounded", "搜索文件名") }
-                                }
+                        HingeAlbumAwareTopBar(
+                            page = route,
+                            albumName = activeAlbumName,
+                            searchOpen = route == "相册" && photoAlbum != null && photoSearchOpen,
+                            searchQuery = photoSearchQuery,
+                            back = handleBack,
+                            onOpenSearch = { photoSearchOpen = true },
+                            onCloseSearch = {
+                                photoSearchOpen = false
+                                photoSearchQuery = ""
+                            },
+                            onSearchQueryChange = { photoSearchQuery = it },
+                        ) {
+                            if (route == "笔记" || route == "待办") {
+                                IconButton(onClick = { noteAction++ }) { HIcon("Symbols.add_rounded", "新建$route") }
+                            } else if (route == "已连接的机型" || route == "连接设备") {
+                                IconButton(onClick = { model.refreshDiscovery() }) { HIcon("Symbols.refresh_rounded", "刷新设备发现") }
                             }
                         }
                     }) { padding ->
@@ -450,11 +455,13 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                         photoAlbum = next
                                         photoSearchOpen = false
                                         photoSearchQuery = ""
+                                        activeGallery = null
                                     },
                                     onCloseSearch = {
                                         photoSearchOpen = false
                                         photoSearchQuery = ""
                                     },
+                                    onGalleryChange = { activeGallery = it },
                                 )
                             }
                         }
@@ -467,10 +474,10 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         val density = androidx.compose.ui.platform.LocalDensity.current
         val ime = WindowInsets.ime
         val nav = WindowInsets.navigationBars
-        val capsuleVisible = workspace.editing == null && !overlayPresent && floating && ime.getBottom(density) == 0
+        val capsuleVisible = workspace.editing == null && !overlayPresent && floating && !hideBottomBar && ime.getBottom(density) == 0
         val bottom = when {
             capsuleVisible -> (if (nav.getBottom(density) > 0) 6.dp else 14.dp) + 76.dp
-            workspace.editing == null && !overlayPresent && !floating -> 80.dp
+            workspace.editing == null && !overlayPresent && !floating && !hideBottomBar -> 80.dp
             else -> 0.dp
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter)
@@ -482,6 +489,33 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
             ) {
                 Text(data.visuals.message, Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.inverseOnSurface)
+            }
+        }
+        // 1:1 Lucent Player fullscreen photo viewer overlay at root level (covers TopAppBar & bottom bar).
+        activeGallery?.let { request ->
+            val lucentStyle = remember(model.settings["useLiquidGlass"]) {
+                dev.chengeeker.lucent.LucentStyle(
+                    glass = model.settings["useLiquidGlass"] == true,
+                    translucent = false,
+                    motion = true,
+                    haptics = model.settings["hapticFeedbackEnabled"] != false,
+                )
+            }
+            CompositionLocalProvider(
+                dev.chengeeker.lucent.LocalLucentStyle provides lucentStyle,
+                dev.chengeeker.lucent.review.LocalReviewHapticsEnabled provides { model.settings["hapticFeedbackEnabled"] != false },
+            ) {
+                key(request.start, request.media.firstOrNull()?.url, request.media.size) {
+                    dev.chengeeker.lucent.review.ReviewGallery(
+                        media = request.media,
+                        start = request.start,
+                        sources = request.sources,
+                        onClose = request.onClose,
+                        photoMenu = request.photoMenu,
+                        photoDetails = request.photoDetails,
+                        photoActions = request.photoActions,
+                    )
+                }
             }
         }
     }
@@ -547,6 +581,65 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         "存储路径"->StorageDialog(model){settingsDialog=""}
         "栖历日历"->QiliSettingsDialog(model){settingsDialog=""}
         "关于"->AboutDialog(model){settingsDialog=""}
+    }
+}
+
+@Composable
+private fun HingeAlbumAwareTopBar(
+    page: String,
+    albumName: String,
+    searchOpen: Boolean,
+    searchQuery: String,
+    back: (() -> Unit)?,
+    onOpenSearch: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    if (page == "相册" && albumName.isNotEmpty() && searchOpen) {
+        TopAppBar(
+            expandedHeight = 56.dp,
+            navigationIcon = {
+                IconButton(onClick = onCloseSearch) { HIcon("Symbols.arrow_back_rounded", "关闭搜索") }
+            },
+            title = {
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { focus.requestFocus() }
+                androidx.compose.foundation.text.BasicTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.titleMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (searchQuery.isEmpty()) {
+                                Text("搜索文件名", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            inner()
+                        }
+                    },
+                )
+            },
+            actions = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchQueryChange("") }) { HIcon("Symbols.close_rounded", "清空") }
+                }
+                Spacer(Modifier.width(8.dp))
+            },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                scrolledContainerColor = MaterialTheme.colorScheme.surface,
+            ),
+        )
+    } else {
+        HingePageBar(if (page == "相册" && albumName.isNotEmpty()) albumName else page, back) {
+            if (page == "相册" && albumName.isNotEmpty()) {
+                IconButton(onClick = onOpenSearch) { HIcon("Symbols.search_rounded", "搜索文件名") }
+            }
+            actions()
+        }
     }
 }
 

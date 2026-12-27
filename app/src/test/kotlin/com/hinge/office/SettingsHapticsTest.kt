@@ -61,7 +61,9 @@ class SettingsHapticsTest {
         contentView = LocalView.current
         ProvideHingeTapFeedback({ compose.activity.feedbackEnabled }, compose.activity.taps::componentFeedback) {
             MaterialTheme { androidx.compose.runtime.CompositionLocalProvider(LocalRippleConfiguration provides null) {
-                Surface(Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize().padding(top = 64.dp)) { content() } }
+                Surface(Modifier.fillMaxSize().observeHingeInteractiveTap(compose.activity.taps::markInteractive)) {
+                    Box(Modifier.fillMaxSize().padding(top = 64.dp)) { content() }
+                }
             } }
         }
     }
@@ -149,6 +151,17 @@ class SettingsHapticsTest {
         pulses.clear(); touch(compose.onNodeWithTag("ordinary"), drag = true)
         touch(compose.onNodeWithTag("ordinary"), cancel = true)
         assertEquals(2, clicks); assertTrue(pulses.isEmpty())
+    }
+
+    @Test fun blankSpaceTapProducesNoPulse() {
+        compose.setContent { Host {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.size(120.dp).testTag("blank"))
+            }
+        } }
+        pulses.clear()
+        touch(compose.onNodeWithTag("blank"))
+        assertTrue("Blank space tap must not vibrate", pulses.isEmpty())
     }
 
     @Test fun disabledFeedbackKeepsActionsAndDialogsWorkingWithoutPulses() {

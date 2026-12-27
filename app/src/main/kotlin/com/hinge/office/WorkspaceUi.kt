@@ -651,12 +651,23 @@ import kotlin.math.roundToInt
     }
 }
 
+internal class PhotoGalleryRequest(
+    val media: List<dev.chengeeker.lucent.review.GalleryMedia>,
+    val start: Int,
+    val sources: Map<Int, dev.chengeeker.lucent.review.GalleryOrigin>,
+    val onClose: () -> Unit,
+    val photoMenu: ((dev.chengeeker.lucent.review.GalleryMedia) -> List<dev.chengeeker.lucent.review.GalleryPhotoMenuItem>)?,
+    val photoDetails: (@Composable (dev.chengeeker.lucent.review.GalleryMedia, androidx.compose.foundation.lazy.LazyListState) -> Unit)?,
+    val photoActions: ((dev.chengeeker.lucent.review.GalleryMedia) -> dev.chengeeker.lucent.review.GalleryPhotoActions?)?,
+)
+
 @Composable fun OriginalPhotos(
     model: HingeModel,
     album: Map<String, Any?>? = null,
     searchQuery: String = "",
     onAlbumChange: (Map<String, Any?>?) -> Unit = {},
     onCloseSearch: () -> Unit = {},
+    onGalleryChange: (PhotoGalleryRequest?) -> Unit = {},
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var albums by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
@@ -830,6 +841,7 @@ import kotlin.math.roundToInt
                                             .height((width / ratio(row)).dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                            .graphicsLayer { alpha = if (origin.covered) 0f else 1f }
                                             .onGloballyPositioned { coords -> origin.coordinates = coords }
                                             .clickable {
                                                 galleryOriginIndex = index
@@ -858,99 +870,100 @@ import kotlin.math.roundToInt
         }
     }
 
-    // 1:1 Lucent Player photo viewer (ReviewGallery + GalleryQuickActions + GalleryPhotoMenu + HingePhotoProperties).
-    val currentGalleryIndex = galleryIndex
-    if (currentGalleryIndex != null && photos.isNotEmpty()) {
-        val mediaList = remember(photos) {
-            photos.map { row ->
-                val uri = row.text("uri")
-                val name = row.text("name")
-                val w = row.number("width").toInt()
-                val h = row.number("height").toInt()
-                dev.chengeeker.lucent.review.GalleryMedia(
-                    url = uri,
-                    preview = uri,
-                    width = w,
-                    height = h,
-                    long = w > 0 && h.toFloat() / w > 2f,
-                    gif = name.endsWith(".gif", ignoreCase = true),
-                    description = name,
-                    sourceVersion = row.number("dateModified").toString(),
-                )
-            }
-        }
-        val lucentStyle = remember(model.settings["useLiquidGlass"]) {
-            dev.chengeeker.lucent.LucentStyle(
-                glass = model.settings["useLiquidGlass"] == true,
-                translucent = false,
-                motion = true,
-                haptics = true,
+    // Hoist 1:1 Lucent Player photo viewer to the root overlay in HingeUi.kt so TopAppBar and bottom bar are covered.
+    val latestPhotos by rememberUpdatedState(photos)
+    val latestAlbum by rememberUpdatedState(album)
+    val latestFavorites by rememberUpdatedState(favoriteUris)
+    val latestOnGalleryChange by rememberUpdatedState(onGalleryChange)
+    val mediaList = remember(photos) {
+        photos.map { row ->
+            val uri = row.text("uri")
+            val name = row.text("name")
+            val w = row.number("width").toInt()
+            val h = row.number("height").toInt()
+            dev.chengeeker.lucent.review.GalleryMedia(
+                url = uri,
+                preview = uri,
+                width = w,
+                height = h,
+                long = w > 0 && h.toFloat() / w > 2f,
+                gif = name.endsWith(".gif", ignoreCase = true),
+                description = name,
+                sourceVersion = row.number("dateModified").toString(),
             )
         }
-        CompositionLocalProvider(
-            dev.chengeeker.lucent.LocalLucentStyle provides lucentStyle,
-            dev.chengeeker.lucent.review.LocalReviewHapticsEnabled provides { true },
-        ) {
-            dev.chengeeker.lucent.review.ReviewGallery(
-                media = mediaList,
-                start = currentGalleryIndex.coerceIn(mediaList.indices),
-                sources = origins,
-                onClose = { galleryIndex = null },
-                photoMenu = { photo ->
-                    val uri = photo.url
-                    listOf(
-                        dev.chengeeker.lucent.review.GalleryPhotoMenuItem("通过 Hinge 发送") {
-                            model.phone.prepare(listOf(android.net.Uri.parse(uri)), external = false)
-                            galleryIndex = null
-                        },
-                        dev.chengeeker.lucent.review.GalleryPhotoMenuItem("用其他应用打开") {
-                            runCatching {
-                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                                    setDataAndType(android.net.Uri.parse(uri), "image/*")
-                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(intent)
-                            }
-                        },
-                    )
-                },
-                photoDetails = { photo, listState ->
-                    val row = remember(photo.url, photos) { photos.firstOrNull { it.text("uri") == photo.url } }
-                    if (row != null) {
-                        HingePhotoProperties(row, album?.text("name").orEmpty(), Modifier.fillMaxSize(), listState = listState)
-                    }
-                },
-                photoActions = { photo ->
-                    val row = photos.firstOrNull { it.text("uri") == photo.url }
-                    if (row != null) {
-                        val uri = row.text("uri")
-                        val fav = uri in favoriteUris
-                        dev.chengeeker.lucent.review.GalleryPhotoActions(
-                            favorite = fav,
-                            share = {
+    }
+    DisposableEffect(Unit) {
+        onDispose { latestOnGalleryChange(null) }
+    }
+    LaunchedEffect(galleryIndex, mediaList) {
+        val currentGalleryIndex = galleryIndex
+        if (currentGalleryIndex != null && mediaList.isNotEmpty()) {
+            latestOnGalleryChange(
+                PhotoGalleryRequest(
+                    media = mediaList,
+                    start = currentGalleryIndex.coerceIn(mediaList.indices),
+                    sources = origins,
+                    onClose = { galleryIndex = null },
+                    photoMenu = { photo ->
+                        val uri = photo.url
+                        listOf(
+                            dev.chengeeker.lucent.review.GalleryPhotoMenuItem("通过 Hinge 发送") {
+                                model.phone.prepare(listOf(android.net.Uri.parse(uri)), external = false)
+                                galleryIndex = null
+                            },
+                            dev.chengeeker.lucent.review.GalleryPhotoMenuItem("用其他应用打开") {
                                 runCatching {
-                                    val parsed = android.net.Uri.parse(uri)
-                                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                        type = row.text("mimeType").ifBlank { "image/*" }
-                                        putExtra(android.content.Intent.EXTRA_STREAM, parsed)
-                                        clipData = android.content.ClipData.newUri(context.contentResolver, row.text("name"), parsed)
+                                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                        setDataAndType(android.net.Uri.parse(uri), "image/*")
                                         addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    context.startActivity(android.content.Intent.createChooser(send, null))
+                                    context.startActivity(intent)
                                 }
                             },
-                            toggleFavorite = {
-                                val next = if (fav) favoriteUris - uri else favoriteUris + uri
-                                favoriteUris = next
-                                favoritesPrefs.edit().putStringSet("uris", next).apply()
-                            },
-                            delete = {
-                                pendingDelete = row
-                            },
                         )
-                    } else null
-                },
+                    },
+                    photoDetails = { photo, listState ->
+                        val rows = latestPhotos
+                        val row = remember(photo.url, rows) { rows.firstOrNull { it.text("uri") == photo.url } }
+                        if (row != null) {
+                            HingePhotoProperties(row, latestAlbum?.text("name").orEmpty(), Modifier.fillMaxSize(), listState = listState)
+                        }
+                    },
+                    photoActions = { photo ->
+                        val row = latestPhotos.firstOrNull { it.text("uri") == photo.url }
+                        if (row != null) {
+                            val uri = row.text("uri")
+                            val fav = uri in latestFavorites
+                            dev.chengeeker.lucent.review.GalleryPhotoActions(
+                                favorite = fav,
+                                share = {
+                                    runCatching {
+                                        val parsed = android.net.Uri.parse(uri)
+                                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                            type = row.text("mimeType").ifBlank { "image/*" }
+                                            putExtra(android.content.Intent.EXTRA_STREAM, parsed)
+                                            clipData = android.content.ClipData.newUri(context.contentResolver, row.text("name"), parsed)
+                                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(android.content.Intent.createChooser(send, null))
+                                    }
+                                },
+                                toggleFavorite = {
+                                    val next = if (fav) latestFavorites - uri else latestFavorites + uri
+                                    favoriteUris = next
+                                    favoritesPrefs.edit().putStringSet("uris", next).apply()
+                                },
+                                delete = {
+                                    pendingDelete = row
+                                },
+                            )
+                        } else null
+                    },
+                ),
             )
+        } else {
+            latestOnGalleryChange(null)
         }
     }
 

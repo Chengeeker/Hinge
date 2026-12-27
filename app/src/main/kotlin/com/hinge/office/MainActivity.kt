@@ -225,9 +225,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private val tapHaptics = TapHaptics()
+    internal var galleryActive = false
 
     internal fun suppressTapFeedback() {
         tapHaptics.cancel()
+    }
+
+    internal fun markInteractiveTap() {
+        tapHaptics.markInteractive()
     }
 
     internal fun onGlassGestureStarted(longPress: Boolean) {
@@ -240,7 +245,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     internal fun componentTapFeedback(emit: () -> Unit) = tapHaptics.componentFeedback(emit)
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean =
-        tapHaptics.dispatchTouch(event, resources.displayMetrics.density, ::hapticFeedbackEnabled,
+        tapHaptics.dispatchTouch(event, resources.displayMetrics.density, { !galleryActive && hapticFeedbackEnabled() },
             { window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }) {
             super.dispatchTouchEvent(event)
         }

@@ -235,6 +235,7 @@ import java.security.SecureRandom
         val saved = remember { CloudflareDeployCredentialStore.load(model.activity) }
         var cfAccount by remember { mutableStateOf(saved.first) }
         var cfToken by remember { mutableStateOf(saved.second) }
+        var showCfToken by remember { mutableStateOf(false) }
         var rememberCreds by remember { mutableStateOf(true) }
         val ready = cfAccount.isNotBlank() && cfToken.isNotBlank()
         AlertDialog(
@@ -248,7 +249,33 @@ import java.security.SecureRandom
                         style = MaterialTheme.typography.bodySmall,
                     )
                     HingeTextField(cfAccount, { cfAccount = it }, label = { Text("账户 ID 或控制台地址") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
-                    HingeTextField(cfToken, { cfToken = it }, label = { Text("Cloudflare API 令牌") }, visualTransformation = PasswordVisualTransformation(), maxLines = 1, modifier = Modifier.fillMaxWidth())
+                    HingeTextField(
+                        cfToken,
+                        { cfToken = it },
+                        label = { Text("Cloudflare API 令牌") },
+                        visualTransformation = if (showCfToken) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            TextButton(onClick = { showCfToken = !showCfToken }) {
+                                Text(if (showCfToken) "隐藏" else "显示", style = MaterialTheme.typography.labelMedium)
+                            }
+                        },
+                        maxLines = if (showCfToken) 3 else 1,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (cfToken.isNotBlank()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = {
+                                copyText(model, cfToken)
+                                status = "已复制 Cloudflare API 令牌（请妥善保管）。"
+                            }) { Text("复制 API 令牌") }
+                            if (cfAccount.isNotBlank()) {
+                                TextButton(onClick = {
+                                    copyText(model, cfAccount)
+                                    status = "已复制 Cloudflare 账户 ID。"
+                                }) { Text("复制账户 ID") }
+                            }
+                        }
+                    }
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Checkbox(checked = rememberCreds, onCheckedChange = { rememberCreds = it })
                         Text("记住凭据（AndroidKeyStore 加密）", style = MaterialTheme.typography.bodySmall)

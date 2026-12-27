@@ -2521,8 +2521,48 @@ public sealed partial class MainWindow : Window
             Header = "Cloudflare API 令牌",
             MaxLength = 512,
             PlaceholderText = "需授权 Workers Scripts 编辑 + R2 Storage 编辑",
-            Password = savedApiToken
+            Password = savedApiToken,
+            PasswordRevealMode = PasswordRevealMode.Hidden,
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        var tokenRow = new Grid { ColumnSpacing = 8 };
+        tokenRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        tokenRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        tokenRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(tokenBox, 0);
+        var revealTokenButton = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE7B3", FontSize = 16 },
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Padding = new Thickness(10, 7, 10, 7)
+        };
+        ToolTipService.SetToolTip(revealTokenButton, "显示或隐藏 API 令牌");
+        revealTokenButton.Click += (_, _) =>
+        {
+            bool showing = tokenBox.PasswordRevealMode == PasswordRevealMode.Visible;
+            tokenBox.PasswordRevealMode = showing ? PasswordRevealMode.Hidden : PasswordRevealMode.Visible;
+            revealTokenButton.Content = new FontIcon { Glyph = showing ? "\uE7B3" : "\uED1A", FontSize = 16 };
+        };
+        Grid.SetColumn(revealTokenButton, 1);
+        var copyApiTokenBtn = new Button
+        {
+            Content = "复制",
+            VerticalAlignment = VerticalAlignment.Bottom,
+            IsEnabled = !string.IsNullOrEmpty(tokenBox.Password)
+        };
+        ToolTipService.SetToolTip(copyApiTokenBtn, "复制 API 令牌（请妥善保管，用完及时清理剪贴板）");
+        copyApiTokenBtn.Click += (_, _) =>
+        {
+            if (string.IsNullOrEmpty(tokenBox.Password)) return;
+            var pkg = new DataPackage();
+            pkg.SetText(tokenBox.Password);
+            Clipboard.SetContent(pkg);
+            page.Status.Text = "已复制 Cloudflare API 令牌（请妥善保管）。";
+        };
+        Grid.SetColumn(copyApiTokenBtn, 2);
+        tokenRow.Children.Add(tokenBox);
+        tokenRow.Children.Add(revealTokenButton);
+        tokenRow.Children.Add(copyApiTokenBtn);
         var rememberBox = new CheckBox
         {
             Content = "记住账户 ID 与 API 令牌（使用 Windows DPAPI 加密保存在本机）",
@@ -2565,7 +2605,7 @@ public sealed partial class MainWindow : Window
             NavigateUri = new Uri("https://dash.cloudflare.com/profile/api-tokens"),
             Padding = new Thickness(0, 2, 0, 2)
         });
-        panel.Children.Add(tokenBox);
+        panel.Children.Add(tokenRow);
         panel.Children.Add(rememberBox);
         panel.Children.Add(clearSavedButton);
 
@@ -2591,6 +2631,7 @@ public sealed partial class MainWindow : Window
             bool ready = !string.IsNullOrWhiteSpace(accountBox.Text) && !string.IsNullOrWhiteSpace(tokenBox.Password);
             dialog.IsPrimaryButtonEnabled = ready;
             dialog.IsSecondaryButtonEnabled = ready;
+            copyApiTokenBtn.IsEnabled = !string.IsNullOrEmpty(tokenBox.Password);
         }
         accountBox.TextChanged += (_, _) => UpdateEnabled();
         tokenBox.PasswordChanged += (_, _) => UpdateEnabled();

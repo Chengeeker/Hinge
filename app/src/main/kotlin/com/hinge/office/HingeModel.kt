@@ -662,6 +662,63 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         try { sendJson(connection, 0x84, mapOf("action" to "describe", "requestId" to id)); return withTimeout(8000) { pending.await() } }
         finally { observer.close() }
     }
+
+    internal suspend fun requestDesktopControl(
+        connection: String,
+        action: String,
+        payload: Map<String, Any?> = emptyMap(),
+        timeoutMs: Long = 10_000L,
+        maxBytes: Int = 2 * 1024 * 1024,
+    ): Map<String, Any?> {
+        val id = UUID.randomUUID().toString()
+        val pending = CompletableDeferred<Map<String, Any?>>()
+        val observer = observeFrames { source, type, bytes ->
+            if (source == connection && type == 0x84 && bytes.size <= maxBytes) {
+                runCatching { JSONObject(String(bytes, Charsets.UTF_8)).toMap() }.getOrNull()?.let {
+                    if (it.text("action") == action && it.text("requestId") == id) pending.complete(it)
+                }
+            }
+        }
+        try {
+            sendJson(connection, 0x84, payload + mapOf("action" to action, "requestId" to id))
+            return withTimeout(timeoutMs) { pending.await() }
+        } finally {
+            observer.close()
+        }
+    }
+
+    internal fun sendUrisToComputer(uris: List<android.net.Uri>, deviceId: String) = run {
+        var sent = 0
+        for (uri in uris) {
+            val resolver = activity.contentResolver
+            val name = runCatching {
+                resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }
+            }.getOrNull().orEmpty().ifBlank { uri.lastPathSegment?.substringAfterLast('/') ?: "手机文件" }
+            val mime = resolver.getType(uri).orEmpty().ifBlank { HingeMimeDetector.fromName(name) }
+            enqueueUri(uri.toString(), name, mime, deviceId)
+            sent++
+        }
+        if (sent > 0) message = "已加入发送队列（$sent 项）"
+    }
+
+    internal fun loadPinnedPcApps(deviceId: String): List<Map<String, Any?>> {
+        if (deviceId.isBlank()) return emptyList()
+        val prefs = activity.getSharedPreferences("pc_quick_launch", android.content.Context.MODE_PRIVATE)
+        val raw = prefs.getString("apps_${deviceId.lowercase()}", null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { array.optJSONObject(it)?.toMap() }
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun savePinnedPcApps(deviceId: String, apps: List<Map<String, Any?>>) {
+        if (deviceId.isBlank()) return
+        val prefs = activity.getSharedPreferences("pc_quick_launch", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("apps_${deviceId.lowercase()}", JSONArray(apps).toString()).apply()
+    }
     private fun wakeData(deviceId: String) =
         WakeOnLan.trustedComputer(recentDevices, deviceId)?.get("wakeOnLan").asMap()
 

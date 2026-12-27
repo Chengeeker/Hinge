@@ -188,46 +188,43 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     Spacer(Modifier.height(16.dp))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         OriginalSectionHeading("我的电脑", Modifier.weight(1f))
-        if (ready.isNotEmpty()) TextButton(onClick = { open("已连接的机型") }) {
-            Text("已连接 ${ready.size} 台")
+        TextButton(onClick = { open("已连接的机型") }) {
+            Text(if (ready.isNotEmpty()) "已连接 ${ready.size} 台" else "已连接的电脑")
             HIcon("Symbols.chevron_right_rounded", size = 18.dp)
         }
     }
-    Text("连接后可直接收发文件，无需开启附近接收。", style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Spacer(Modifier.height(12.dp))
-    OriginalCard {
-        peers.forEach { peer ->
-            val id = peer.text("deviceId")
-            val connected = ready.any { sameDeviceId(it.text("deviceId"), id) }
-            val checking = !connected && model.isCheckingConnection(id)
-            val nearby = model.devices.any { sameDeviceId(it.text("deviceId"), id) }
-            val connecting = sameDeviceId(model.connectingDevice, id)
-            val state = when {
-                connected -> "已连接"
-                connecting -> "正在连接…"
-                checking -> "正在确认连接…"
-                nearby && peer["pairingRequired"] == true -> "需要配对码"
-                nearby -> "已发现"
-                else -> "最近使用 · 离线"
-            }
-            ComputerSummaryRow(peer, known, state, "") {
-                if (connected || nearby) TextButton(
-                    enabled = connected || !checking && model.connectingDevice.isEmpty(),
-                    onClick = {
-                        if (connected) model.disconnect(peer)
-                        else model.connectPeer(peer)
-                    },
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                    modifier = Modifier.semantics {
-                        contentDescription = (if (connected) "断开 " else "连接 ") + connectedDeviceLabel(peer, known)
-                    },
-                ) { Text(if (connected) "断开" else "连接") }
+    Spacer(Modifier.height(8.dp))
+    if (peers.isEmpty()) {
+        OriginalCard {
+            OriginalRow(
+                title = "暂无电脑",
+                subtitle = "点击进入「已连接的电脑」添加或连接",
+                icon = "Symbols.desktop_windows_rounded",
+                action = { open("已连接的机型") },
+            )
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            peers.forEach { peer ->
+                val id = peer.text("deviceId")
+                val connected = ready.any { sameDeviceId(it.text("deviceId"), id) }
+                val checking = !connected && model.isCheckingConnection(id)
+                val nearby = model.devices.any { sameDeviceId(it.text("deviceId"), id) }
+                val connecting = sameDeviceId(model.connectingDevice, id)
+                val duplicate = connectedDeviceLabel(peer, known) != peer.text("name")
+                ComputerHomeCard(
+                    name = peer.text("name"),
+                    connected = connected,
+                    connecting = connecting,
+                    checking = checking,
+                    nearby = nearby,
+                    deviceIdHint = if (duplicate) "ID ${id.take(8)}" else null,
+                ) {
+                    model.selectedPeer = ready.firstOrNull { sameDeviceId(it.text("deviceId"), id) } ?: peer
+                    open("电脑详情")
+                }
             }
         }
-        val checking = ready.isEmpty() && model.connections.values.any { it.text("state") == "suspended" }
-        OriginalRow("连接电脑", if (checking && peers.isEmpty()) "正在确认连接…" else "发现同一局域网中的电脑",
-            "Symbols.add_link_rounded", action = { open("连接设备") })
     }
     if (peers.isNotEmpty() || known.isNotEmpty()) {
         Spacer(Modifier.height(16.dp))

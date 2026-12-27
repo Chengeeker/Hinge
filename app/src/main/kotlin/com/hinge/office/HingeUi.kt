@@ -100,7 +100,7 @@ private data class PageTarget(
 
 private val rootTabs = listOf("首页", "工作区", "设置")
 private val embeddedPages = rootTabs + listOf("已连接的机型", "连接设备", "笔记", "待办", "日历", "相册")
-private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控板", "通知历史", "传输记录", "个性化")
+private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控板", "通知历史", "传输记录", "个性化", "电脑详情", "电脑文件传输")
 
 @Composable fun HingeApp(model: HingeModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -488,6 +488,8 @@ internal fun HingePushedPage(model: HingeModel, route: String, active: Boolean, 
             "个性化" -> OriginalAppearance(model, back)
             "通知历史" -> OriginalNotifications(model, back)
             "传输记录" -> OriginalHistory(model, back)
+            "电脑详情" -> ComputerDetailPage(model, open, back)
+            "电脑文件传输" -> ComputerFileTransferPage(model, back)
             "电脑桌面", "触控板", "游戏模式" -> DesktopPage(model, route, active, back)
         }
     } else Scaffold(topBar = { HingePageBar(route, back) }) { padding ->

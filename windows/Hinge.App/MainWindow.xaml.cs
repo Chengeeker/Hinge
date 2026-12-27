@@ -4830,7 +4830,8 @@ public sealed partial class MainWindow : Window
         {
             if (args.Frame.Type == MessageType.DesktopControl)
             {
-                await HandleDesktopDescriptionAsync(args.Connection, args.Frame);
+                if (!await TryHandleRemotePcControlAsync(args.Connection, args.Frame))
+                    await HandleDesktopDescriptionAsync(args.Connection, args.Frame);
                 return;
             }
             await _transferManager.HandleIncomingFrameAsync(args.Connection, args.Frame);

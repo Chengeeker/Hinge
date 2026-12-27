@@ -112,6 +112,11 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
             if (connected) OriginalEmpty("Symbols.devices_other_rounded", "还没有已连接的电脑", "连接后即可收发文件。") {
                 HingeFilledButton(onClick = { open("连接设备") }) { Text("连接电脑") }
             } else OriginalEmpty("Symbols.search_rounded", "正在查找电脑", "找不到时，可以用电脑的 IP 地址查找。")
+        } else if (connected) {
+            OriginalCard {
+                OriginalRow("连接电脑", "发现同一局域网中的电脑", "Symbols.add_link_rounded", action = { open("连接设备") })
+            }
+            Spacer(Modifier.height(12.dp))
         }
         devices.forEach { peer ->
             val id = peer.text("deviceId")

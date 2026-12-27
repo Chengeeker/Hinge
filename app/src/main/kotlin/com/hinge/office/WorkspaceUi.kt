@@ -355,34 +355,87 @@ import kotlin.math.roundToInt
 
     val connected = status["enabled"] == true
     val hiddenIds = (status["hiddenSourceIds"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet().orEmpty()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dupNames = remember(sources) { sources.groupingBy { it.displayName }.eachCount() }
+    val seenNameIndex = mutableMapOf<String, Int>()
 
-    HingeAlertDialog(
+    ModalBottomSheet(
         onDismissRequest = { if (!busy) close() },
-        title = { Text("日历来源") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        sheetState = sheetState,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .hingeWindowTapFeedback()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = 16.dp),
+        ) {
+            // Top bar: back/dismiss anchored at top-left, paired with concise title.
+            Row(
+                Modifier.fillMaxWidth().padding(start = 8.dp, end = 24.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(enabled = !busy, onClick = close) {
+                    HIcon("Symbols.arrow_back_rounded", "取消")
+                }
+                Spacer(Modifier.width(4.dp))
+                Text("日历来源", style = MaterialTheme.typography.titleLarge)
+            }
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
                 if (sources.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("显示的日历", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "显示的日历",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Spacer(Modifier.height(4.dp))
                         sources.forEach { src ->
                             val visible = src.sourceId !in hiddenIds
                             val dotColor = src.color?.takeIf { it != 0L }?.let { Color(it.toInt() or 0xFF000000.toInt()) }
                                 ?: MaterialTheme.colorScheme.primary
+                            val idx = (seenNameIndex[src.displayName] ?: 0) + 1
+                            seenNameIndex[src.displayName] = idx
+                            val label = if ((dupNames[src.displayName] ?: 1) > 1) "${src.displayName} $idx" else src.displayName
                             Row(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !busy) {
-                                    model.run {
-                                        val next = model.api.call("qiliSetSourceHidden", mapOf("sourceId" to src.sourceId, "hidden" to visible)).asMap()
-                                        status = next
-                                        onFilterChanged(next)
-                                    }
-                                },
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable(enabled = !busy) {
+                                        model.run {
+                                            val next = model.api.call(
+                                                "qiliSetSourceHidden",
+                                                mapOf("sourceId" to src.sourceId, "hidden" to visible),
+                                            ).asMap()
+                                            status = next
+                                            onFilterChanged(next)
+                                        }
+                                    },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(Modifier.size(10.dp).background(dotColor, CircleShape))
                                 Spacer(Modifier.width(12.dp))
-                                Text(src.displayName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text("${src.eventCount}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "${src.eventCount}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Switch(checked = visible, onCheckedChange = null, enabled = !busy)
                             }
@@ -392,7 +445,11 @@ import kotlin.math.roundToInt
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (connected) "栖历" else "栖历账号", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (connected) "栖历" else "栖历账号",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     if (!connected) {
                         HingeTextField(server, { server = it }, label = { Text("服务器地址") }, placeholder = { Text("https://qili.example.com") }, maxLines = 1, enabled = !busy)
                         HingeTextField(username, { username = it }, label = { Text("用户名") }, maxLines = 1, enabled = !busy)
@@ -424,52 +481,72 @@ import kotlin.math.roundToInt
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 if (busy) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
             }
-        },
-        confirmButton = {
-            HingeFilledButton(enabled = !busy && (connected || (server.isNotBlank() && username.isNotBlank() && password.isNotEmpty())), onClick = {
-                busy = true
-                error = ""
-                model.run {
-                    try {
-                        if (!connected) {
-                            model.api.call("qiliLogin", mapOf(
-                                "server" to server.trim(),
-                                "username" to username.trim(),
-                                "password" to password,
-                                "includePersonal" to true,
-                                "includeGoogle" to true,
-                            ))
-                        } else {
-                            model.api.call("qiliUpdateOptions", mapOf(
-                                "includePersonal" to includePersonal,
-                                "includeGoogle" to includeGoogle,
-                            ))
-                        }
-                        onChanged()
-                        close()
-                    } catch (e: Exception) {
-                        error = e.message.orEmpty()
-                    } finally {
-                        busy = false
-                    }
-                }
-            }) { Text(if (connected) "保存" else "登录") }
-        },
-        dismissButton = {
-            Row {
+
+            // Symmetrical 2-button bottom row — no L-shaped AlertDialog stacking.
+            Row(
+                Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 if (connected) {
-                    TextButton(enabled = !busy, onClick = {
-                        model.run {
-                            model.api.call("qiliLogout")
-                            onChanged()
-                            close()
-                        }
-                    }) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
+                    HingeOutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        enabled = !busy,
+                        onClick = {
+                            model.run {
+                                model.api.call("qiliLogout")
+                                onChanged()
+                                close()
+                            }
+                        },
+                    ) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
+                } else {
+                    HingeOutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        enabled = !busy,
+                        onClick = close,
+                    ) { Text("取消") }
                 }
-                TextButton(enabled = !busy, onClick = close) { Text("取消") }
+                HingeFilledButton(
+                    modifier = Modifier.weight(1f),
+                    enabled = !busy && (connected || (server.isNotBlank() && username.isNotBlank() && password.isNotEmpty())),
+                    onClick = {
+                        busy = true
+                        error = ""
+                        model.run {
+                            try {
+                                if (!connected) {
+                                    model.api.call(
+                                        "qiliLogin",
+                                        mapOf(
+                                            "server" to server.trim(),
+                                            "username" to username.trim(),
+                                            "password" to password,
+                                            "includePersonal" to true,
+                                            "includeGoogle" to true,
+                                        ),
+                                    )
+                                } else {
+                                    model.api.call(
+                                        "qiliUpdateOptions",
+                                        mapOf(
+                                            "includePersonal" to includePersonal,
+                                            "includeGoogle" to includeGoogle,
+                                        ),
+                                    )
+                                }
+                                onChanged()
+                                close()
+                            } catch (e: Exception) {
+                                error = e.message.orEmpty()
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) { Text(if (connected) "保存" else "登录") }
             }
-        },
-    )
+        }
+    }
 }
 
 @Composable private fun CreateCalendarEventDialog(

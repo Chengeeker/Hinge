@@ -6,7 +6,7 @@ Hinge 是一个局域网优先的 Android + Windows 跨设备工作台，支持�
 - Windows `3.14.1` · [x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v3.14.1/Hinge-3.14.1-Windows-x64-Setup.exe) · [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v3.14.1/Hinge-3.14.1-Windows-x64-Portable.zip)
 - Android `3.14.1` · [arm64-v8a 安装包](https://github.com/Chengeeker/Hinge/releases/download/v3.14.1/Hinge-3.14.1-Android-arm64.apk)
 - Android 使用 Kotlin / Jetpack Compose。[版本约定](docs/VERSIONING.md)说明两端如何统一版本号和分别管理内部构建号。
-- 许可证：[MIT](LICENSE)
+- 许可证：[MITNC-1.0](LICENSE)
 - [中文更新日志与文件校验](docs/CHANGELOG_v3.14.1.md) · [正式发行页](https://github.com/Chengeeker/Hinge/releases/tag/v3.14.1)
 - 3.0.0 完整变更：[v3.0.0 中文更新日志](docs/CHANGELOG_v3.0.0.md)
 
@@ -224,7 +224,7 @@ scripts/                 构建、防火墙和卸载脚本
 
 ## 开源组件与合规说明
 
-Hinge 的业务代码采用 [MIT License](LICENSE)。下面列出的是 Hinge 直接声明、参与构建或随运行时使用的主要开源组件；精确版本以 `app/build.gradle.kts`、各 `.csproj` 和构建工具解析结果为准。间接依赖由 Gradle 与 NuGet解析，不在 README 中重复抄录，审查入口见 [第三方许可证登记](THIRD_PARTY_LICENSES.md)。
+Hinge 的业务代码采用 [MITNC-1.0 License](LICENSE)。下面列出的是 Hinge 直接声明、参与构建或随运行时使用的主要开源组件；精确版本以 `app/build.gradle.kts`、各 `.csproj` 和构建工具解析结果为准。间接依赖由 Gradle 与 NuGet解析，不在 README 中重复抄录，审查入口见 [第三方许可证登记](THIRD_PARTY_LICENSES.md)。
 
 Windows 端 QQ/微信托盘唤醒兼容逻辑参考了 [Electron](https://github.com/electron/electron)（MIT）公开的 `NotifyIconHost` 消息分发实现，用于识别 `Electron_NotifyIconHostWindow`、通知图标 ID 和托盘单击回调。Hinge 没有复制或打包 Electron 源码，也没有新增 Electron 运行时依赖；详细边界见 [第三方许可证登记](THIRD_PARTY_LICENSES.md)。
 

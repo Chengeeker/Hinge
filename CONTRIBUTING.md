@@ -5,7 +5,7 @@
 ## 1. 核心开发原则
 
 1. **Native First**：优先使用操作系统原生 API（Android 与 Windows 原生能力优先于引入重量级第三方库）。
-2. **MIT First**：严格依赖审核。本项目采用 MIT 协议，严禁引入 GPL/AGPL/MPL 等具有传染性的开源依赖；仅允许引入 MIT/BSD/ISC 等极度宽松的依赖。
+2. **MIT First**：严格依赖审核。本项目采用 MITNC-1.0 协议，严禁引入 GPL/AGPL/MPL 等具有传染性的开源依赖；仅允许引入 MIT/BSD/ISC 等极度宽松的依赖。
 3. **LAN First & Offline Capable**：所有跨设备功能必须在无互联网环境下（仅局域网连接）正常工作。严禁引入强制云端、中转服务器或强制用户账户体系。
 4. **Vertical Slice (垂直切片交付)**：
    - 禁止单侧过度开发（如仅写完 Android 或仅写完 Windows）。

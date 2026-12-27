@@ -18,7 +18,7 @@ LGPL-2.1.txt contains the LGPL license. Exact FFmpeg and libusb corresponding
 source archives, and the dav1d source archive, are shipped in ../sources/.
 The shared libraries are unmodified and may be replaced with compatible builds.
 Hinge imposes no restriction on reverse engineering these libraries for debugging
-modifications to them. Hinge itself remains MIT licensed.
+modifications to them. Hinge itself is licensed under MITNC-1.0.
 
 Upstream dependency recipes (including compiler flags and shared linking):
 https://github.com/Genymobile/scrcpy/tree/v5.0.1/app/deps

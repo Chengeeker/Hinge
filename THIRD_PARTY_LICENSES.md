@@ -1,6 +1,6 @@
 # 第三方依赖许可证审核表 (Third-Party Licenses)
 
-本项目采用 **MIT License**，执行 **MIT First** 依赖准入原则。
+本项目采用 **MITNC-1.0 License**，执行 **MIT First** 依赖准入原则。
 
 ## 依赖审核标准
 1. **原生系统能力优先**（Android Framework / WinRT / Windows App SDK 系统 API 满足时不引入外部三方库）。

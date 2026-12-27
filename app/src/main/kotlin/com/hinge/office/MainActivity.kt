@@ -3361,7 +3361,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 val entries = when (category) {
                     "storage" -> listStorageDirectory(path, category)
                     "wechat", "qq" -> querySocialAlbumEntries(category)
-                    "recent", "images", "videos", "audio", "documents", "deleted" ->
+                    "recent", "images", "videos", "audio", "documents", "packages", "deleted" ->
                         queryMediaCategoryEntries(category)
                     else -> throw IllegalArgumentException("不支持的文件分类：$category")
                 }
@@ -3413,7 +3413,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         storageDirectoryPagePayload(entries, offset, limit)
                     }
                     "wechat", "qq" -> querySocialAlbumPage(category, offset, limit, cacheKey)
-                    "recent", "images", "videos", "audio", "documents", "deleted" ->
+                    "recent", "images", "videos", "audio", "documents", "packages", "deleted" ->
                         queryMediaCategoryPage(category, offset, limit, cacheKey)
                     else -> throw IllegalArgumentException("不支持的文件分类：$category")
                 }
@@ -3489,6 +3489,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 ).joinToString(" OR ")
                 selection = "($extensionSelection OR $mimeSelection)"
                 selectionArgs = documentFileExtensions.map { "%.$it" }.toTypedArray()
+            }
+            "packages" -> {
+                val packageExts = HingeMimeDetector.packageExtensions.toList()
+                val extensionSelection = packageExts.joinToString(" OR ") {
+                    "$displayNameColumn LIKE ?"
+                }
+                selection = "($extensionSelection OR $mimeColumn = 'application/vnd.android.package-archive')"
+                selectionArgs = packageExts.map { "%.$it" }.toTypedArray()
             }
             "deleted" -> {
                 selection = "$mimeColumn IS NOT NULL AND is_trashed = 1"
@@ -3571,6 +3579,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     !HingeMimeDetector.isDocument(name, rawMimeType)) {
                     continue
                 }
+                if (category == "packages" &&
+                    !HingeMimeDetector.isPackage(name, rawMimeType)) {
+                    continue
+                }
                 if (category == "recent" &&
                     sizeBytes == 0L && rawMimeType.isBlank() &&
                     isDirectoryPath(sourcePath, relativePath)) {
@@ -3603,6 +3615,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
         if (category == "documents" && total == 0 && hasAllFilesAccess()) {
             val fallback = scanDocumentFiles()
+            return storageDirectoryPagePayload(fallback, offset, limit)
+        }
+        if (category == "packages" && total == 0 && hasAllFilesAccess()) {
+            val fallback = scanPackageFiles()
             return storageDirectoryPagePayload(fallback, offset, limit)
         }
         return mapOf("items" to entries, "total" to total, "scannedCount" to scannedCount)
@@ -3989,11 +4005,15 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     !HingeMimeDetector.isDocument(name, rawMimeType)) {
                     continue
                 }
+                if (category == "packages" &&
+                    !HingeMimeDetector.isPackage(name, rawMimeType)) {
+                    continue
+                }
                 // Prefer the absolute DATA path. Only probe the filesystem for
                 // zero-byte rows without a MIME type; checking every MediaStore
                 // row turns a 20k-item query into thousands of random I/O
                 // operations on slower phone storage.
-                val directoryLikeCategory = category == "recent" || category == "documents"
+                val directoryLikeCategory = category == "recent" || category == "documents" || category == "packages"
                 if (directoryLikeCategory &&
                     sizeBytes == 0L && rawMimeType.isBlank() &&
                     isDirectoryPath(sourcePath, relativePath)) {
@@ -4025,6 +4045,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
         if (category == "documents" && entries.isEmpty() && hasAllFilesAccess()) {
             return scanDocumentFiles()
+        }
+        if (category == "packages" && entries.isEmpty() && hasAllFilesAccess()) {
+            return scanPackageFiles()
         }
         return entries
     }
@@ -4071,6 +4094,48 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         uri = Uri.fromFile(file).toString(),
                         isDirectory = false,
                         category = "documents",
+                    ),
+                )
+            }
+        }
+        entries.sortByDescending { (it["modifiedAt"] as? Long) ?: 0L }
+        return entries
+    }
+
+    private fun scanPackageFiles(): List<Map<String, Any?>> {
+        val root = Environment.getExternalStorageDirectory().canonicalFile
+        val pending = java.util.ArrayDeque<File>()
+        val entries = ArrayList<Map<String, Any?>>()
+        pending.add(root)
+        while (pending.isNotEmpty()) {
+            val directory = pending.removeFirst()
+            val children = try {
+                directory.listFiles()
+            } catch (_: SecurityException) {
+                null
+            } ?: continue
+            for (file in children) {
+                if (file.isDirectory) {
+                    if (file.name != "Android") pending.addLast(file)
+                    continue
+                }
+                val extension = file.extension.lowercase(Locale.ROOT)
+                if (extension !in HingeMimeDetector.packageExtensions) continue
+                val relativePath = file.canonicalPath
+                    .removePrefix(root.path)
+                    .trimStart(File.separatorChar)
+                    .replace(File.separatorChar, '/')
+                entries.add(
+                    storageEntry(
+                        id = relativePath,
+                        name = file.name,
+                        relativePath = relativePath,
+                        mimeType = guessMimeType(file.name),
+                        sizeBytes = file.length(),
+                        modifiedAt = file.lastModified(),
+                        uri = Uri.fromFile(file).toString(),
+                        isDirectory = false,
+                        category = "packages",
                     ),
                 )
             }

@@ -20,6 +20,17 @@ object HingeMimeDetector {
         "txt", "md", "csv", "tsv", "rtf", "json", "xml", "html", "htm",
     )
 
+    val packageExtensions = setOf(
+        // Android / HarmonyOS
+        "apk", "apks", "apkm", "xapk", "mapk", "apkb", "aab", "hap", "hsp",
+        // Windows
+        "exe", "msi", "msix", "msixbundle", "appx", "appxbundle", "msp", "msm",
+        // iOS / macOS
+        "ipa", "tipa", "dmg", "pkg", "mpkg",
+        // Linux
+        "deb", "rpm", "appimage", "flatpak", "flatpakref", "snap",
+    )
+
     private val knownMimeTypes = mapOf(
         "pdf" to "application/pdf",
         "doc" to "application/msword",
@@ -42,7 +53,17 @@ object HingeMimeDetector {
         "7z" to "application/x-7z-compressed",
         "gz" to "application/gzip",
         "apk" to "application/vnd.android.package-archive",
+        "apks" to "application/vnd.android.package-archive",
+        "apkm" to "application/vnd.android.package-archive",
+        "xapk" to "application/vnd.android.package-archive",
+        "mapk" to "application/vnd.android.package-archive",
         "aab" to "application/octet-stream",
+        "msi" to "application/x-msi",
+        "deb" to "application/vnd.debian.binary-package",
+        "rpm" to "application/x-rpm",
+        "dmg" to "application/x-apple-diskimage",
+        "ipa" to "application/octet-stream",
+        "tipa" to "application/octet-stream",
         "mp3" to "audio/mpeg",
         "m4a" to "audio/mp4",
         "flac" to "audio/flac",
@@ -114,6 +135,19 @@ object HingeMimeDetector {
             return true
         }
         return extensionOf(name) in documentExtensions
+    }
+
+    fun isPackage(name: String, reportedMimeType: String?): Boolean {
+        val reported = reportedMimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (reported.startsWith("image/") ||
+            reported.startsWith("video/") ||
+            reported.startsWith("audio/")) {
+            return false
+        }
+        if (reported == "application/vnd.android.package-archive") {
+            return true
+        }
+        return extensionOf(name) in packageExtensions
     }
 
     /** Detects only the leading bytes and leaves the stream open. */

@@ -7626,9 +7626,20 @@ public sealed partial class MainWindow : Window
         new[] { ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz" }
             .Contains(Path.GetExtension(entry.Name), StringComparer.OrdinalIgnoreCase);
 
+    private static readonly string[] PackageExtensions =
+    {
+        // Android / HarmonyOS
+        ".apk", ".apks", ".apkm", ".xapk", ".mapk", ".apkb", ".aab", ".hap", ".hsp",
+        // Windows
+        ".exe", ".msi", ".msix", ".msixbundle", ".appx", ".appxbundle", ".msp", ".msm",
+        // iOS / macOS
+        ".ipa", ".tipa", ".dmg", ".pkg", ".mpkg",
+        // Linux
+        ".deb", ".rpm", ".appimage", ".flatpak", ".flatpakref", ".snap",
+    };
+
     private static bool IsPackageEntry(RemoteFileEntry entry) =>
-        new[] { ".apk", ".xapk", ".exe", ".msi", ".msix", ".deb" }
-            .Contains(Path.GetExtension(entry.Name), StringComparer.OrdinalIgnoreCase);
+        PackageExtensions.Contains(Path.GetExtension(entry.Name), StringComparer.OrdinalIgnoreCase);
 
     private static string FileKind(RemoteFileEntry entry) =>
         IsImageEntry(entry) ? "图片" : IsVideoEntry(entry) ? "视频" :
@@ -7644,6 +7655,7 @@ public sealed partial class MainWindow : Window
         "documents" => "文档",
         "wechat" => "微信相册",
         "qq" => "QQ 相册",
+        "packages" => "安装包",
         _ => "手机文件"
     };
 

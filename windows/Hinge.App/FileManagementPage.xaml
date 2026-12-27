@@ -96,6 +96,7 @@
                         <local:HandCursorListViewItem Content="文档" Tag="documents" />
                         <local:HandCursorListViewItem Content="微信" Tag="wechat" />
                         <local:HandCursorListViewItem Content="QQ" Tag="qq" />
+                        <local:HandCursorListViewItem Content="安装包" Tag="packages" />
                         <local:HandCursorListViewItem Content="手机存储" Tag="storage" />
                     </local:HandCursorListView>
                 </StackPanel>
@@ -211,11 +212,11 @@
                             <ComboBoxItem Content="其他" Tag="other" />
                         </ComboBox>
                         <ComboBox x:Name="DocumentFilterOptions" AutomationProperties.AutomationId="FileManagementPage.DocumentFilterOptions" Visibility="Collapsed" SelectedIndex="0" SelectedValuePath="Tag" MinWidth="128" Style="{StaticResource HingeM3DesktopFilterStyle}">
-                            <ComboBoxItem Content="全部文档" Tag="all" />
-                            <ComboBoxItem Content="PDF" Tag="pdf" />
+                            <ComboBoxItem Content="全部格式" Tag="all" />
                             <ComboBoxItem Content="Word" Tag="doc" />
-                            <ComboBoxItem Content="Excel" Tag="xls" />
                             <ComboBoxItem Content="PowerPoint" Tag="ppt" />
+                            <ComboBoxItem Content="Excel" Tag="xls" />
+                            <ComboBoxItem Content="PDF" Tag="pdf" />
                             <ComboBoxItem Content="TXT" Tag="txt" />
                             <ComboBoxItem Content="其他" Tag="other" />
                         </ComboBox>

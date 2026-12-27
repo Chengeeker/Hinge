@@ -20,6 +20,7 @@ import java.security.SecureRandom
     var admin by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
+    var lastInviteBundle by remember { mutableStateOf("") }
     val token = relayDeviceToken(settings, endpoint, key)
     val changed = token.isBlank() && settings.text("deviceToken").isNotBlank()
     fun values() = mapOf("endpoint" to endpoint.trim(), "deviceToken" to relayDeviceToken(settings, endpoint, key), "relayEncryptionKey" to key.trim(), "enabled" to enabled)
@@ -107,8 +108,9 @@ import java.security.SecureRandom
                                 .put("expiresAt", expiresAt)
                                 .toString()
                             val bundle = "hinge-relay-setup://v2/" + RelayCrypto.encode(json.toByteArray(Charsets.UTF_8))
+                            lastInviteBundle = bundle
                             copyText(model, bundle)
-                            status = "已复制一次性授权包（10 分钟有效、用完即废）。请在另一台设备点击「粘贴授权包」。"
+                            status = "已生成并复制一次性授权包（10 分钟有效、用完即废）。"
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -116,6 +118,19 @@ import java.security.SecureRandom
                         } finally { busy = false }
                     }
                 }) { Text("授权新设备") }
+            }
+        }
+        if (lastInviteBundle.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            HingeSettingsCard {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("当前一次性授权包（10 分钟有效）", style = MaterialTheme.typography.titleSmall)
+                    Text(lastInviteBundle, style = MaterialTheme.typography.bodySmall, maxLines = 4)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HingeFilledButton(onClick = { copyText(model, lastInviteBundle); status = "已再次复制授权包。" }) { Text("再次复制") }
+                        TextButton(onClick = { lastInviteBundle = "" }) { Text("隐藏") }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(12.dp));HingeTextField(admin,{admin=it},enabled=!busy,label={Text("部署 Token（仅注册时使用）")},supportingText={Text("仅用于注册，注册后使用设备令牌。")},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())

@@ -8903,6 +8903,65 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    private string? _lastRelayInviteBundle;
+    private long _lastRelayInviteExpiresAt;
+
+    private async Task ShowRelayInviteDialogAsync(CloudRelaySettingsPage page, string bundle, long expiresAt)
+    {
+        _lastRelayInviteBundle = bundle;
+        _lastRelayInviteExpiresAt = expiresAt;
+        var expireTime = DateTimeOffset.FromUnixTimeSeconds(expiresAt).ToLocalTime().ToString("HH:mm:ss");
+        var bundleBox = new TextBox
+        {
+            Text = bundle,
+            IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap,
+            AcceptsReturn = false,
+            MaxHeight = 140
+        };
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"有效期至 {expireTime}（10 分钟内有效、单次使用）。打开另一台设备的 Hinge → 设置 → Cloud Relay → 点击「粘贴导入/授权包」即可自动接入。\n\n如果剪贴板被覆盖，可随时再次点击下方「复制授权包」或重新打开此弹窗。",
+            TextWrapping = TextWrapping.Wrap,
+            Style = (Style)Application.Current.Resources["HingeM3BodyVariantStyle"]
+        });
+        panel.Children.Add(bundleBox);
+        var copyBtn = new Button
+        {
+            Content = "再次复制授权包",
+            Style = (Style)Application.Current.Resources["HingeM3FilledButtonStyle"]
+        };
+        copyBtn.Click += (_, _) =>
+        {
+            var pkg = new DataPackage();
+            pkg.SetText(bundle);
+            Clipboard.SetContent(pkg);
+            page.Status.Text = $"已复制一次性授权包（有效期至 {expireTime}）。";
+        };
+        panel.Children.Add(copyBtn);
+        var dialog = new ContentDialog
+        {
+            Title = "一次性授权包已生成",
+            Content = new ScrollViewer
+            {
+                Content = panel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            },
+            PrimaryButtonText = "重新生成",
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = page.XamlRoot
+        };
+        var result = await ShowContentDialogAsync(dialog);
+        if (result == ContentDialogResult.Primary)
+        {
+            _lastRelayInviteBundle = null;
+            AuthorizePeerCloudRelay_Click(this, new RoutedEventArgs());
+        }
+    }
+
     private async void AuthorizePeerCloudRelay_Click(object sender, RoutedEventArgs e)
     {
         var page = _cloudRelaySettingsPage;
@@ -8910,6 +8969,16 @@ public sealed partial class MainWindow : Window
         if (!_cloudRelaySettings.IsConfigured)
         {
             page.Status.Text = "请先部署并注册当前电脑，再授权新设备。";
+            return;
+        }
+        // Reuse the active in-memory invite if it still has >30s left so users never lose it.
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (!string.IsNullOrEmpty(_lastRelayInviteBundle) && _lastRelayInviteExpiresAt > now + 30)
+        {
+            var pkg = new DataPackage();
+            pkg.SetText(_lastRelayInviteBundle);
+            Clipboard.SetContent(pkg);
+            await ShowRelayInviteDialogAsync(page, _lastRelayInviteBundle, _lastRelayInviteExpiresAt);
             return;
         }
         page.IsEnabled = false;
@@ -8928,7 +8997,8 @@ public sealed partial class MainWindow : Window
             var pkg = new DataPackage();
             pkg.SetText(bundle);
             Clipboard.SetContent(pkg);
-            page.Status.Text = "已生成并复制一次性授权包（10 分钟有效、用完即废）。请在手机 Hinge → 设置 → Cloud Relay 点击「粘贴导入包」完成接入。";
+            page.Status.Text = "已生成并复制一次性授权包（10 分钟有效、用完即废）。";
+            await ShowRelayInviteDialogAsync(page, bundle, invite.ExpiresAt);
         }
         catch (CloudRelayException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
         {

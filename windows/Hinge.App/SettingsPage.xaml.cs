@@ -11,6 +11,7 @@ public sealed partial class SettingsPage : Page
     public Button ScreenControl => ScreenControlSettingsButton;
     public Button CloudRelaySettings => CloudRelaySettingsButton;
     public Button WebDavSettings => WebDavSettingsButton;
+    public Button QiliCalendarSettings => QiliCalendarSettingsButton;
     public Button CheckUpdates => CheckUpdatesButton;
     public Button Licenses => LicensesButton;
     public Button Privacy => PrivacyButton;

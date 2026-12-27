@@ -1222,6 +1222,12 @@ public sealed partial class MainWindow : Window
         page.TransferSettings.Click += (_, _) => ContentFrame.Navigate(typeof(TransferSettingsPage));
         page.CloudRelaySettings.Click += (_, _) => ContentFrame.Navigate(typeof(CloudRelaySettingsPage));
         page.WebDavSettings.Click += (_, _) => ContentFrame.Navigate(typeof(WebDavSettingsPage));
+        page.QiliCalendarSettings.Click += async (_, _) =>
+        {
+            var changed = await QiliSettingsDialog.ShowAsync(Content.XamlRoot);
+            if (changed && _calendarPage != null)
+                _ = _calendarPage.LoadAsync(SelectedWorkspaceConnection());
+        };
         page.CheckUpdates.Click += CheckUpdates_Click;
         page.Licenses.Click += (_, _) => ContentFrame.Navigate(typeof(AppDocumentPage), "licenses");
         page.Privacy.Click += (_, _) => ContentFrame.Navigate(typeof(AppDocumentPage), "privacy");

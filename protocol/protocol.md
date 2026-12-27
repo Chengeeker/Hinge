@@ -178,9 +178,24 @@ Android 额外声明 `file-conflict-choice-v1` 时，Windows 可在指定目录�
 
 ---
 
-### 日历扩展
+### 日历扩展与栖历（Qili）统一来源/去重
 
-日历还支持 `calendarCreate`。Windows 端传入 `title`、Unix 毫秒时间戳 `start`/`end`、`allDay` 和可选的 `location`；Android 端仅在用户确认后调用系统日历的“新建日程”界面预填这些字段，不直接写入日历数据库，因此不额外申请 `WRITE_CALENDAR`。日历读取的每条记录除 `id`、`title`、`start`、`end`、`location` 和 `allDay` 外，还可以包含 `description`、`calendarName`、`eventType` 和 `eventColor`。Android 优先读取 CalendarContract 的丰富字段，厂商拒绝可选字段时退回基础投影，并从 Events 补入未出现在可见 Instances 中的非重复单次事件；扩展属性只参与内部分类，不作为用户可见描述返回。全天事件以 UTC 日期和排他结束边界解释。厂商私有智能日程不在 CalendarContract 时，Android 可在已有短信/通知授权范围内，把同时包含日期、时间和车次号的最近消息转换为临时 `eventType=出行` 记录；记录只包含解析后的车次、路线和时间，不包含原消息正文，并与标准日历按车次和日期去重。
+日历支持 `calendarCreate` 与增强的 `calendarEvents`。Windows 端传入 `title`、Unix 毫秒时间戳 `start`/`end`、`allDay` 和可选的 `location`；Android 端仅在用户确认后调用系统日历的“新建日程”界面预填这些字段，不直接写入日历数据库，因此不额外申请 `WRITE_CALENDAR`。
+
+Android 与 Windows 均支持直连栖历（Qili）CalDAV 服务端（零服务端改动）：
+- 登录兼容网页密码（客户端 PBKDF2-HMAC-SHA256 600,000 次派生登录校验值，换取独立可撤销的设备密码后退出临时网页会话）与 32 位小写十六进制设备密码（通过 `PROPFIND` `X-Qili-Auth` 响应头区分）。仅允许 HTTPS 根地址且禁止重定向。
+- Windows 使用 DPAPI (`LOCAL=user`)、Android 使用 Android Keystore (`AES/GCM/NoPadding`) 加密保存设备凭据，不持久化网页密码或会话 Cookie；两端凭据各自独立，不通过局域网 RPC 透传。
+- 支持读取 `personal`（可读写）与 `google`（只读镜像）集合，并支持在 `personal` 中通过 `If-None-Match: *` 直接新建简单日程。
+
+`calendarEvents` 每条记录除 `id`、`title`、`start`、`end`、`location`、`allDay`、`description`、`calendarName`、`eventType`、`eventColor`、`timeZone` 外，还可选返回统一来源字段：`uid`、`sourceId`、`sourceKind`、`readOnly`、`matchTitle`、`recurrenceRule`。Android 端仅做单来源实例去重并保留全部可见来源，由消费端（Android `OriginalCalendar` 与 Windows `CalendarPage`）统一与栖历事件合并去重，确保离线回退不丢日程。
+
+**统一来源优先级与三层去重规则**：
+1. 优先级：`qili_personal` (100) > `qili_google` (90) > `phone_local` (70) > `phone_google` (60) > `phone_qili_local` (40) > `phone_qili_dav` (30)。
+2. 第一层（单来源实例去重）：按 `(sourceId, uid/id, start, allDay)` 与同来源规范化内容去重，保留真实重复实例。
+3. 第二层（跨来源精确去重）：按 `(uid, occurrenceStart, allDay)`、规范化内容指纹及栖历生日/纪念日/倒数日标题后缀别名自动合并；优先保留高优先级来源并补齐空字段，记录 `mergedSources`。若同 UID 同开始时间但内容不同，则不静默合并并标记内容差异。
+4. 第三层（跨来源近似提醒）：同名、同 `allDay` 且开始时间相差 ≤15 分钟但内容不同的日程不静默合并，仅标记 `possibleDuplicate` 供人工核对。
+
+栖历连接失败或离线时，手机端副本（`phone_qili_local` / `phone_qili_dav`）自动保留可见作为回退；用户亦可在日历页按来源筛选或隐藏特定日历。全天事件以 UTC 日期和排他结束边界解释。
 
 ## 4. 专用二进制载荷子规范 (Sub-Payload Specifications)
 

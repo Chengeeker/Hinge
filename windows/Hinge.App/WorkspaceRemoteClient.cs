@@ -99,8 +99,20 @@ public sealed class RemoteCalendarEvent
     [JsonPropertyName("id")]
     public string Id { get; set; } = string.Empty;
 
+    [JsonPropertyName("uid")]
+    public string Uid { get; set; } = string.Empty;
+
+    [JsonPropertyName("sourceId")]
+    public string SourceId { get; set; } = string.Empty;
+
+    [JsonPropertyName("sourceKind")]
+    public string SourceKind { get; set; } = string.Empty;
+
     [JsonPropertyName("title")]
     public string Title { get; set; } = "未命名日程";
+
+    [JsonPropertyName("matchTitle")]
+    public string MatchTitle { get; set; } = string.Empty;
 
     [JsonPropertyName("start")]
     public long Start { get; set; }
@@ -123,8 +135,38 @@ public sealed class RemoteCalendarEvent
     [JsonPropertyName("eventColor")]
     public long? EventColor { get; set; }
 
+    [JsonPropertyName("timeZone")]
+    public string TimeZone { get; set; } = string.Empty;
+
+    [JsonPropertyName("readOnly")]
+    public bool? ReadOnly { get; set; }
+
+    [JsonPropertyName("recurrenceRule")]
+    public string RecurrenceRule { get; set; } = string.Empty;
+
     [JsonPropertyName("allDay")]
     public bool AllDay { get; set; }
+
+    public UnifiedCalendarEvent ToUnified() => new()
+    {
+        Id = Id,
+        Uid = Uid,
+        SourceId = SourceId,
+        SourceKind = string.IsNullOrWhiteSpace(SourceKind) ? CalendarSourceKinds.PhoneLocal : SourceKind,
+        CalendarName = CalendarName,
+        Title = Title,
+        MatchTitle = MatchTitle,
+        Start = Start,
+        End = End,
+        AllDay = AllDay,
+        Location = Location,
+        Description = Description,
+        EventType = EventType,
+        EventColor = EventColor,
+        TimeZone = TimeZone,
+        ReadOnly = ReadOnly ?? true,
+        RecurrenceRule = RecurrenceRule,
+    };
 }
 
 public sealed class RemotePhotoAlbum

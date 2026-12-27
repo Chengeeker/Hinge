@@ -153,6 +153,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val organizer: String = "",
         val customAppPackage: String = "",
         val customAppUri: String = "",
+        val uid: String = "",
+        val rrule: String = "",
     )
 
     private val storageDirectoryCache = ConcurrentHashMap<String, StorageCacheEntry>()
@@ -539,6 +541,20 @@ class MainActivity : androidx.activity.ComponentActivity() {
             "requestCalendarPermission" -> requestCalendarPermission(result)
             "calendarEvents" -> readCalendarEvents(result)
             "calendarCreate" -> openCalendarCreate(call, result)
+            "qiliStatus" -> result.success(readQiliStatus())
+            "qiliLogin" -> qiliLogin(call, result)
+            "qiliUpdateOptions" -> qiliUpdateOptions(call, result)
+            "qiliSetSourceHidden" -> qiliSetSourceHidden(call, result)
+            "qiliResetHidden" -> {
+                QiliStore.resetHiddenSources(this)
+                result.success(readQiliStatus())
+            }
+            "qiliLogout" -> {
+                QiliStore.disconnect(this)
+                result.success(readQiliStatus())
+            }
+            "qiliEvents" -> readQiliEvents(result)
+            "qiliCreateEvent" -> qiliCreateEvent(call, result)
             "hasPhotosPermission" -> result.success(hasPhotosPermission())
             "requestPhotosPermission" -> requestPhotosPermission(result)
             "hasMediaPermission" -> result.success(hasMediaPermission())
@@ -2376,6 +2392,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         // expose only a reduced projection there. Enrich by event ID after
         // closing the cursor so title, source, description and custom
         // calendar metadata are not lost when the rich projection falls back.
+        val configuredQiliOrigin = QiliStore.load(this).server
         val eventDetails = queryCalendarEventDetails(normalizedInstances.map { it.id }.toSet())
         for (instance in normalizedInstances) {
             val detail = eventDetails[instance.id]
@@ -2398,24 +2415,48 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 detail?.customAppPackage.orEmpty(),
                 detail?.customAppUri.orEmpty(),
             )
+            val rawCalendarName = listOf(
+                source?.displayName.orEmpty(),
+                source?.name.orEmpty(),
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            val friendlyName = CalendarSourceKinds.friendlyCalendarName(rawCalendarName, source?.name)
+            val sourceKind = CalendarSourceKinds.classifyPhoneSource(
+                accountType = source?.accountType.orEmpty(),
+                accountName = source?.accountName.orEmpty(),
+                internalName = source?.name.orEmpty(),
+                displayName = rawCalendarName,
+                configuredQiliOrigin = configuredQiliOrigin,
+            )
+            val suffixMeta = listOf(
+                source?.displayName.orEmpty(),
+                source?.accountName.orEmpty(),
+                source?.name.orEmpty(),
+            ).joinToString(" ")
+            val matchTitle = CalendarSourceKinds.enrichTitleForMatching(
+                title,
+                CalendarSourceKinds.calendarTitleSuffix(suffixMeta),
+            )
             events.add(
                 mapOf(
                     "id" to instance.id,
+                    "uid" to detail?.uid.orEmpty(),
+                    "sourceId" to "phone:$calendarId",
+                    "sourceKind" to sourceKind,
                     // Keep the title exactly as supplied by the phone calendar.
                     // Hinge must not invent age/category text or rewrite a
                     // title based on a private provider field.
                     "title" to title,
+                    "matchTitle" to matchTitle,
                     "start" to instance.start,
                     "end" to instance.end,
                     "location" to instance.location,
                     "description" to description,
-                    "calendarName" to listOf(
-                        source?.displayName.orEmpty(),
-                        source?.name.orEmpty(),
-                    ).firstOrNull { it.isNotBlank() }.orEmpty(),
+                    "calendarName" to friendlyName,
                     "eventType" to eventType,
                     "eventColor" to (detail?.eventColor ?: instance.eventColor),
                     "timeZone" to timeZone,
+                    "readOnly" to true,
+                    "recurrenceRule" to detail?.rrule.orEmpty(),
                     "allDay" to instance.allDay,
                 ),
             )
@@ -2536,6 +2577,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
             CalendarContract.Events.ORGANIZER,
             CalendarContract.Events.CUSTOM_APP_PACKAGE,
             CalendarContract.Events.CUSTOM_APP_URI,
+            CalendarContract.Events.UID_2445,
+            CalendarContract.Events.RRULE,
         )
         val coreProjection = arrayOf(
             CalendarContract.Events._ID,
@@ -2578,6 +2621,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 val organizerIndex = it.getColumnIndex(CalendarContract.Events.ORGANIZER)
                 val customPackageIndex = it.getColumnIndex(CalendarContract.Events.CUSTOM_APP_PACKAGE)
                 val customUriIndex = it.getColumnIndex(CalendarContract.Events.CUSTOM_APP_URI)
+                val uidIndex = it.getColumnIndex(CalendarContract.Events.UID_2445)
+                val rruleIndex = it.getColumnIndex(CalendarContract.Events.RRULE)
                 while (it.moveToNext()) {
                     val id = cursorString(it, idIndex)
                     if (id.isBlank()) continue
@@ -2594,6 +2639,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         organizer = cursorString(it, organizerIndex),
                         customAppPackage = cursorString(it, customPackageIndex),
                         customAppUri = cursorString(it, customUriIndex),
+                        uid = cursorString(it, uidIndex),
+                        rrule = cursorString(it, rruleIndex),
                     )
                 }
             }
@@ -2690,6 +2737,135 @@ class MainActivity : androidx.activity.ComponentActivity() {
             result.error("calendar_unavailable", "手机没有可用的日历应用", error.message)
         } catch (error: Exception) {
             result.error("calendar_open_failed", "无法打开新建日程页面", error.message)
+        }
+    }
+
+    private fun readQiliStatus(): Map<String, Any?> {
+        val state = QiliStore.load(this)
+        return mapOf(
+            "enabled" to state.isConfigured,
+            "server" to state.server,
+            "username" to state.username,
+            "includePersonal" to state.includePersonal,
+            "includeGoogle" to state.includeGoogle,
+            "hiddenSourceIds" to state.hiddenSourceIds.toList(),
+            "lastSyncMs" to state.lastSyncMs,
+        )
+    }
+
+    private fun qiliLogin(call: NativeCall, result: NativeResult) {
+        val server = call.argument<String>("server")?.trim().orEmpty()
+        val username = call.argument<String>("username")?.trim().orEmpty()
+        val password = call.argument<String>("password").orEmpty()
+        val includePersonal = call.argument<Boolean>("includePersonal") != false
+        val includeGoogle = call.argument<Boolean>("includeGoogle") != false
+        contentExecutor.execute {
+            try {
+                val account = QiliClient().login(server, username, password)
+                QiliStore.saveAccount(this, account, includePersonal, includeGoogle)
+                val status = readQiliStatus()
+                runOnUiThread { result.success(status) }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    result.error("qili_login_failed", error.message ?: "栖历登录失败", null)
+                }
+            }
+        }
+    }
+
+    private fun qiliUpdateOptions(call: NativeCall, result: NativeResult) {
+        val includePersonal = call.argument<Boolean>("includePersonal") != false
+        val includeGoogle = call.argument<Boolean>("includeGoogle") != false
+        val resetHidden = call.argument<Boolean>("resetHidden") == true
+        QiliStore.updateOptions(this, includePersonal, includeGoogle, resetHidden)
+        result.success(readQiliStatus())
+    }
+
+    private fun qiliSetSourceHidden(call: NativeCall, result: NativeResult) {
+        val sourceId = call.argument<String>("sourceId")?.trim().orEmpty()
+        val hidden = call.argument<Boolean>("hidden") == true
+        if (sourceId.isNotEmpty()) {
+            QiliStore.setSourceHidden(this, sourceId, hidden)
+        }
+        result.success(readQiliStatus())
+    }
+
+    private fun readQiliEvents(result: NativeResult) {
+        contentExecutor.execute {
+            try {
+                val state = QiliStore.load(this)
+                if (!state.isConfigured) {
+                    runOnUiThread { result.success(emptyList<Map<String, Any?>>()) }
+                    return@execute
+                }
+                val account = QiliStore.tryLoadAccount(this)
+                if (account == null) {
+                    runOnUiThread { result.success(emptyList<Map<String, Any?>>()) }
+                    return@execute
+                }
+                val now = System.currentTimeMillis()
+                val events = QiliClient().loadAllEvents(
+                    account = account,
+                    includePersonal = state.includePersonal,
+                    includeGoogle = state.includeGoogle,
+                    rangeStartMs = now - 365L * 24L * 60L * 60L * 1000L,
+                    rangeEndMs = now + 730L * 24L * 60L * 60L * 1000L,
+                )
+                QiliStore.updateSyncTime(this, now)
+                val rows = events.map { e ->
+                    mapOf(
+                        "id" to e.id,
+                        "uid" to e.uid,
+                        "sourceId" to e.sourceId,
+                        "sourceKind" to e.sourceKind,
+                        "title" to e.title,
+                        "start" to e.start,
+                        "end" to e.end,
+                        "location" to e.location,
+                        "description" to e.description,
+                        "calendarName" to e.calendarName,
+                        "eventType" to e.eventType,
+                        "eventColor" to e.eventColor,
+                        "timeZone" to e.timeZone,
+                        "readOnly" to e.readOnly,
+                        "recurrenceRule" to e.recurrenceRule,
+                        "allDay" to e.allDay,
+                    )
+                }
+                runOnUiThread { result.success(rows) }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    result.error("qili_read_failed", error.message ?: "读取栖历失败", null)
+                }
+            }
+        }
+    }
+
+    private fun qiliCreateEvent(call: NativeCall, result: NativeResult) {
+        val title = call.argument<String>("title")?.trim().orEmpty()
+        val start = call.argument<Number>("start")?.toLong() ?: 0L
+        if (title.isBlank() || start <= 0L) {
+            result.error("invalid_argument", "创建日程缺少标题或开始时间", null)
+            return
+        }
+        val allDay = call.argument<Boolean>("allDay") == true
+        val end = call.argument<Number>("end")?.toLong()?.takeIf { it > start }
+            ?: if (allDay) start + 86_400_000L else start + 3_600_000L
+        val location = call.argument<String>("location")?.trim().orEmpty()
+        val description = call.argument<String>("description")?.trim().orEmpty()
+        contentExecutor.execute {
+            try {
+                val account = QiliStore.tryLoadAccount(this)
+                    ?: throw QiliSyncFailure("请先登录栖历")
+                val uid = "${UUID.randomUUID()}@hinge"
+                val ics = QiliIcal.buildSimpleEvent(uid, title, start, end, allDay, location, description)
+                QiliClient().putEvent(account, uid, ics)
+                runOnUiThread { result.success(true) }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    result.error("qili_create_failed", error.message ?: "保存到栖历失败", null)
+                }
+            }
         }
     }
 

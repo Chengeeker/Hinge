@@ -287,10 +287,16 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         tasks = runCatching { model.api.call("loadTasks").asRows() }.getOrNull()
     }
     var events by remember { mutableIntStateOf(0) }
+    var qiliConnected by remember { mutableStateOf(false) }
     var albums by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
-        events = runCatching { model.api.call("calendarEvents").asRows().size }.getOrDefault(0)
         albums = runCatching { model.api.call("photoAlbums").asRows().size }.getOrDefault(0)
+        val status = runCatching { model.api.call("qiliStatus").asMap() }.getOrDefault(emptyMap())
+        qiliConnected = status["enabled"] == true
+        val phone = runCatching { model.api.call("calendarEvents").asRows() }.getOrDefault(emptyList())
+        val qili = if (qiliConnected) runCatching { model.api.call("qiliEvents").asRows() }.getOrDefault(emptyList()) else emptyList()
+        val hidden = (status["hiddenSourceIds"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet().orEmpty()
+        events = CalendarEventDeduplicator.merge((qili + phone).map(UnifiedCalendarEvent::fromMap), hidden).events.size
     }
     val noteSummary = remember(notes) {
         notes?.let { all ->
@@ -329,7 +335,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         }
         Spacer(Modifier.height(16.dp))
         OriginalCard {
-            listOf(Triple("日历", "$events 项手机日程", "calendar_month"),
+            listOf(Triple("日历", if (qiliConnected) "$events 项日程 · 已接入栖历" else "$events 项手机日程", "calendar_month"),
                 Triple("相册", "$albums 个相册集，按最新照片显示封面", "photo_library"),
                 Triple("通知历史", "收集手机应用通知，支持按时间和应用筛选", "notifications")
             ).forEach { (title, subtitle, icon) ->
@@ -355,6 +361,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         row("无线 ADB",null,"adb")
         row("剪贴板同步",null,"content_paste")
         row("Cloud Relay",if(model.settings["cloudRelay"].asMap().text("deviceToken").isEmpty()) "未配置" else null,"cloud")
+        row("栖历日历", if (QiliStore.load(model.activity).isConfigured) "已连接" else "未配置", "calendar_month", "栖历日历")
         row("默认应用",null,"open_in_new")
         row("短信同步",null,"sms")
     }

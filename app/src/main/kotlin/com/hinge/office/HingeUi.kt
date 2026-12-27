@@ -322,7 +322,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                     "已连接的机型", "连接设备" -> DevicesPage(model, target.page, ::openFromList, sendAction)
                                     "工作区" -> OriginalWorkspace(model, ::openFromList)
                                     "设置" -> OriginalSettings(model) {
-                                        if (it in listOf("连接安全", "存储路径", "关于")) settingsDialog = it
+                                        if (it in listOf("连接安全", "存储路径", "关于", "栖历日历")) settingsDialog = it
                                         else openFromList(it)
                                     }
                                     "笔记", "待办" -> OriginalNotes(model, target.page == "待办", noteAction, workspace,
@@ -455,6 +455,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     when(settingsDialog){
         "连接安全"->PairingSettings(model){settingsDialog=""}
         "存储路径"->StorageDialog(model){settingsDialog=""}
+        "栖历日历"->QiliSettingsDialog(model){settingsDialog=""}
         "关于"->AboutDialog(model){settingsDialog=""}
     }
 }

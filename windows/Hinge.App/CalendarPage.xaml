@@ -90,8 +90,26 @@
                                 <TextBlock Text="跳转日期" VerticalAlignment="Center" />
                             </StackPanel>
                         </local:HandCursorButton>
+                        <local:HandCursorButton
+                            x:Name="SourcesButton" AutomationProperties.AutomationId="CalendarPage.SourcesButton"
+                            Style="{StaticResource HingeM3TextButtonStyle}"
+                            Click="SourcesButton_Click"
+                            ToolTipService.ToolTip="配置栖历账号与日程来源"
+                            AutomationProperties.Name="来源与栖历">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <SymbolIcon Symbol="Sync" VerticalAlignment="Center" />
+                                <TextBlock Text="来源与栖历" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </local:HandCursorButton>
                     </local:HingeWrapPanel>
                 </local:HingeWrapPanel>
+
+                <local:HingeWrapPanel
+                    x:Name="SourceFilterPanel"
+                    Spacing="8"
+                    LineSpacing="6"
+                    JustifyLastLine="False"
+                    Visibility="Collapsed" />
 
                 <Border Style="{StaticResource HingeCardStyle}" Padding="0">
                     <Grid x:Name="CalendarGrid" Padding="0">

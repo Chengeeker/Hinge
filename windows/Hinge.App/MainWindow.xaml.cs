@@ -2269,6 +2269,7 @@ public sealed partial class MainWindow : Window
         page.Test.Click += TestCloudRelay_Click;
         page.OneClickDeploy.Click += OneClickDeployCloudRelay_Click;
         page.AuthorizePeer.Click += AuthorizePeerCloudRelay_Click;
+        page.OpenWebPanel.Click += OpenWebPanelCloudRelay_Click;
         page.PasteInvite.Click += PasteInviteCloudRelay_Click;
         UpdateCloudRelayPresenceUi();
     }
@@ -8959,6 +8960,38 @@ public sealed partial class MainWindow : Window
         {
             _lastRelayInviteBundle = null;
             AuthorizePeerCloudRelay_Click(this, new RoutedEventArgs());
+        }
+    }
+
+    private async void OpenWebPanelCloudRelay_Click(object sender, RoutedEventArgs e)
+    {
+        var page = _cloudRelaySettingsPage;
+        if (page == null) return;
+        if (!_cloudRelaySettings.IsConfigured)
+        {
+            page.Status.Text = "请先部署并注册当前电脑，再打开管理面板。";
+            return;
+        }
+        page.IsEnabled = false;
+        try
+        {
+            page.Status.Text = "正在签发一次性网页登录票据…";
+            var ticket = await _cloudRelayClient.CreateAdminWebTicketAsync(_cloudRelaySettings, _localIdentity.DeviceId);
+            var url = $"{_cloudRelaySettings.Endpoint.TrimEnd('/')}/#ticket={Uri.EscapeDataString(ticket)}";
+            await Launcher.LaunchUriAsync(new Uri(url));
+            page.Status.Text = "已在浏览器免密打开 Relay 管理面板（30 分钟有效，无需输入部署 Token）。";
+        }
+        catch (CloudRelayException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            page.Status.Text = "当前中转服务尚未升级到 3.3.0，请先点击「原地升级现有 Worker」。";
+        }
+        catch (Exception ex)
+        {
+            page.Status.Text = $"打开管理面板失败：{ex.Message}";
+        }
+        finally
+        {
+            page.IsEnabled = true;
         }
     }
 

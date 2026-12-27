@@ -118,6 +118,25 @@ public sealed class CloudRelayClient : IDisposable
         return new CloudRelayInvite(inviteCode, expiresAt);
     }
 
+    public async Task<string> CreateAdminWebTicketAsync(
+        CloudRelaySettings settings,
+        string localHingeDeviceId,
+        CancellationToken cancellationToken = default)
+    {
+        string issuerRelay = CloudRelayCrypto.ComputeRelayDeviceId(
+            settings.RelayEncryptionKey,
+            localHingeDeviceId);
+        using var response = await SendAuthenticatedAsync(
+            HttpMethod.Post,
+            settings,
+            issuerRelay,
+            "/v1/admin/web-ticket",
+            JsonContent.Create(new { }, options: JsonOptions),
+            cancellationToken);
+        using var document = await ReadJsonOrThrowAsync(response);
+        return RequiredString(document.RootElement, "ticket");
+    }
+
     public async Task<CloudRelayCredentials> RegisterWithInviteAsync(
         string endpoint,
         string inviteCode,

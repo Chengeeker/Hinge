@@ -135,6 +135,22 @@ import java.security.SecureRandom
                         } finally { busy = false }
                     }
                 }) { Text("授权新设备") }
+                HingeOutlinedButton(enabled = !busy, onClick = {
+                    model.run {
+                        busy = true
+                        status = "正在签发一次性网页登录票据…"
+                        try {
+                            val ticket = Relay(values(), model.identity).createAdminWebTicket()
+                            val url = "${endpoint.trim().trimEnd('/')}/#ticket=${java.net.URLEncoder.encode(ticket, "UTF-8")}"
+                            model.activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                            status = "已在浏览器免密打开 Relay 管理面板（无需输入部署 Token）。"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            status = "打开管理面板失败：${e.message}"
+                        } finally { busy = false }
+                    }
+                }) { Text("打开管理面板") }
             }
         }
         if (lastInviteBundle.isNotEmpty()) {

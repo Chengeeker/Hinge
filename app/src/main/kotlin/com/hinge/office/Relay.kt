@@ -156,6 +156,11 @@ internal class Relay(
         return code to expiresAt
     }
 
+    suspend fun createAdminWebTicket(): String {
+        val result = JSONObject(String(request("POST", "/v1/admin/web-ticket", "{}".toByteArray(), retry = false, connectTimeoutMs = 8_000, readTimeoutMs = 15_000)))
+        return result.getString("ticket").also { require(it.isNotBlank()) }
+    }
+
     suspend fun registerWithInvite(inviteCode: String): String {
         require(inviteCode.isNotBlank()) { "授权码无效" }
         val data = mapOf("relayDeviceId" to local, "name" to device.text("name"), "platform" to "android", "clientVersion" to BuildConfig.VERSION_NAME)

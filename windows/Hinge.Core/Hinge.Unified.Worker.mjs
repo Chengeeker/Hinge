@@ -2148,7 +2148,7 @@ var bodyLimit = (options) => {
 };
 
 // src/lib/validation.ts
-var RELAY_VERSION = "3.2.0";
+var RELAY_VERSION = "3.3.0";
 var API_VERSION = 1;
 var CONFIG_SCHEMA_VERSION = 1;
 var PART_SIZE = 8 * 1024 * 1024;
@@ -2276,6 +2276,9 @@ var receiptKey = (sender, id) => `receipts/${sender}/${id}.json`;
 var acknowledgementKey = (receiver, id) => `acknowledgements/${receiver}/${id}.json`;
 var inviteKey = (hash) => `invites/${hash}.json`;
 var inviteUsedKey = (hash) => `inviteused/${hash}.json`;
+var adminTicketKey = (hash) => `admintickets/${hash}.json`;
+var adminTicketUsedKey = (hash) => `adminticketused/${hash}.json`;
+var adminSessionKey = (hash) => `adminsessions/${hash}.json`;
 async function readJson(env, key) {
   const object = await env.BUCKET.get(key);
   if (!object) return null;
@@ -2465,7 +2468,7 @@ async function cleanupExpired(env) {
   const prior = await readJson(env, progressKey);
   const progress = {};
   let failed = false;
-  for (const prefix of ["inbox/", "transfers/", "receipts/", "acknowledgements/", "invites/", "inviteused/", "clipboard/", claims]) {
+  for (const prefix of ["inbox/", "transfers/", "receipts/", "acknowledgements/", "invites/", "inviteused/", "admintickets/", "adminticketused/", "adminsessions/", "clipboard/", claims]) {
     try {
       const listed = await env.BUCKET.list({
         prefix,
@@ -2477,7 +2480,7 @@ async function cleanupExpired(env) {
         try {
           if (prefix === "inbox/") await expireInbox(env, key, now);
           else if (prefix === "transfers/") await expireTransfer(env, key, now);
-          else if (prefix === "invites/" || prefix === "inviteused/") {
+          else if (prefix === "invites/" || prefix === "inviteused/" || prefix === "admintickets/" || prefix === "adminticketused/" || prefix === "adminsessions/") {
             const stored = await readJson(env, key);
             if (!stored || !Number.isFinite(stored.expiresAt) || Number(stored.expiresAt) <= now) {
               await env.BUCKET.delete(key);
@@ -2564,7 +2567,7 @@ code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
   <section class="card">
     <h2>\u7BA1\u7406\u5458\u9762\u677F</h2>
     <div id="loginBox">
-      <p class="muted" style="margin:0 0 10px">\u8F93\u5165\u90E8\u7F72\u65F6\u7684 <code>RELAY_ADMIN_TOKEN</code> \u89E3\u9501\u8BBE\u5907\u7BA1\u7406\u3001\u6388\u6743\u7801\u751F\u6210\u4E0E\u8FC7\u671F\u6E05\u7406\u3002\u4EE4\u724C\u4EC5\u4FDD\u5B58\u5728\u5F53\u524D\u9875\u9762\u5185\u5B58\u4E2D\uFF0C\u5237\u65B0\u5373\u6E05\u7A7A\u3002</p>
+      <p class="muted" style="margin:0 0 10px">\u53EF\u76F4\u63A5\u4ECE\u7535\u8111\u6216\u624B\u673A Hinge \u7684\u300C\u8BBE\u7F6E \u2192 Cloud Relay \u2192 \u6253\u5F00\u7BA1\u7406\u9762\u677F\u300D\u4E00\u952E\u514D\u5BC6\u8FDB\u5165\uFF1B\u4E5F\u53EF\u8F93\u5165\u90E8\u7F72\u65F6\u7684 <code>RELAY_ADMIN_TOKEN</code>\u3002\u51ED\u636E\u4EC5\u4FDD\u5B58\u5728\u5F53\u524D\u9875\u9762\u5185\u5B58\u4E2D\uFF0C\u5237\u65B0\u5373\u6E05\u7A7A\u3002</p>
       <div class="row">
         <input id="adminInput" type="password" placeholder="\u7C98\u8D34 RELAY_ADMIN_TOKEN" autocomplete="off">
         <button class="primary" id="unlockBtn">\u89E3\u9501\u7BA1\u7406</button>
@@ -2705,7 +2708,23 @@ $("lockBtn").onclick=()=>{
   $("inviteBox").classList.add("hidden");$("adminPanel").classList.add("hidden");$("loginBox").classList.remove("hidden");
   setMsg("\u5DF2\u9501\u5B9A\u5E76\u6E05\u7A7A\u5185\u5B58\u4E2D\u7684\u4EE4\u724C\u3002");
 };
+async function tryTicketLogin(){
+  const m=/^#ticket=([A-Za-z0-9_-]{32,128})$/.exec(location.hash||"");
+  if(!m)return;
+  history.replaceState(null,"",location.pathname+location.search);
+  setMsg("\u6B63\u5728\u4F7F\u7528 Hinge \u4E00\u6B21\u6027\u7968\u636E\u767B\u5F55\u7BA1\u7406\u9762\u677F\u2026");
+  try{
+    const res=await fetch("/v1/admin/exchange",{method:"POST",headers:{"Authorization":"Bearer "+m[1]}});
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok||!data.sessionToken)throw new Error(data.error||("HTTP "+res.status));
+    adminToken=data.sessionToken;
+    await loadDevices();
+    $("loginBox").classList.add("hidden");$("adminPanel").classList.remove("hidden");
+    setMsg("\u5DF2\u901A\u8FC7 Hinge \u4E00\u952E\u514D\u5BC6\u8FDB\u5165\u7BA1\u7406\u9762\u677F\uFF0830 \u5206\u949F\u6709\u6548\uFF09\u3002","ok");
+  }catch(e){adminToken="";setMsg("\u4E00\u6B21\u6027\u7968\u636E\u767B\u5F55\u5931\u8D25\uFF1A"+e.message,"err");}
+}
 loadHealth();
+tryTicketLogin();
 })();
 <\/script>
 </body>
@@ -2830,6 +2849,14 @@ app.post("/v1/register", async (c) => {
   return registerNewDevice(c, body);
 });
 async function requireAdmin(c) {
+  const token = bearerToken(c.req.raw);
+  if (token && token.length >= 32 && token.length <= 128) {
+    const hash = await sha256Hex(token);
+    const session = await readJson(c.env, adminSessionKey(hash));
+    if (session && session.version === 1 && Number.isFinite(session.expiresAt) && session.expiresAt > Math.floor(Date.now() / 1e3)) {
+      return null;
+    }
+  }
   const adminAuth = verifyAdminToken(c.req.raw, c.env);
   if (adminAuth === "not_configured") {
     return json(c, {
@@ -2845,6 +2872,49 @@ async function requireAdmin(c) {
   }
   return null;
 }
+app.post("/v1/admin/web-ticket", async (c) => {
+  const device = await authenticateDevice(c.req.raw, c.env);
+  if (!device) return error(c, "device authentication failed", 401);
+  const now = Math.floor(Date.now() / 1e3);
+  const expiresAt = now + 120;
+  const ticket = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const hash = await sha256Hex(ticket);
+  await writeJson(c.env, adminTicketKey(hash), {
+    version: 1,
+    createdBy: device.relayDeviceId,
+    createdAt: now,
+    expiresAt
+  });
+  return json(c, { ticket, expiresAt });
+});
+app.post("/v1/admin/exchange", async (c) => {
+  const ticket = bearerToken(c.req.raw);
+  if (!ticket || ticket.length < 32 || ticket.length > 128) {
+    return json(c, { error: "Web login ticket is missing or invalid.", code: "ticket_invalid" }, 401);
+  }
+  const hash = await sha256Hex(ticket);
+  const record = await readJson(c.env, adminTicketKey(hash));
+  if (!record || record.version !== 1 || !Number.isFinite(record.expiresAt)) {
+    return json(c, { error: "Web login ticket not found or already used.", code: "ticket_invalid" }, 401);
+  }
+  const now = Math.floor(Date.now() / 1e3);
+  if (record.expiresAt <= now) {
+    await c.env.BUCKET.delete(adminTicketKey(hash));
+    return json(c, { error: "Web login ticket has expired. Re-open from Hinge.", code: "ticket_expired" }, 410);
+  }
+  const claimed = await insertJson(c.env, adminTicketUsedKey(hash), { usedAt: now, expiresAt: record.expiresAt });
+  if (!claimed) {
+    return json(c, { error: "Web login ticket has already been used.", code: "ticket_used" }, 409);
+  }
+  await c.env.BUCKET.delete(adminTicketKey(hash));
+  const sessionToken = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const sessionExpiresAt = now + 1800;
+  await writeJson(c.env, adminSessionKey(await sha256Hex(sessionToken)), {
+    version: 1,
+    expiresAt: sessionExpiresAt
+  });
+  return json(c, { sessionToken, expiresAt: sessionExpiresAt });
+});
 async function issueInvite(c, createdBy) {
   let body = {};
   try {

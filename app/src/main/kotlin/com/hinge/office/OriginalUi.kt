@@ -340,9 +340,9 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     OriginalPage(model.settings["floatingCapsuleNavigation"] == true) {
         OriginalCard {
             OriginalRow("笔记", noteSummary, "Symbols.note_rounded", action = { open("笔记") },
-                titleStyle = MaterialTheme.typography.titleMedium, iconColor = MaterialTheme.colorScheme.primary, endPadding = 16.dp)
+                titleStyle = MaterialTheme.typography.bodyLarge, endPadding = 16.dp)
             OriginalRow("待办", taskSummary, "Symbols.checklist_rounded", action = { open("待办") },
-                titleStyle = MaterialTheme.typography.titleMedium, iconColor = MaterialTheme.colorScheme.primary, endPadding = 16.dp)
+                titleStyle = MaterialTheme.typography.bodyLarge, endPadding = 16.dp)
         }
         Spacer(Modifier.height(16.dp))
         OriginalCard {
@@ -351,7 +351,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
                 Triple("通知历史", null, "notifications")
             ).forEach { (title, subtitle, icon) ->
                 OriginalRow(title, subtitle, "Symbols.${icon}_rounded", action = { open(title) },
-                    titleStyle = MaterialTheme.typography.titleMedium, iconColor = MaterialTheme.colorScheme.primary, endPadding = 16.dp)
+                    titleStyle = MaterialTheme.typography.bodyLarge, endPadding = 16.dp)
             }
         }
     }

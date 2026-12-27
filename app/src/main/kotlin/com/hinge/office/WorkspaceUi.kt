@@ -585,7 +585,7 @@ class PhotoGalleryRequest(
         }
     }
 
-    suspend fun load(reset: Boolean) {
+    suspend fun load(reset: Boolean, clearExisting: Boolean = reset) {
         if (loading && !reset) return
         val request = ++generation
         val target = album
@@ -594,7 +594,7 @@ class PhotoGalleryRequest(
         val showPhotos = target != null || searchingAll
         loading = true
         error = ""
-        if (reset) {
+        if (clearExisting) {
             photos = emptyList()
             total = 0
             origins.clear()
@@ -633,9 +633,17 @@ class PhotoGalleryRequest(
     val searchingAll = album == null && searchQuery.trim().isNotEmpty()
     val showPhotos = album != null || searchingAll
 
+    var lastQueryKey by remember { mutableStateOf<Triple<String, String, Int>?>(null) }
     LaunchedEffect(album, searchQuery, revision, model.foreground) {
-        if (album == null || searchQuery.isNotEmpty()) scroll.scrollTo(0)
-        load(true)
+        if (!model.foreground) return@LaunchedEffect
+        val key = Triple(album?.text("id").orEmpty(), searchQuery, revision)
+        val queryChanged = lastQueryKey != key
+        if (!queryChanged && galleryIndex != null) return@LaunchedEffect
+        lastQueryKey = key
+        if (queryChanged && (album == null || searchQuery.isNotEmpty())) scroll.scrollTo(0)
+        // Refreshing on foreground resume (e.g., returning from share sheet or delete dialog)
+        // must not clear photos/origins, or the active fullscreen viewer tears down and replays its open animation.
+        load(reset = true, clearExisting = queryChanged)
     }
     LaunchedEffect(album, searchQuery) {
         snapshotFlow { (album != null || searchQuery.isNotBlank()) && photos.size < total && !loading && scroll.maxValue - scroll.value < 900 }

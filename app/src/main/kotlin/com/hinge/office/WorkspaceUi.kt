@@ -358,73 +358,68 @@ import kotlin.math.roundToInt
 
     HingeAlertDialog(
         onDismissRequest = { if (!busy) close() },
-        title = { Text("日程来源与栖历") },
+        title = { Text("日历来源") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (sources.isNotEmpty()) {
-                    Text("显示的日程来源", style = MaterialTheme.typography.labelLarge)
-                    sources.forEach { src ->
-                        val visible = src.sourceId !in hiddenIds
-                        val detail = if (src.mergedAwayCount > 0) "${src.eventCount} 条 · 已合并 ${src.mergedAwayCount}" else "${src.eventCount} 条"
-                        val dotColor = src.color?.takeIf { it != 0L }?.let { Color(it.toInt() or 0xFF000000.toInt()) }
-                            ?: MaterialTheme.colorScheme.primary
-                        Row(
-                            Modifier.fillMaxWidth().clickable(enabled = !busy) {
-                                model.run {
-                                    val next = model.api.call("qiliSetSourceHidden", mapOf("sourceId" to src.sourceId, "hidden" to visible)).asMap()
-                                    status = next
-                                    onFilterChanged(next)
-                                }
-                            },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(visible, onCheckedChange = null, enabled = !busy)
-                            Spacer(Modifier.width(6.dp))
-                            Box(Modifier.size(8.dp).background(dotColor, CircleShape))
-                            Spacer(Modifier.width(8.dp))
-                            Text("${src.displayName}（$detail）", style = MaterialTheme.typography.bodyMedium)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("显示的日历", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(4.dp))
+                        sources.forEach { src ->
+                            val visible = src.sourceId !in hiddenIds
+                            val dotColor = src.color?.takeIf { it != 0L }?.let { Color(it.toInt() or 0xFF000000.toInt()) }
+                                ?: MaterialTheme.colorScheme.primary
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !busy) {
+                                    model.run {
+                                        val next = model.api.call("qiliSetSourceHidden", mapOf("sourceId" to src.sourceId, "hidden" to visible)).asMap()
+                                        status = next
+                                        onFilterChanged(next)
+                                    }
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.size(10.dp).background(dotColor, CircleShape))
+                                Spacer(Modifier.width(12.dp))
+                                Text(src.displayName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text("${src.eventCount}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.width(12.dp))
+                                Switch(checked = visible, onCheckedChange = null, enabled = !busy)
+                            }
                         }
                     }
-                    if (hiddenIds.isNotEmpty()) {
-                        TextButton(onClick = {
-                            model.run {
-                                val next = model.api.call("qiliResetHidden").asMap()
-                                status = next
-                                onFilterChanged(next)
-                            }
-                        }) { Text("全部显示") }
-                    }
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    HorizontalDivider()
                 }
 
-                Text("栖历账号（CalDAV）", style = MaterialTheme.typography.labelLarge)
-                if (!connected) {
-                    HingeTextField(server, { server = it }, label = { Text("服务器地址") }, placeholder = { Text("https://qili.example.com") }, maxLines = 1, enabled = !busy)
-                    HingeTextField(username, { username = it }, label = { Text("用户名") }, maxLines = 1, enabled = !busy)
-                    HingeTextField(password, { password = it }, label = { Text("网页密码或设备密码") }, maxLines = 1, enabled = !busy, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(includePersonal, { includePersonal = it }, enabled = !busy)
-                        Text("同步个人日历（可读写）", style = MaterialTheme.typography.bodyMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(if (connected) "栖历" else "栖历账号", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!connected) {
+                        HingeTextField(server, { server = it }, label = { Text("服务器地址") }, placeholder = { Text("https://qili.example.com") }, maxLines = 1, enabled = !busy)
+                        HingeTextField(username, { username = it }, label = { Text("用户名") }, maxLines = 1, enabled = !busy)
+                        HingeTextField(password, { password = it }, label = { Text("密码") }, placeholder = { Text("网页密码或设备密码") }, maxLines = 1, enabled = !busy, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(status.text("username"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val host = status.text("server").removePrefix("https://").trimEnd('/')
+                            val last = status.number("lastSyncMs")
+                            val sub = if (last > 0L) "$host · 同步于 ${java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(Date(last))}" else host
+                            Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(enabled = !busy) { includePersonal = !includePersonal },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("个人日历", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            Switch(checked = includePersonal, onCheckedChange = null, enabled = !busy)
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(enabled = !busy) { includeGoogle = !includeGoogle },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Google 订阅", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            Switch(checked = includeGoogle, onCheckedChange = null, enabled = !busy)
+                        }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(includeGoogle, { includeGoogle = it }, enabled = !busy)
-                        Text("同步 Google 订阅（只读）", style = MaterialTheme.typography.bodyMedium)
-                    }
-                } else {
-                    Text("${status.text("username")} · ${status.text("server").removePrefix("https://").trimEnd('/')}", style = MaterialTheme.typography.bodyMedium)
-                    val last = status.number("lastSyncMs")
-                    if (last > 0L) {
-                        Text("上次同步：${java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.CHINA).format(Date(last))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(includePersonal, { includePersonal = it }, enabled = !busy)
-                        Text("同步个人日历（可读写）", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(includeGoogle, { includeGoogle = it }, enabled = !busy)
-                        Text("同步 Google 订阅（只读）", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Text("相同日程自动按优先级合并去重（栖历 > Google > 本地 > 副本），15 分钟内同名但内容不同的仅标记“疑似重复”。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 if (busy) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
@@ -441,8 +436,8 @@ import kotlin.math.roundToInt
                                 "server" to server.trim(),
                                 "username" to username.trim(),
                                 "password" to password,
-                                "includePersonal" to includePersonal,
-                                "includeGoogle" to includeGoogle,
+                                "includePersonal" to true,
+                                "includeGoogle" to true,
                             ))
                         } else {
                             model.api.call("qiliUpdateOptions", mapOf(
@@ -458,7 +453,7 @@ import kotlin.math.roundToInt
                         busy = false
                     }
                 }
-            }) { Text(if (connected) "保存" else "登录并保存") }
+            }) { Text(if (connected) "保存" else "登录") }
         },
         dismissButton = {
             Row {
@@ -469,9 +464,9 @@ import kotlin.math.roundToInt
                             onChanged()
                             close()
                         }
-                    }) { Text("退出栖历", color = MaterialTheme.colorScheme.error) }
+                    }) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
                 }
-                TextButton(enabled = !busy, onClick = close) { Text("关闭") }
+                TextButton(enabled = !busy, onClick = close) { Text("取消") }
             }
         },
     )

@@ -455,13 +455,13 @@ fun ReviewGallery(media: List<GalleryMedia>, start: Int, sources: Map<Int, Galle
             else if (motion.position == 1f && !closing) hdrActive = true
         }
         DisposableEffect(window, hdrActive) {
-            val original = window?.colorMode
+            val original = if (Build.VERSION.SDK_INT >= 26) window?.colorMode else null
             val changed = Build.VERSION.SDK_INT >= 34 && hdrActive && view.display?.isHdr == true && original != ActivityInfo.COLOR_MODE_HDR
-            if (changed) {
+            if (Build.VERSION.SDK_INT >= 34 && changed) {
                 window?.colorMode = ActivityInfo.COLOR_MODE_HDR
                 if (Build.VERSION.SDK_INT >= 35) window?.setDesiredHdrHeadroom(0f)
             }
-            onDispose { if (changed && original != null) window?.colorMode = original }
+            onDispose { if (Build.VERSION.SDK_INT >= 34 && changed && original != null) window?.colorMode = original }
         }
         fun back() {
             when {

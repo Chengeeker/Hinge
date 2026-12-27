@@ -40,4 +40,39 @@ class RelayPresenceTest {
         assertEquals("2.0.0", legacy.version)
         assertTrue(legacy.capabilities.isEmpty())
     }
+
+    @Test
+    fun parseRelaySetupBundleValidatesPayload() {
+        val key = randomKey()
+        val rawJson = """{"endpoint":"https://hinge-relay-demo.example.workers.dev","key":"$key","adminToken":"abcdefghijklmnop"}"""
+        val valid = "hinge-relay-setup://v1/" + RelayCrypto.encode(rawJson.toByteArray(Charsets.UTF_8))
+        val parsed = parseRelaySetupBundle(valid)
+        assertEquals("https://hinge-relay-demo.example.workers.dev", parsed?.first)
+        assertEquals(key, parsed?.second)
+        assertEquals("abcdefghijklmnop", parsed?.third)
+
+        assertNull(parseRelaySetupBundle("not-a-bundle"))
+        val badToken = """{"endpoint":"https://hinge-relay-demo.example.workers.dev","key":"$key","adminToken":"123"}"""
+        assertNull(parseRelaySetupBundle("hinge-relay-setup://v1/" + RelayCrypto.encode(badToken.toByteArray(Charsets.UTF_8))))
+    }
+
+    @Test
+    fun desktopRelayConfigParsesUnifiedAndLegacyEntries() {
+        val unified = DesktopRelayConfig.parse(org.json.JSONObject()
+            .put("host", "hinge-relay-demo.example.workers.dev")
+            .put("key", "opaque_relay_device_id_123")
+            .put("unified", true))
+        assertTrue(unified?.unified == true)
+        assertEquals("hinge-relay-demo.example.workers.dev", unified?.host)
+
+        val legacy = DesktopRelayConfig.parse(org.json.JSONObject()
+            .put("host", "hinge-desktop-0123456789abcdef.example.workers.dev")
+            .put("key", "a".repeat(64)))
+        assertFalse(legacy?.unified ?: true)
+
+        assertNull(DesktopRelayConfig.parse(org.json.JSONObject()
+            .put("host", "hinge-relay-demo.example.workers.dev")
+            .put("key", "short")
+            .put("unified", true)))
+    }
 }

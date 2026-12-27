@@ -211,6 +211,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
                 val checking = !connected && model.isCheckingConnection(id)
                 val nearby = model.devices.any { sameDeviceId(it.text("deviceId"), id) }
                 val connecting = sameDeviceId(model.connectingDevice, id)
+                val relayOnline = !connected && !nearby && model.deviceReachability(id) == DeviceReachability.RELAY_ONLINE
                 val duplicate = connectedDeviceLabel(peer, known) != peer.text("name")
                 val connId = ready.firstOrNull { sameDeviceId(it.text("deviceId"), id) }?.text("connectionId").orEmpty()
                 ComputerHomeCard(
@@ -222,6 +223,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
                     connecting = connecting,
                     checking = checking,
                     nearby = nearby,
+                    relayOnline = relayOnline,
                     deviceIdHint = if (duplicate) "ID ${id.take(8)}" else null,
                 ) {
                     model.selectedPeer = ready.firstOrNull { sameDeviceId(it.text("deviceId"), id) } ?: peer

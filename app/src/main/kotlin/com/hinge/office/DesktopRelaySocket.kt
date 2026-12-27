@@ -94,8 +94,20 @@ internal class DesktopRelaySocket : Closeable {
             .dns(object : Dns {
                 override fun lookup(hostname: String) = network.getAllByName(hostname).toList()
             }).build()
-        val request = Request.Builder().url("wss://${config.host}/v1/phone")
-            .header("Authorization", "Bearer ${config.key}").build()
+        val request = if (config.unified) {
+            val (endpoint, token, localRelayId) = DesktopRelayStore.readUnifiedCredentials(context)
+                ?: throw IOException("请先在设置 → Cloud Relay 完成设备注册")
+            val scheme = if (endpoint.startsWith("https://", ignoreCase = true)) "wss://" else "ws://"
+            val authority = endpoint.substringAfter("://")
+            val encodedTarget = java.net.URLEncoder.encode(config.key, "UTF-8")
+            Request.Builder().url("$scheme$authority/v1/desktop/phone?target=$encodedTarget")
+                .header("Authorization", "Bearer $token")
+                .header("X-Hinge-Relay-Device", localRelayId)
+                .build()
+        } else {
+            Request.Builder().url("wss://${config.host}/v1/phone")
+                .header("Authorization", "Bearer ${config.key}").build()
+        }
         val link = desktopRelayPipe(client)
         pipe = link
         try {

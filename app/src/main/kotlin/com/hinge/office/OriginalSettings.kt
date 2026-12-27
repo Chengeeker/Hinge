@@ -122,10 +122,12 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
             val id = peer.text("deviceId")
             val session = ready.firstOrNull { sameDeviceId(it.text("deviceId"), id) }
             val online = session != null || model.devices.any { sameDeviceId(it.text("deviceId"), id) }
+            val relayOnline = !online && model.deviceReachability(id) == DeviceReachability.RELAY_ONLINE
             val working = sameDeviceId(model.connectingDevice, id)
             val state = when {
                 session != null -> "已连接"
                 working -> "连接中…"
+                relayOnline -> "公网在线 · 未连局域网"
                 !online -> "离线"
                 peer["pairingRequired"] == true -> "需要配对码"
                 else -> "已发现"

@@ -187,12 +187,19 @@ internal fun StatusPill(label: String, color: Color, modifier: Modifier = Modifi
     }
 }
 
-private fun peerStatusVisual(connected: Boolean, connecting: Boolean, checking: Boolean, nearby: Boolean): Pair<String, Color> =
+private fun peerStatusVisual(
+    connected: Boolean,
+    connecting: Boolean,
+    checking: Boolean,
+    nearby: Boolean,
+    relayOnline: Boolean = false,
+): Pair<String, Color> =
     when {
         connected -> "在线" to Color(0xFF34D343)
         connecting -> "连接中" to Color(0xFFFBBF24)
         checking -> "确认中" to Color(0xFFFBBF24)
         nearby -> "可连接" to Color(0xFF60A5FA)
+        relayOnline -> "公网在线" to Color(0xFF38BDF8)
         else -> "离线" to Color(0xFF9CA3AF)
     }
 
@@ -206,10 +213,11 @@ internal fun ComputerHomeCard(
     connecting: Boolean,
     checking: Boolean,
     nearby: Boolean,
+    relayOnline: Boolean = false,
     deviceIdHint: String? = null,
     onClick: () -> Unit,
 ) {
-    val (statusText, statusColor) = peerStatusVisual(connected, connecting, checking, nearby)
+    val (statusText, statusColor) = peerStatusVisual(connected, connecting, checking, nearby, relayOnline)
     val wallpaper = rememberPcWallpaper(model, deviceId, connectionId)
     Surface(
         onClick = onClick,
@@ -283,7 +291,9 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
     val nearby = model.devices.any { sameDeviceId(it.text("deviceId"), deviceId) }
     val connecting = sameDeviceId(model.connectingDevice, deviceId)
     val checking = !connected && model.isCheckingConnection(deviceId)
-    val (statusText, statusColor) = peerStatusVisual(connected, connecting, checking, nearby)
+    val relayOnline = !connected && !nearby && model.deviceReachability(deviceId) == DeviceReachability.RELAY_ONLINE
+    val relayDesktopReady = relayOnline && DesktopRelayStore.configured(model.activity, deviceId)
+    val (statusText, statusColor) = peerStatusVisual(connected, connecting, checking, nearby, relayOnline)
     val canWake = deviceId.isNotBlank() && WakeOnLan.trustedComputer(model.recentDevices, deviceId) != null
     val wallpaper = rememberPcWallpaper(model, deviceId, connectionId)
 
@@ -336,6 +346,20 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
                 model.connectPeer(peer)
                 model.message = "正在连接电脑，连上后再次点击进入桌面"
             }
+            relayDesktopReady -> {
+                val route = runCatching { TunnelRoute.relay(model.activity, deviceId) }.getOrNull()
+                if (route != null) {
+                    model.selectedPeer = peer + mapOf("remoteAddress" to route.host, "tunnel" to route,
+                        "connectionId" to "tunnel-${java.util.UUID.randomUUID()}")
+                    model.desktop = emptyMap()
+                    open("电脑桌面")
+                } else {
+                    open("外网远控")
+                }
+            }
+            relayOnline -> {
+                model.message = "电脑当前公网在线（未连局域网），文件可经中继发送，远程控制需先同步公网远控配置或连入同一局域网。"
+            }
             canWake -> showWakeForm = true
             else -> open("连接设备")
         }
@@ -343,7 +367,7 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
 
     fun launchPcApp(app: Map<String, Any?>) {
         if (!connected || connectionId.isBlank()) {
-            model.message = "电脑未在线，请先连接"
+            model.message = if (relayOnline) "电脑公网在线但未连局域网，启动应用需直连局域网" else "电脑未在线，请先连接"
             return
         }
         val path = app.text("path")
@@ -446,6 +470,8 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
                                 when {
                                     connected -> "进入桌面"
                                     nearby -> "连接电脑"
+                                    relayDesktopReady -> "公网桌面"
+                                    relayOnline -> "公网在线 · 未连局域网"
                                     canWake -> "远程开机"
                                     else -> "进入桌面"
                                 },

@@ -100,4 +100,25 @@ public class CloudRelayUnifiedTests
         Assert.Null(CloudRelayPresenceCrypto.TryOpen(key, sender, "signal", sealedEnvelope));
         Assert.Null(CloudRelayPresenceCrypto.TryOpen(key, sender, "presence", sealedEnvelope[..^2] + "AA"));
     }
+
+    [Fact]
+    public void UnifiedDesktopRelayConfigReusesCloudRelayWithoutLeakingDeviceToken()
+    {
+        var key = CloudRelayCrypto.GenerateEncryptionKey();
+        var settings = new CloudRelaySettings
+        {
+            Enabled = true,
+            Endpoint = "https://hinge-relay-abc123.example.workers.dev",
+            DeviceToken = "secret-device-token-123456",
+            RelayEncryptionKey = key
+        };
+        var unified = DesktopRelayConfig.FromUnified(settings, "win-pc-01");
+        Assert.NotNull(unified);
+        Assert.True(unified!.Unified);
+        Assert.True(unified.IsValid);
+        Assert.Equal("hinge-relay-abc123.example.workers.dev", unified.Host);
+        Assert.Equal(CloudRelayCrypto.ComputeRelayDeviceId(key, "win-pc-01"), unified.PhoneKey);
+        Assert.DoesNotContain(settings.DeviceToken, unified.ToString());
+        Assert.DoesNotContain(settings.DeviceToken, unified.PhoneKey);
+    }
 }

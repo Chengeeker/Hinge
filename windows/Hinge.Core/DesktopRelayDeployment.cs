@@ -9,17 +9,39 @@ using System.Text.RegularExpressions;
 
 namespace Hinge.Core;
 
-public sealed record DesktopRelayConfig(string Host, string HostKey, string PhoneKey)
+public sealed record DesktopRelayConfig(
+    string Host,
+    string HostKey,
+    string PhoneKey,
+    bool Unified = false,
+    string? Endpoint = null,
+    string? RelayDeviceId = null)
 {
     [JsonIgnore]
-    public bool IsValid => Host is { Length: <= 110 } &&
-        Regex.IsMatch(Host, @"\Ahinge-desktop-[0-9a-f]{16}\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev\z") &&
-        IsKey(HostKey) && IsKey(PhoneKey) && HostKey != PhoneKey;
+    public bool IsValid => Unified
+        ? Uri.TryCreate(Endpoint, UriKind.Absolute, out var uri) &&
+          uri.Scheme is "https" or "http" &&
+          !string.IsNullOrWhiteSpace(Host) &&
+          !string.IsNullOrWhiteSpace(HostKey) &&
+          !string.IsNullOrWhiteSpace(PhoneKey) &&
+          !string.IsNullOrWhiteSpace(RelayDeviceId)
+        : Host is { Length: <= 110 } &&
+          Regex.IsMatch(Host, @"\Ahinge-desktop-[0-9a-f]{16}\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev\z") &&
+          IsKey(HostKey) && IsKey(PhoneKey) && HostKey != PhoneKey;
+
+    public static DesktopRelayConfig? FromUnified(CloudRelaySettings settings, string localHingeDeviceId)
+    {
+        if (!settings.IsConfigured || string.IsNullOrWhiteSpace(localHingeDeviceId)) return null;
+        if (!Uri.TryCreate(settings.Endpoint.Trim().TrimEnd('/'), UriKind.Absolute, out var uri)) return null;
+        var relayId = CloudRelayCrypto.ComputeRelayDeviceId(settings.RelayEncryptionKey, localHingeDeviceId);
+        return new DesktopRelayConfig(uri.Authority, settings.DeviceToken, relayId, Unified: true,
+            Endpoint: uri.ToString().TrimEnd('/'), RelayDeviceId: relayId);
+    }
 
     private static bool IsKey(string? value) =>
         value is { Length: 64 } && Regex.IsMatch(value, @"\A[a-f0-9]+\z");
 
-    public override string ToString() => $"Hinge desktop ({Host})";
+    public override string ToString() => Unified ? $"Hinge unified relay ({Host})" : $"Hinge desktop ({Host})";
 }
 
 /// <summary>One explicit deployment with an account-scoped API token. No global CLI login.</summary>

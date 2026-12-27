@@ -142,6 +142,8 @@ public sealed class DesktopMediaServer : IAsyncDisposable
     {
         if (tunnel) return overRelay ? true : null;
         if (!requested || _relay == null || !_isTrustedRelayPeer!(id)) return null;
+        if (_relay.Unified)
+            return new { host = _relay.Host, key = _relay.PhoneKey, unified = true };
         return new { host = _relay.Host, key = _relay.PhoneKey };
     }
 

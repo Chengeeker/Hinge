@@ -12,16 +12,23 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 
 /** Deliberately not a data class. Its contents must not appear in UI state or logs. */
-internal class DesktopRelayConfig private constructor(val host: String, val key: String) {
+internal class DesktopRelayConfig private constructor(val host: String, val key: String, val unified: Boolean = false) {
     companion object {
         private val domain = Regex("hinge-desktop-[0-9a-f]{16}[.][a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.]workers[.]dev")
+        private val unifiedHost = Regex("[A-Za-z0-9.-]+(?::[0-9]{1,5})?")
         private val token = Regex("[0-9a-f]{64}")
+        private val relayId = Regex("[A-Za-z0-9_-]{8,160}")
 
         fun parse(data: JSONObject?): DesktopRelayConfig? {
             if (data == null) return null
             val host = data.opt("host") as? String ?: return null
             val key = data.opt("key") as? String ?: return null
-            return if (domain.matches(host) && token.matches(key)) DesktopRelayConfig(host, key) else null
+            val unified = data.optBoolean("unified", false)
+            return when {
+                unified && unifiedHost.matches(host) && relayId.matches(key) -> DesktopRelayConfig(host, key, unified = true)
+                !unified && domain.matches(host) && token.matches(key) -> DesktopRelayConfig(host, key, unified = false)
+                else -> null
+            }
         }
     }
 }
@@ -56,7 +63,11 @@ internal object DesktopRelayStore {
         cipher.init(Cipher.ENCRYPT_MODE, secret)
         check(cipher.iv.size == 12)
         cipher.updateAAD("$id/$pin".toByteArray())
-        val bytes = JSONObject().put("host", config.host).put("key", config.key).toString().toByteArray()
+        val bytes = JSONObject()
+            .put("host", config.host)
+            .put("key", config.key)
+            .put("unified", config.unified)
+            .toString().toByteArray()
         return cipher.iv + cipher.doFinal(bytes)
     }
 
@@ -81,6 +92,21 @@ internal object DesktopRelayStore {
         } catch (_: Exception) { null }
         return data.edit().putString(entry(id), encrypted).commit() &&
             (encrypted != null || reply.isNull("desktopRelay"))
+    }
+
+    fun saveLocalRelayDeviceId(context: Context, localRelayDeviceId: String) {
+        context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+            .edit().putString("cloud_relay_local_device_id", localRelayDeviceId).apply()
+    }
+
+    fun readUnifiedCredentials(context: Context): Triple<String, String, String>? {
+        val prefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("cloud_relay_enabled", false)) return null
+        val endpoint = prefs.getString("cloud_relay_endpoint", "").orEmpty().trim().trimEnd('/')
+        val token = prefs.getString("cloud_relay_device_token", "").orEmpty().trim()
+        val localId = prefs.getString("cloud_relay_local_device_id", "").orEmpty().trim()
+        if (endpoint.isBlank() || token.isBlank() || localId.isBlank()) return null
+        return Triple(endpoint, token, localId)
     }
 
     @Synchronized

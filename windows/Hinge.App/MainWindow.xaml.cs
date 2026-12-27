@@ -2553,7 +2553,53 @@ public sealed partial class MainWindow : Window
                 DeviceToken = creds.DeviceToken,
                 RelayEncryptionKey = deployed.RelayEncryptionKey
             });
-            page.Status.Text = $"部署并注册成功！地址：{deployed.Endpoint}。临时部署 Token 仅留在上方输入框供你立即在手机端注册（重启或离开页面即清空，不会落盘保存）。";
+            page.Status.Text = $"部署并注册成功！地址：{deployed.Endpoint}。";
+            var setupJson = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                endpoint = deployed.Endpoint,
+                key = deployed.RelayEncryptionKey,
+                adminToken = deployed.AdminToken
+            });
+            var setupBundle = "hinge-relay-setup://v1/" + CloudRelayCrypto.ToBase64Url(System.Text.Encoding.UTF8.GetBytes(setupJson));
+            var copyPanel = new StackPanel { Spacing = 10 };
+            void CopyText(string value, string tip)
+            {
+                var pkg = new DataPackage();
+                pkg.SetText(value);
+                Clipboard.SetContent(pkg);
+                page.Status.Text = tip;
+            }
+            copyPanel.Children.Add(new TextBlock
+            {
+                Text = "Windows 已部署并完成本机注册。打开手机 Hinge → 设置 → Cloud Relay → 点击「粘贴导入包」再点「注册此设备」即可完成。\n\n临时部署 Token 仅在本次弹窗与输入框中保留，不会写入磁盘。",
+                TextWrapping = TextWrapping.Wrap,
+                Style = (Style)Application.Current.Resources["HingeM3BodyVariantStyle"]
+            });
+            var row1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var copyBundleBtn = new Button { Content = "复制手机导入包", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+            copyBundleBtn.Click += (_, _) => CopyText(setupBundle, "已复制手机导入包（含临时部署 Token）。请在手机端粘贴导入后及时清空剪贴板。");
+            var copyEndpointBtn = new Button { Content = "复制地址" };
+            copyEndpointBtn.Click += (_, _) => CopyText(deployed.Endpoint, "已复制 Relay 服务地址。");
+            var copyKeyBtn = new Button { Content = "复制密钥" };
+            copyKeyBtn.Click += (_, _) => CopyText(deployed.RelayEncryptionKey, "已复制 Relay 加密密钥。");
+            var copyTokenBtn = new Button { Content = "复制部署 Token" };
+            copyTokenBtn.Click += (_, _) => CopyText(deployed.AdminToken, "已复制临时部署 Token。");
+            row1.Children.Add(copyBundleBtn);
+            row1.Children.Add(copyEndpointBtn);
+            var row2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            row2.Children.Add(copyKeyBtn);
+            row2.Children.Add(copyTokenBtn);
+            copyPanel.Children.Add(row1);
+            copyPanel.Children.Add(row2);
+            var doneDialog = new ContentDialog
+            {
+                Title = "统一 Hinge Relay 部署成功",
+                Content = copyPanel,
+                CloseButtonText = "完成",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = page.XamlRoot
+            };
+            await ShowContentDialogAsync(doneDialog);
         }
         catch (Exception ex)
         {

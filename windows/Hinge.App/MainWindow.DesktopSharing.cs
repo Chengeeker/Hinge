@@ -308,7 +308,10 @@ public sealed partial class MainWindow
                     try { DesktopSystemActions.Execute(action); }
                     catch (Exception error) { throw new IOException("系统操作未能执行：" + error.Message, error); }
                 }, isTrustedTunnelPeer: _desktopTunnelEnabled ? IsDesktopTunnelPeerAllowed : null,
-                relay: _desktopRelayEnabled ? _desktopRelayConfig : null, isTrustedRelayPeer: IsDesktopRelayPeerAllowed);
+                relay: _desktopRelayEnabled
+                    ? (_desktopRelayConfig ?? (_cloudRelayPresenceSupported ? DesktopRelayConfig.FromUnified(_cloudRelaySettings, _localIdentity.DeviceId) : null))
+                    : null,
+                isTrustedRelayPeer: IsDesktopRelayPeerAllowed);
             source.EncoderSelected += (_, message) => DispatcherQueue.TryEnqueue(() =>
             {
                 if (_desktopMediaServer != server) return;

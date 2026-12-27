@@ -55,9 +55,22 @@ import java.security.SecureRandom
         }
         Spacer(Modifier.height(12.dp));HingeTextField(endpoint,{endpoint=it;admin="";status=""},enabled=!busy,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Uri),label={Text("Relay 地址")},placeholder={Text("https://relay.example.com")},modifier=Modifier.fillMaxWidth())
         Spacer(Modifier.height(12.dp));HingeTextField(key,{key=it;status=""},enabled=!busy,label={Text("Relay 加密密钥")},supportingText={Text("两台已信任设备必须使用同一密钥；密钥不会上传到中转服务。")},modifier=Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp));FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Spacer(Modifier.height(8.dp));FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             HingeOutlinedButton(onClick={key=RelayCrypto.encode(ByteArray(32).also{SecureRandom().nextBytes(it)});status="已生成新密钥。请在两台已信任设备上使用同一密钥后再注册。"},enabled=!busy){HIcon("Icons.refresh");Spacer(Modifier.width(8.dp));Text("生成密钥")}
             HingeOutlinedButton(onClick={if(key.isNotBlank()){copyText(model,key);status="Relay 密钥已复制到系统剪贴板。"}}){HIcon("Icons.copy");Spacer(Modifier.width(8.dp));Text("复制密钥")}
+            HingeOutlinedButton(enabled=!busy,onClick={
+                val clip = model.activity.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                val imported = parseRelaySetupBundle(clip)
+                if (imported != null) {
+                    endpoint = imported.first
+                    key = imported.second
+                    admin = imported.third
+                    status = "已从剪贴板导入配置，点击「注册此设备」即可完成。"
+                } else {
+                    status = "剪贴板中没有有效的 Hinge Relay 导入包（可在电脑一键部署完成后复制）。"
+                }
+            }){Text("粘贴导入包")}
         }
         Spacer(Modifier.height(12.dp));HingeTextField(admin,{admin=it},enabled=!busy,label={Text("部署 Token（仅注册时使用）")},supportingText={Text("仅用于注册，注册后使用设备令牌。")},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
         Spacer(Modifier.height(12.dp));@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -120,6 +133,18 @@ import java.security.SecureRandom
             Text(model.relayStatus, color = MaterialTheme.colorScheme.error)
         }
         Spacer(Modifier.height(20.dp))
-        Text("中断后重新发送相同文件可继续上传。空闲时最长每 5 分钟检查一次，回到前台会尽快检查。应用被系统停止后需重新打开才能收件。")
+        Text("中断后重新发送相同文件可继续上传。实时通道连通后新文件会立即唤醒拉取；离线时最长每 5 分钟轮询一次。")
     }
+}
+
+internal fun parseRelaySetupBundle(raw: String): Triple<String, String, String>? {
+    val prefix = "hinge-relay-setup://v1/"
+    if (!raw.startsWith(prefix)) return null
+    return runCatching {
+        val json = org.json.JSONObject(String(RelayCrypto.decode(raw.removePrefix(prefix)), Charsets.UTF_8))
+        val ep = relayEndpoint(json.getString("endpoint"))
+        val k = json.getString("key").trim().also { RelayCrypto.key(it) }
+        val adm = json.getString("adminToken").trim().also { require(it.length >= 8) }
+        Triple(ep, k, adm)
+    }.getOrNull()
 }

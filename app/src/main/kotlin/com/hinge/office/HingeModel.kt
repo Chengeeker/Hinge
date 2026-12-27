@@ -624,6 +624,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             val endpoint = config.text("endpoint")
             val token = config.text("deviceToken")
             val localRelayId = runCatching { RelayCrypto.id(secret, identity.text("deviceId")) }.getOrNull() ?: return@launch
+            DesktopRelayStore.saveLocalRelayDeviceId(activity, localRelayId)
             val trusted = withContext(storage) {
                 readList("trust_store.json")
                     .filter { it.text("trustState") == "trusted" }

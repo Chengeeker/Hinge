@@ -16,12 +16,16 @@ internal static class DesktopRelayHost
         {
             AllowAutoRedirect = false, UseCookies = false, ConnectCallback = ConnectSocketAsync
         });
-        var endpoint = new Uri($"wss://{config.Host}/v1/host");
+        var endpoint = config.Unified
+            ? BuildUnifiedEndpoint(config.Endpoint!, "/v1/desktop/host")
+            : new Uri($"wss://{config.Host}/v1/host");
         int retry = 1;
         while (!stop.IsCancellationRequested)
         {
             using var socket = new ClientWebSocket();
             socket.Options.SetRequestHeader("Authorization", "Bearer " + config.HostKey);
+            if (config.Unified && !string.IsNullOrWhiteSpace(config.RelayDeviceId))
+                socket.Options.SetRequestHeader("X-Hinge-Relay-Device", config.RelayDeviceId);
             socket.Options.CollectHttpResponseDetails = true;
             socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
             try
@@ -56,6 +60,17 @@ internal static class DesktopRelayHost
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
             retry = Math.Min(60, retry * 2);
         }
+    }
+
+    private static Uri BuildUnifiedEndpoint(string baseEndpoint, string path)
+    {
+        var uri = new Uri(baseEndpoint.TrimEnd('/'));
+        return new UriBuilder(uri)
+        {
+            Scheme = uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws",
+            Path = uri.AbsolutePath.TrimEnd('/') + path,
+            Query = string.Empty
+        }.Uri;
     }
 
     private static async ValueTask<Stream> ConnectSocketAsync(SocketsHttpConnectionContext context, CancellationToken token)

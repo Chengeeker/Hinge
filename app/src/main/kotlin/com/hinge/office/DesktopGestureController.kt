@@ -186,7 +186,7 @@ internal class DesktopGestureController(private val callbacks: DesktopGestureCal
         clearDoubleTapMemory()
     }
 
-    private fun startDragging(currentX: Float, currentY: Float, triggerHaptic: Boolean) {
+    private fun startDragging(triggerHaptic: Boolean) {
         cancelArmTimer()
         if (dragging) return
         armed = false
@@ -195,7 +195,6 @@ internal class DesktopGestureController(private val callbacks: DesktopGestureCal
         callbacks.holdLeft(true)
         setDragVisual(DesktopDragVisual.Dragging)
         if (triggerHaptic) callbacks.hapticTick()
-        if (direct) callbacks.moveAbsolute(currentX, currentY)
     }
 
     fun onDown(id: Int, x: Float, y: Float, timeMs: Long, isPrimaryAction: Boolean) {
@@ -314,8 +313,8 @@ internal class DesktopGestureController(private val callbacks: DesktopGestureCal
             if (!panOnly && !external && !callbacks.isExternalMouseHeld()) {
                 when {
                     dragging -> Unit
-                    armed -> startDragging(point.first, point.second, triggerHaptic = false)
-                    direct && primaryInVideo -> startDragging(point.first, point.second, triggerHaptic = false)
+                    armed -> startDragging(triggerHaptic = false)
+                    direct && primaryInVideo -> startDragging(triggerHaptic = false)
                     else -> cancelArmTimer()
                 }
             }

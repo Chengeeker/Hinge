@@ -308,39 +308,64 @@ import kotlin.math.roundToInt
                 }
             } else {
                 OriginalCard {
-                    Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showYearPicker = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    "${month.year}年",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.W600,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                HIcon("Symbols.arrow_drop_down_rounded", "选择年份", size = 16.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.width(2.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showMonthPicker = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    "${month.monthValue}月",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.W600,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                HIcon("Symbols.arrow_drop_down_rounded", "选择月份", size = 16.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { showYearPicker = true }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                                ) {
-                                    Text("${month.year}年", style = MaterialTheme.typography.titleLarge)
-                                    HIcon("Symbols.arrow_drop_down_rounded", "选择年份", size = 18.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { showMonthPicker = true }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                                ) {
-                                    Text("${month.monthValue}月", style = MaterialTheme.typography.titleLarge)
-                                    HIcon("Symbols.arrow_drop_down_rounded", "选择月份", size = 18.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                                IconButton(
+                                    onClick = { month = month.minusMonths(1) },
+                                    modifier = Modifier.size(36.dp),
+                                ) { HIcon("Symbols.chevron_left_rounded", "上个月", size = 20.dp) }
+                                IconButton(
+                                    onClick = { selected = LocalDate.now(); month = YearMonth.from(selected) },
+                                    modifier = Modifier.size(36.dp),
+                                ) { HIcon("Symbols.today_rounded", "回到今天", size = 18.dp) }
+                                IconButton(
+                                    onClick = { month = month.plusMonths(1) },
+                                    modifier = Modifier.size(36.dp),
+                                ) { HIcon("Symbols.chevron_right_rounded", "下个月", size = 20.dp) }
                             }
-                            IconButton(onClick = { month = month.minusMonths(1) }) { HIcon("Symbols.chevron_left_rounded", "上个月") }
-                            IconButton(onClick = { selected = LocalDate.now(); month = YearMonth.from(selected) }) { HIcon("Symbols.today_rounded", "回到今天") }
-                            IconButton(onClick = { month = month.plusMonths(1) }) { HIcon("Symbols.chevron_right_rounded", "下个月") }
                         }
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         Row { listOf("一", "二", "三", "四", "五", "六", "日").forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Text(it, style = MaterialTheme.typography.labelMedium) } } }
                         Spacer(Modifier.height(6.dp))
                         val first = month.atDay(1).minusDays((month.atDay(1).dayOfWeek.value - 1).toLong())
@@ -376,11 +401,11 @@ import kotlin.math.roundToInt
                 }
                 Spacer(Modifier.height(16.dp))
                 OriginalCard {
-                    Column(Modifier.padding(20.dp)) {
-                        Text("${selected.monthValue}月${selected.dayOfMonth}日", style = MaterialTheme.typography.titleLarge)
-                        Spacer(Modifier.height(10.dp))
+                    Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+                        Text("${selected.monthValue}月${selected.dayOfMonth}日", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.W600)
+                        Spacer(Modifier.height(8.dp))
                         val list = eventsByDate[selected].orEmpty()
-                        if (list.isEmpty()) Text("这一天没有日程", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (list.isEmpty()) Text("这一天没有日程", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         list.forEach { event -> EventRow(event) { inspectedEvent = event } }
                     }
                 }

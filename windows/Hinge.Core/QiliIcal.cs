@@ -19,6 +19,7 @@ public sealed class QiliParsedEvent
     public List<long> RDatesMs { get; init; } = [];
     public long? RecurrenceIdMs { get; init; }
     public bool Cancelled { get; init; }
+    public List<int> ReminderMinutes { get; init; } = [];
     public List<QiliParsedEvent> Overrides { get; init; } = [];
 }
 
@@ -64,6 +65,7 @@ public static class QiliIcal
     private sealed class RawEvent
     {
         public List<Prop> Props { get; } = [];
+        public List<int> AlarmTriggersMin { get; } = [];
         public Prop? First(string name) => Props.FirstOrDefault(p => p.Name == name);
         public string Text(string name) => Unescape(First(name)?.Value ?? string.Empty);
     }
@@ -93,7 +95,9 @@ public static class QiliIcal
             RRule = master.RRule,
             ExDatesMs = master.ExDatesMs,
             RDatesMs = master.RDatesMs,
+            RecurrenceIdMs = master.RecurrenceIdMs,
             Cancelled = master.Cancelled,
+            ReminderMinutes = master.ReminderMinutes,
             Overrides = parsed.Where(e => e.RecurrenceIdMs is not null)
                 .OrderBy(e => e.RecurrenceIdMs)
                 .ToList(),
@@ -143,6 +147,7 @@ public static class QiliIcal
             Etag = etag,
             DavPath = davPath,
             RecurrenceRule = master.RRule,
+            ReminderMinutes = [.. source.ReminderMinutes],
         };
 
         var hasRecurrence = !string.IsNullOrWhiteSpace(master.RRule) || master.RDatesMs.Count > 0;
@@ -201,7 +206,9 @@ public static class QiliIcal
         string location,
         string description,
         string? timeZoneId = null,
-        string? previousIcs = null)
+        string? previousIcs = null,
+        string? rrule = null,
+        IReadOnlyList<int>? reminderMinutes = null)
     {
         if (string.IsNullOrWhiteSpace(uid)) throw new ArgumentException("UID 不能为空。", nameof(uid));
         if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("日程标题不能为空。", nameof(title));
@@ -209,11 +216,14 @@ public static class QiliIcal
             endMs = allDay ? startMs + DayMs : startMs + 3_600_000L;
 
         var now = DateTimeOffset.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
-        var zone = allDay ? TimeZoneInfo.Utc : ResolveTimeZone(timeZoneId);
+        var cleanRule = (rrule ?? string.Empty).Trim();
+        if (cleanRule.StartsWith("RRULE:", StringComparison.OrdinalIgnoreCase))
+            cleanRule = cleanRule[6..].Trim();
         var lines = new List<string> { "BEGIN:VCALENDAR" };
 
         List<string> extraCalendarProps = ["VERSION:2.0", "PRODID:-//Hinge//Qili Calendar//ZH"];
         RawEvent? prev = null;
+        var nextSequence = 0;
         if (!string.IsNullOrWhiteSpace(previousIcs))
         {
             var unfolded = Unfold(previousIcs).Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -221,6 +231,11 @@ public static class QiliIcal
             var inEvent = false;
             var rawEvents = ParseRawEvents(previousIcs);
             prev = rawEvents.FirstOrDefault();
+            if (prev != null)
+            {
+                var seqRaw = prev.First("SEQUENCE")?.Value.Trim();
+                nextSequence = int.TryParse(seqRaw, out var s) ? s + 1 : 1;
+            }
             foreach (var line in unfolded)
             {
                 if (line.Equals("BEGIN:VCALENDAR", StringComparison.OrdinalIgnoreCase) ||
@@ -241,10 +256,12 @@ public static class QiliIcal
         lines.Add($"UID:{Escape(uid.Trim())}");
         lines.Add($"DTSTAMP:{now}");
         lines.Add($"LAST-MODIFIED:{now}");
+        lines.Add($"SEQUENCE:{nextSequence}");
 
         var managed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "UID", "DTSTAMP", "LAST-MODIFIED", "DTSTART", "DTEND", "DURATION", "SUMMARY", "LOCATION", "DESCRIPTION"
+            "UID", "DTSTAMP", "LAST-MODIFIED", "DTSTART", "DTEND", "DURATION",
+            "SUMMARY", "LOCATION", "DESCRIPTION", "RRULE", "SEQUENCE"
         };
         if (prev != null)
         {
@@ -276,12 +293,161 @@ public static class QiliIcal
             lines.Add($"LOCATION:{Escape(location.Trim())}");
         if (!string.IsNullOrWhiteSpace(description))
             lines.Add($"DESCRIPTION:{Escape(description.Trim())}");
+        if (!string.IsNullOrWhiteSpace(cleanRule))
+            lines.Add($"RRULE:{cleanRule}");
+        if (reminderMinutes is { Count: > 0 })
+        {
+            foreach (var min in reminderMinutes.Where(m => m >= 0).Distinct().Order())
+            {
+                lines.Add("BEGIN:VALARM");
+                lines.Add("ACTION:DISPLAY");
+                lines.Add($"DESCRIPTION:{Escape(title.Trim())}");
+                lines.Add($"TRIGGER:{FormatAlarmTrigger(min)}");
+                lines.Add("END:VALARM");
+            }
+        }
         lines.Add("END:VEVENT");
         lines.Add("END:VCALENDAR");
 
         var sb = new StringBuilder();
         foreach (var line in lines)
             sb.Append(FoldLine(line)).Append("\r\n");
+        return sb.ToString();
+    }
+
+    public static string FormatAlarmTrigger(int minutesBefore)
+    {
+        var m = Math.Max(0, minutesBefore);
+        if (m == 0) return "PT0S";
+        if (m % 1440 == 0) return $"-P{m / 1440}D";
+        if (m % 60 == 0) return $"-PT{m / 60}H";
+        return $"-PT{m}M";
+    }
+
+    public static string DescribeRRule(string? rrule)
+    {
+        if (string.IsNullOrWhiteSpace(rrule)) return "不重复";
+        var rule = rrule.Trim();
+        if (rule.StartsWith("RRULE:", StringComparison.OrdinalIgnoreCase)) rule = rule[6..];
+        var parts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var seg in rule.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var kv = seg.Split('=', 2);
+            if (kv.Length == 2) parts[kv[0].Trim()] = kv[1].Trim();
+        }
+        var interval = parts.TryGetValue("INTERVAL", out var ivRaw) && int.TryParse(ivRaw, out var iv) && iv > 0 ? iv : 1;
+        var freq = parts.GetValueOrDefault("FREQ", string.Empty).ToUpperInvariant() switch
+        {
+            "DAILY" => interval == 1 ? "每天" : $"每 {interval} 天",
+            "WEEKLY" => interval == 1 ? "每周" : $"每 {interval} 周",
+            "MONTHLY" => interval == 1 ? "每月" : $"每 {interval} 月",
+            "YEARLY" => interval == 1 ? "每年" : $"每 {interval} 年",
+            _ => string.Empty,
+        };
+        if (freq.Length == 0) return "自定义重复";
+        var suffix = parts.TryGetValue("COUNT", out var cnt) ? $" · 共 {cnt} 次"
+            : parts.TryGetValue("UNTIL", out var until) ? $" · 截止 {until[..Math.Min(8, until.Length)]}"
+            : string.Empty;
+        return $"{freq}重复{suffix}";
+    }
+
+    public static string DescribeReminder(int? minutes) => minutes switch
+    {
+        null or < 0 => "不提醒",
+        0 => "日程开始时",
+        < 60 => $"提前 {minutes} 分钟",
+        var m when m % 1440 == 0 => $"提前 {m / 1440} 天",
+        var m when m % 60 == 0 => $"提前 {m / 60} 小时",
+        var m => $"提前 {m} 分钟",
+    };
+
+    public static IReadOnlyList<(string Uid, string Ics)> SplitCalendarIcs(string ics)
+    {
+        var lines = Unfold(ics).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var timezones = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var byUid = new Dictionary<string, List<List<string>>>(StringComparer.Ordinal);
+        var inTz = false;
+        var inEvent = false;
+        var buffer = new List<string>();
+        var tzId = string.Empty;
+        var uid = string.Empty;
+
+        foreach (var raw in lines)
+        {
+            var upper = raw.ToUpperInvariant();
+            if (upper == "BEGIN:VTIMEZONE") { inTz = true; tzId = string.Empty; buffer.Clear(); buffer.Add(raw); }
+            else if (upper == "END:VTIMEZONE") { buffer.Add(raw); if (tzId.Length > 0) timezones[tzId] = [.. buffer]; inTz = false; }
+            else if (upper == "BEGIN:VEVENT") { inEvent = true; uid = string.Empty; buffer.Clear(); buffer.Add(raw); }
+            else if (upper == "END:VEVENT")
+            {
+                buffer.Add(raw);
+                if (uid.Length > 0)
+                {
+                    if (!byUid.TryGetValue(uid, out var list)) byUid[uid] = list = [];
+                    list.Add([.. buffer]);
+                }
+                inEvent = false;
+            }
+            else if (inTz || inEvent)
+            {
+                var p = new Prop(raw);
+                if (inTz && p.Name == "TZID") tzId = p.Value.Trim();
+                if (inEvent && p.Name == "UID" && uid.Length == 0) uid = Unescape(p.Value.Trim());
+                buffer.Add(raw);
+            }
+        }
+
+        var result = new List<(string Uid, string Ics)>();
+        foreach (var (id, blocks) in byUid)
+        {
+            var usedTz = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var b in blocks)
+                foreach (var l in b)
+                    if (new Prop(l).GetParam("TZID") is { } tz && timezones.ContainsKey(tz))
+                        usedTz.Add(tz);
+
+            var outLines = new List<string> { "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Hinge//Qili Calendar//ZH" };
+            foreach (var tz in usedTz) outLines.AddRange(timezones[tz]);
+            foreach (var b in blocks) outLines.AddRange(b);
+            outLines.Add("END:VCALENDAR");
+            var sb = new StringBuilder();
+            foreach (var l in outLines) sb.Append(FoldLine(l)).Append("\r\n");
+            result.Add((id, sb.ToString()));
+        }
+        return result;
+    }
+
+    public static string MergeCalendarIcs(IEnumerable<string> icsList)
+    {
+        var timezones = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var events = new List<List<string>>();
+        foreach (var ics in icsList)
+        {
+            var lines = Unfold(ics).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var inTz = false;
+            var inEvent = false;
+            var buffer = new List<string>();
+            var tzId = string.Empty;
+            foreach (var raw in lines)
+            {
+                var upper = raw.ToUpperInvariant();
+                if (upper == "BEGIN:VTIMEZONE") { inTz = true; tzId = string.Empty; buffer.Clear(); buffer.Add(raw); }
+                else if (upper == "END:VTIMEZONE") { buffer.Add(raw); if (tzId.Length > 0) timezones[tzId] = [.. buffer]; inTz = false; }
+                else if (upper == "BEGIN:VEVENT") { inEvent = true; buffer.Clear(); buffer.Add(raw); }
+                else if (upper == "END:VEVENT") { buffer.Add(raw); events.Add([.. buffer]); inEvent = false; }
+                else if (inTz || inEvent)
+                {
+                    if (inTz && new Prop(raw).Name == "TZID") tzId = new Prop(raw).Value.Trim();
+                    buffer.Add(raw);
+                }
+            }
+        }
+        var outLines = new List<string> { "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Hinge//Qili Calendar//ZH" };
+        foreach (var tz in timezones.Values) outLines.AddRange(tz);
+        foreach (var ev in events) outLines.AddRange(ev);
+        outLines.Add("END:VCALENDAR");
+        var sb = new StringBuilder();
+        foreach (var l in outLines) sb.Append(FoldLine(l)).Append("\r\n");
         return sb.ToString();
     }
 
@@ -313,12 +479,29 @@ public static class QiliIcal
             {
                 inAlarm = false;
             }
-            else if (current != null && !inAlarm)
+            else if (current != null)
             {
-                current.Props.Add(new Prop(line));
+                var prop = new Prop(line);
+                if (inAlarm)
+                {
+                    if (prop.Name == "TRIGGER" && ParseAlarmMinutesBefore(prop.Value.Trim()) is { } mins)
+                        current.AlarmTriggersMin.Add(mins);
+                }
+                else
+                {
+                    current.Props.Add(prop);
+                }
             }
         }
         return list;
+    }
+
+    private static int? ParseAlarmMinutesBefore(string raw)
+    {
+        if (raw is "PT0S" or "P0D" or "-PT0S" or "0") return 0;
+        if (!raw.StartsWith("-P", StringComparison.Ordinal)) return null;
+        var ms = ParseDurationMs(raw[1..]);
+        return ms > 0 ? (int)(ms / 60_000L) : null;
     }
 
     private static QiliParsedEvent ConvertRawEvent(RawEvent raw)
@@ -375,6 +558,7 @@ public static class QiliIcal
             RDatesMs = rDates,
             RecurrenceIdMs = recMs,
             Cancelled = string.Equals(raw.Text("STATUS"), "CANCELLED", StringComparison.OrdinalIgnoreCase),
+            ReminderMinutes = raw.AlarmTriggersMin.Distinct().Order().ToList(),
         };
     }
 

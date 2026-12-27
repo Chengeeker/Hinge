@@ -60,11 +60,6 @@ internal object QiliIcal {
         }
     }
 
-    private class RawEvent(val props: MutableList<Prop> = mutableListOf()) {
-        fun first(name: String) = props.firstOrNull { it.name == name }
-        fun text(name: String) = unescape(first(name)?.value.orEmpty())
-    }
-
     fun parse(ics: String): QiliParsedEvent {
         val rawEvents = parseRawEvents(ics)
         require(rawEvents.isNotEmpty()) { "iCalendar 内容不含 VEVENT" }

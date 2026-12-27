@@ -6,6 +6,24 @@ using Windows.Security.Cryptography.DataProtection;
 
 namespace Hinge.App;
 
+public sealed record QiliPendingMutation(
+    string Id,
+    string Type,
+    string Uid,
+    string DavPath = "",
+    string Etag = "",
+    string Ics = "",
+    string Title = "",
+    long StartMs = 0,
+    long EndMs = 0,
+    bool AllDay = false,
+    string Location = "",
+    string Description = "",
+    string RRule = "",
+    List<int>? ReminderMinutes = null,
+    long CreatedAtMs = 0,
+    string Error = "");
+
 public sealed record QiliSettingsState
 {
     public bool Enabled { get; init; }
@@ -16,6 +34,7 @@ public sealed record QiliSettingsState
     public bool IncludeGoogle { get; init; } = true;
     public List<string> HiddenSourceIds { get; init; } = [];
     public long LastSyncUtcMs { get; init; }
+    public List<QiliPendingMutation> PendingQueue { get; init; } = [];
 
     public bool IsConfigured =>
         Enabled &&
@@ -118,6 +137,20 @@ internal static class QiliSettingsStore
     {
         var current = Load();
         Save(current with { HiddenSourceIds = [] }, notify: false);
+    }
+
+    public static void EnqueuePending(QiliPendingMutation item)
+    {
+        var current = Load();
+        var next = current.PendingQueue.Where(m => !(m.Uid == item.Uid && m.Type == item.Type)).ToList();
+        next.Add(item);
+        Save(current with { PendingQueue = next }, notify: false);
+    }
+
+    public static void SavePendingQueue(List<QiliPendingMutation> queue)
+    {
+        var current = Load();
+        Save(current with { PendingQueue = queue }, notify: false);
     }
 
     public static async Task<QiliAccount?> TryLoadAccountAsync()

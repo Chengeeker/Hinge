@@ -120,10 +120,12 @@ public sealed class UnifiedCalendarEvent
     public string Etag { get; set; } = string.Empty;
     public string DavPath { get; set; } = string.Empty;
     public string RecurrenceRule { get; set; } = string.Empty;
+    public List<int> ReminderMinutes { get; set; } = [];
     public List<string> MergedSources { get; set; } = [];
     public int DuplicateCount { get; set; }
     public bool PossibleDuplicate { get; set; }
     public string ConflictNote { get; set; } = string.Empty;
+    public bool PendingSync { get; set; }
 
     public UnifiedCalendarEvent Clone() => new()
     {
@@ -146,10 +148,12 @@ public sealed class UnifiedCalendarEvent
         Etag = Etag,
         DavPath = DavPath,
         RecurrenceRule = RecurrenceRule,
+        ReminderMinutes = [.. ReminderMinutes],
         MergedSources = [.. MergedSources],
         DuplicateCount = DuplicateCount,
         PossibleDuplicate = PossibleDuplicate,
         ConflictNote = ConflictNote,
+        PendingSync = PendingSync,
     };
 }
 

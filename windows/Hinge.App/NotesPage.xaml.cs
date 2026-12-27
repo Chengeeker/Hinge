@@ -91,10 +91,13 @@ public sealed partial class NotesPage : Page
     private Grid BuildNoteRow(RemoteWorkspaceNote note)
     {
         var (title, preview) = WorkspaceOrganizer.NoteSummary(note);
+        var cleanPreview = string.Join(" ", (preview ?? "").Split('\n').Select(WorkspaceNoteMarkdown.StripForPreview).Where(s => s.Length > 0));
+        var tags = WorkspaceNoteMarkdown.ExtractTags(note.Content).Take(3).Select(t => $"#{t}");
         var caption = new[]
         {
             WorkspaceOrganizer.BookLabel(note.Notebook),
             WorkspaceControls.Progress(note.Content, false),
+            string.Join(" ", tags),
             WorkspaceOrganizer.LocalTime(note.UpdatedAt)?.ToString("yyyy/M/d HH:mm")
         };
         var target = _notes.Connection!;
@@ -108,7 +111,7 @@ public sealed partial class NotesPage : Page
                 $"将从手机删除“{title}”。此操作无法撤销。", "删除", destructive: true))
                 await _notes.ChangeAsync(target, (client, connection) => client.DeleteNoteAsync(connection, note.Id, note.UpdatedAt));
         });
-        return WorkspaceControls.Row(title, preview,
+        return WorkspaceControls.Row(title, cleanPreview,
             string.Join("  ·  ", caption.Where(value => !string.IsNullOrEmpty(value))), pin, delete);
     }
 
@@ -132,7 +135,7 @@ public sealed partial class NotesPage : Page
         AutomationProperties.SetAutomationId(title, "Notes.Editor.Title");
         AutomationProperties.SetAutomationId(book, "Notes.Editor.Notebook");
         AutomationProperties.SetAutomationId(pinned, "Notes.Editor.Pinned");
-        var content = new WorkspaceNoteContent(note.Content ?? "");
+        var content = new WorkspaceNoteContent(note.Content ?? "", () => title.Text, t => title.Text = t);
         var panel = new StackPanel { Spacing = 12, Children = { title, content.Panel, book, pinned } };
         var saved = await _notes.EditAsync(RootGrid.XamlRoot, panel, existing, draft =>
         {

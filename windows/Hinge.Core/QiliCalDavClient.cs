@@ -28,10 +28,14 @@ public sealed class QiliAccount
 public sealed record QiliCollection(string Id, string Path, string Name, long? Color, bool ReadOnly);
 
 public sealed record QiliRemoteEvent(string Path, string Etag, string Ics);
+public sealed record QiliImportSummary(int Added, int Skipped, int Failed);
+public sealed record QiliDeviceInfo(string Id, string Name, long CreatedMs);
+public sealed record QiliGoogleInfo(bool Connected, long LastSyncMs, string Error);
 
-public sealed class QiliSyncException(string message, bool retryable = false) : Exception(message)
+public sealed class QiliSyncException(string message, bool retryable = false, bool conflict = false) : Exception(message)
 {
     public bool Retryable { get; } = retryable;
+    public bool Conflict { get; } = conflict;
 }
 
 /// <summary>
@@ -329,6 +333,161 @@ public sealed class QiliCalDavClient
         return new QiliRemoteEvent(path, newEtag, ics);
     }
 
+    public async Task<QiliRemoteEvent> GetEventAsync(
+        QiliAccount account,
+        string davPath,
+        CancellationToken cancellationToken = default)
+    {
+        var origin = NormalizeOrigin(account.Server);
+        using var req = new HttpRequestMessage(HttpMethod.Get, origin + davPath);
+        AttachBasicAuth(req, account);
+        using var resp = await SendSafeAsync(req, cancellationToken);
+        EnsureStatus(resp, HttpStatusCode.OK);
+        var etag = resp.Headers.ETag?.ToString() ?? string.Empty;
+        var ics = await resp.Content.ReadAsStringAsync(cancellationToken);
+        return new QiliRemoteEvent(davPath, etag, ics);
+    }
+
+    public async Task DeleteEventAsync(
+        QiliAccount account,
+        string davPath,
+        string? etag,
+        CancellationToken cancellationToken = default)
+    {
+        var origin = NormalizeOrigin(account.Server);
+        using var req = new HttpRequestMessage(HttpMethod.Delete, origin + davPath);
+        AttachBasicAuth(req, account);
+        if (!string.IsNullOrWhiteSpace(etag))
+            req.Headers.TryAddWithoutValidation("If-Match", etag);
+        using var resp = await SendSafeAsync(req, cancellationToken);
+        if (resp.StatusCode is HttpStatusCode.OK or HttpStatusCode.NoContent or HttpStatusCode.NotFound) return;
+        EnsureStatus(resp, HttpStatusCode.NoContent);
+    }
+
+    public async Task<string> ExportCalendarIcsAsync(
+        QiliAccount account,
+        string collectionId,
+        CancellationToken cancellationToken = default)
+    {
+        var collections = await ListCollectionsAsync(account, cancellationToken);
+        var col = collections.FirstOrDefault(c => string.Equals(c.Id, collectionId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new QiliSyncException($"未找到目标日历集合：{collectionId}");
+        var events = await ListEventsAsync(account, col, cancellationToken);
+        return QiliIcal.MergeCalendarIcs(events.Select(e => e.Ics));
+    }
+
+    public async Task<QiliImportSummary> ImportIcsEventsAsync(
+        QiliAccount account,
+        string icsText,
+        CancellationToken cancellationToken = default)
+    {
+        var items = QiliIcal.SplitCalendarIcs(icsText);
+        int added = 0, skipped = 0, failed = 0;
+        foreach (var (uid, eventIcs) in items)
+        {
+            try
+            {
+                await PutEventAsync(account, null, null, uid, eventIcs, cancellationToken);
+                added++;
+            }
+            catch (QiliSyncException ex) when (ex.Conflict)
+            {
+                skipped++;
+            }
+            catch
+            {
+                failed++;
+            }
+        }
+        return new QiliImportSummary(added, skipped, failed);
+    }
+
+    public async Task<T> WithWebSessionAsync<T>(
+        string server,
+        string username,
+        string webPassword,
+        Func<string, string, Task<T>> action,
+        CancellationToken cancellationToken = default)
+    {
+        var origin = NormalizeOrigin(server);
+        var user = (username ?? string.Empty).Trim().Normalize(NormalizationForm.FormC);
+        if (string.IsNullOrEmpty(webPassword))
+            throw new QiliSyncException("请输入栖历网页密码");
+
+        var saltJson = await SendApiAsync(origin, HttpMethod.Get, "salt", null, null, cancellationToken);
+        var salt = saltJson.TryGetProperty("salt", out var sp) ? sp.GetString() ?? string.Empty : string.Empty;
+        if (!Hex64Regex.IsMatch(salt))
+            throw new QiliSyncException("服务器未返回有效的登录参数");
+
+        var saltBytes = Encoding.UTF8.GetBytes($"qili:v1:{salt}:{user.ToLowerInvariant()}");
+        var proofBytes = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(webPassword), saltBytes, 600_000, HashAlgorithmName.SHA256, 32);
+        var proof = Convert.ToHexString(proofBytes).ToLowerInvariant();
+
+        using var loginReq = BuildApiRequest(origin, HttpMethod.Post, "login", JsonSerializer.Serialize(new { username = user, password = proof }), null);
+        string cookie;
+        using (var loginResp = await SendSafeAsync(loginReq, cancellationToken))
+        {
+            EnsureStatus(loginResp, HttpStatusCode.OK, isLoginPost: true);
+            var cookies = loginResp.Headers.TryGetValues("Set-Cookie", out var values) ? values : [];
+            cookie = cookies.Select(v => v.Split(';')[0])
+                .SingleOrDefault(v => Regex.IsMatch(v, "^__Host-qili=[a-f0-9]{64}$"))
+                ?? throw new QiliSyncException("网页登录失败，请确认填写的是网页密码");
+        }
+        try
+        {
+            return await action(origin, cookie);
+        }
+        finally
+        {
+            try
+            {
+                using var logoutReq = BuildApiRequest(origin, HttpMethod.Post, "logout", "{}", cookie);
+                using var _ = await SendSafeAsync(logoutReq, CancellationToken.None);
+            }
+            catch { }
+        }
+    }
+
+    public async Task<(QiliGoogleInfo Google, List<QiliDeviceInfo> Devices)> FetchWebStateAsync(
+        string origin,
+        string cookie,
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var data = await SendApiAsync(origin, HttpMethod.Get, $"state?start={now}&end={now + 86_400_000L}", null, cookie, cancellationToken);
+        var google = new QiliGoogleInfo(false, 0, string.Empty);
+        if (data.TryGetProperty("google", out var gEl) && gEl.ValueKind == JsonValueKind.Object)
+        {
+            var last = gEl.TryGetProperty("lastSync", out var ls) && ls.ValueKind == JsonValueKind.Number ? ls.GetInt64() : 0L;
+            var err = gEl.TryGetProperty("error", out var er) && er.ValueKind == JsonValueKind.String ? er.GetString() ?? string.Empty : string.Empty;
+            google = new QiliGoogleInfo(true, last, err);
+        }
+        var devices = new List<QiliDeviceInfo>();
+        if (data.TryGetProperty("devices", out var dArr) && dArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var d in dArr.EnumerateArray())
+            {
+                var id = d.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
+                var name = d.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? string.Empty : string.Empty;
+                var created = d.TryGetProperty("created", out var cEl) && cEl.ValueKind == JsonValueKind.Number ? cEl.GetInt64() : 0L;
+                if (id.Length > 0) devices.Add(new QiliDeviceInfo(id, name, created));
+            }
+        }
+        return (google, devices);
+    }
+
+    public async Task WebActionAsync(
+        string origin,
+        string cookie,
+        string action,
+        string jsonPayload = "{}",
+        CancellationToken cancellationToken = default)
+    {
+        using var req = BuildApiRequest(origin, HttpMethod.Post, action, jsonPayload, cookie);
+        using var resp = await SendSafeAsync(req, cancellationToken);
+        EnsureStatus(resp, HttpStatusCode.OK);
+    }
+
     private async Task<bool> IsReusableDeviceKeyAsync(QiliAccount account, CancellationToken cancellationToken)
     {
         var collection = $"/dav/calendars/{EncodeComponent(account.Username)}/personal/";
@@ -422,7 +581,7 @@ public sealed class QiliCalDavClient
             400 => new QiliSyncException("服务器拒绝了该请求（400）"),
             401 => new QiliSyncException(isLoginPost ? "栖历用户名或密码不正确" : "栖历设备授权无效，请重新登录"),
             403 => new QiliSyncException("栖历拒绝访问或写入，请检查授权和站点防护"),
-            409 or 412 => new QiliSyncException("其他设备已修改该日程，请刷新后重试", retryable: true),
+            409 or 412 => new QiliSyncException("其他设备已修改该日程，请刷新后重试", retryable: false, conflict: true),
             429 => new QiliSyncException("请求过于频繁，请稍后再试", retryable: true),
             >= 300 and < 400 => new QiliSyncException("服务器发生重定向，请填写最终的 HTTPS 地址"),
             >= 500 and < 600 => new QiliSyncException("栖历服务暂时不可用，请稍后重试", retryable: true),

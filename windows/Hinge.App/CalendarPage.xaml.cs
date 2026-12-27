@@ -161,6 +161,39 @@ public sealed partial class CalendarPage : Page
         {
             var account = await QiliSettingsStore.TryLoadAccountAsync();
             if (account == null) return;
+            // Flush offline pending bidirectional queue before pulling remote snapshot.
+            if (settings.PendingQueue.Count > 0)
+            {
+                var remaining = new List<QiliPendingMutation>();
+                foreach (var m in settings.PendingQueue)
+                {
+                    try
+                    {
+                        switch (m.Type)
+                        {
+                            case "create":
+                                await _qiliClient.PutEventAsync(account, null, null, m.Uid, m.Ics);
+                                break;
+                            case "update":
+                                await _qiliClient.PutEventAsync(account, string.IsNullOrEmpty(m.DavPath) ? null : m.DavPath, string.IsNullOrEmpty(m.Etag) ? null : m.Etag, m.Uid, m.Ics);
+                                break;
+                            case "delete":
+                                if (!string.IsNullOrEmpty(m.DavPath))
+                                    await _qiliClient.DeleteEventAsync(account, m.DavPath, m.Etag);
+                                break;
+                        }
+                    }
+                    catch (QiliSyncException ex) when (ex.Conflict && m.Type == "create")
+                    {
+                        // Already created on retry.
+                    }
+                    catch (Exception ex)
+                    {
+                        remaining.Add(m with { Error = ex.Message });
+                    }
+                }
+                QiliSettingsStore.SavePendingQueue(remaining);
+            }
             var list = await _qiliClient.LoadAllEventsAsync(
                 account,
                 settings.IncludePersonal,
@@ -168,7 +201,39 @@ public sealed partial class CalendarPage : Page
                 rangeStart,
                 rangeEnd);
             if (version != _loadVersion) return;
-            _qiliEvents = list.ToList();
+            var mergedList = list.ToList();
+            var stillPending = QiliSettingsStore.Load().PendingQueue;
+            if (stillPending.Count > 0)
+            {
+                var deletedUids = stillPending.Where(m => m.Type == "delete").Select(m => m.Uid).ToHashSet(StringComparer.Ordinal);
+                mergedList.RemoveAll(e => deletedUids.Contains(e.Uid));
+                foreach (var m in stillPending.Where(m => m.Type is "create" or "update"))
+                {
+                    mergedList.RemoveAll(e => e.Uid == m.Uid);
+                    mergedList.Add(new UnifiedCalendarEvent
+                    {
+                        Id = m.Uid,
+                        Uid = m.Uid,
+                        SourceId = "qili:personal",
+                        SourceKind = CalendarSourceKinds.QiliPersonal,
+                        CalendarName = "个人日历",
+                        Title = m.Title,
+                        Start = m.StartMs,
+                        End = m.EndMs,
+                        AllDay = m.AllDay,
+                        Location = m.Location,
+                        Description = m.Description,
+                        EventColor = 0xFF185846L,
+                        ReadOnly = false,
+                        Etag = m.Etag,
+                        DavPath = m.DavPath,
+                        RecurrenceRule = m.RRule,
+                        ReminderMinutes = m.ReminderMinutes is null ? [] : [.. m.ReminderMinutes],
+                        PendingSync = true,
+                    });
+                }
+            }
+            _qiliEvents = mergedList;
             CalendarCacheStore.SaveQili(owner, _qiliEvents);
             QiliSettingsStore.UpdateSyncTime(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             // Paint immediately once Qili completes even if phone is still responding.
@@ -873,13 +938,17 @@ public sealed partial class CalendarPage : Page
 
     private async Task ShowEventDetailsDialogAsync(UnifiedCalendarEvent item)
     {
-        var panel = new StackPanel { Spacing = 8, MinWidth = 320, MaxWidth = 440 };
+        var panel = new StackPanel { Spacing = 8, MinWidth = 340, MaxWidth = 440 };
         var (startDate, endDate) = GetEventDateRange(item);
         var timeLine = item.AllDay
             ? startDate == endDate ? $"{startDate:yyyy年M月d日} · 全天" : $"{startDate:yyyy年M月d日} – {endDate:yyyy年M月d日} · 全天"
             : $"{startDate:yyyy年M月d日} · {FormatTime(item.Start, item.End)}";
 
         panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = timeLine, TextWrapping = TextWrapping.Wrap }, "HingeM3RowTitleStyle"));
+        if (!string.IsNullOrWhiteSpace(item.RecurrenceRule))
+            panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = $"重复：{QiliIcal.DescribeRRule(item.RecurrenceRule)}", TextWrapping = TextWrapping.Wrap }, "HingeM3SupportingStyle"));
+        if (item.ReminderMinutes.Count > 0)
+            panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = $"提醒：{string.Join("、", item.ReminderMinutes.Select(m => QiliIcal.DescribeReminder(m)))}", TextWrapping = TextWrapping.Wrap }, "HingeM3SupportingStyle"));
         if (!string.IsNullOrWhiteSpace(item.Location))
             panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = $"地点：{item.Location.Trim()}", TextWrapping = TextWrapping.Wrap }, "HingeM3SupportingStyle"));
         if (!string.IsNullOrWhiteSpace(item.Description))
@@ -889,6 +958,7 @@ public sealed partial class CalendarPage : Page
             ? string.Join("、", item.MergedSources)
             : CalendarSourceKinds.DisplayLabel(item.SourceKind, item.CalendarName);
         var footer = $"来源：{sourceLabels}" + (item.ReadOnly ? "（只读）" : string.Empty);
+        if (item.PendingSync) footer += " · 待同步";
         if (!string.IsNullOrWhiteSpace(item.EventType)) footer += $" · {item.EventType.Trim()}";
         panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = footer, TextWrapping = TextWrapping.Wrap, Foreground = MutedTextBrush() }, "HingeM3CaptionStyle"));
 
@@ -897,15 +967,46 @@ public sealed partial class CalendarPage : Page
         if (!string.IsNullOrWhiteSpace(item.ConflictNote))
             panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = $"提示：{item.ConflictNote}", TextWrapping = TextWrapping.Wrap }, "HingeM3CaptionStyle"));
 
+        var canEditQili = item.SourceKind == CalendarSourceKinds.QiliPersonal && !item.ReadOnly && !string.IsNullOrWhiteSpace(item.Uid);
         var dialog = new ContentDialog
         {
             XamlRoot = RootGrid.XamlRoot,
             Title = EventTitle(item),
             Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
+            PrimaryButtonText = canEditQili ? "编辑" : null,
+            SecondaryButtonText = canEditQili ? "删除" : null,
             CloseButtonText = "关闭",
-            DefaultButton = ContentDialogButton.Close,
+            DefaultButton = canEditQili ? ContentDialogButton.Primary : ContentDialogButton.Close,
         };
-        await MainWindow.ShowM3ContentDialogAsync(dialog);
+        var choice = await MainWindow.ShowM3ContentDialogAsync(dialog);
+        if (choice == ContentDialogResult.Primary && canEditQili)
+        {
+            await ShowEventEditorDialogAsync(item);
+        }
+        else if (choice == ContentDialogResult.Secondary && canEditQili)
+        {
+            var note = !string.IsNullOrWhiteSpace(item.RecurrenceRule)
+                ? $"「{EventTitle(item)}」是重复日程，删除将移除整个重复系列。"
+                : $"确认从栖历删除「{EventTitle(item)}」？";
+            if (!await MainWindow.ConfirmFileActionAsync(RootGrid.XamlRoot, "删除日程？", note, "删除", destructive: true))
+                return;
+            try
+            {
+                var account = await QiliSettingsStore.TryLoadAccountAsync() ?? throw new InvalidOperationException("栖历账号未就绪");
+                await _qiliClient.DeleteEventAsync(account, item.DavPath, item.Etag);
+                await LoadAsync(_connectionProvider is null ? _connection : _connectionProvider());
+            }
+            catch (QiliSyncException ex) when (ex.Retryable)
+            {
+                QiliSettingsStore.EnqueuePending(new QiliPendingMutation(Guid.NewGuid().ToString("N"), "delete", item.Uid, item.DavPath, item.Etag, Error: ex.Message, CreatedAtMs: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+                _qiliEvents.RemoveAll(e => e.Uid == item.Uid);
+                ApplyDeduplicationAndRender(QiliSettingsStore.Load(), ["已暂存删除，联网后自动同步。"]);
+            }
+            catch (Exception ex)
+            {
+                CalendarSummaryText.Text = $"删除失败：{ex.Message}";
+            }
+        }
     }
 
     private static string EventTitle(UnifiedCalendarEvent item) =>
@@ -1027,9 +1128,10 @@ public sealed partial class CalendarPage : Page
 
     private async void SourcesButton_Click(object sender, RoutedEventArgs e)
     {
-        var changed = await QiliSettingsDialog.ShowAsync(RootGrid.XamlRoot, _sources);
+        var conn = _connectionProvider is null ? _connection : _connectionProvider();
+        var changed = await QiliSettingsDialog.ShowAsync(RootGrid.XamlRoot, _sources, () => LoadAsync(conn));
         if (changed)
-            ApplyDeduplicationAndRender(QiliSettingsStore.Load());
+            await LoadAsync(conn);
     }
 
     private void TodayButton_Click(object sender, RoutedEventArgs e)
@@ -1069,135 +1171,150 @@ public sealed partial class CalendarPage : Page
         RenderSelectedDay();
     }
 
-    private async void CreateButton_Click(object sender, RoutedEventArgs e)
+    private async void CreateButton_Click(object sender, RoutedEventArgs e) => await ShowEventEditorDialogAsync(null);
+
+    private async Task ShowEventEditorDialogAsync(UnifiedCalendarEvent? editing)
     {
         try
         {
+            var isEdit = editing != null;
             var qiliConfigured = QiliSettingsStore.Load().IsConfigured;
             var connection = _connectionProvider is null ? _connection : _connectionProvider();
             var phoneReady = _client != null && connection?.IsSessionReady == true;
 
-            if (!qiliConfigured && !phoneReady)
+            if (!isEdit && !qiliConfigured && !phoneReady)
             {
                 await ShowMessageAsync("无法创建日程", "请先连接 Android 手机，或在「来源」中登录栖历。", false);
                 return;
             }
 
-            var datePicker = new HandCursorCalendarDatePicker
+            var initialDate = editing != null ? GetEventDateRange(editing).StartDate : _selectedDate;
+            var initialEndDate = editing != null ? GetEventDateRange(editing).EndDate : _selectedDate;
+            var initialStartTime = editing is { AllDay: false }
+                ? DateTimeOffset.FromUnixTimeMilliseconds(editing.Start).ToLocalTime().TimeOfDay
+                : new TimeSpan(9, 0, 0);
+            var initialEndTime = editing is { AllDay: false, End: > 0 }
+                ? DateTimeOffset.FromUnixTimeMilliseconds(editing.End.Value).ToLocalTime().TimeOfDay
+                : new TimeSpan(10, 0, 0);
+
+            var titleBox = new TextBox { Header = "标题", PlaceholderText = "例如：项目评审", Text = editing?.Title ?? string.Empty };
+            var startDatePicker = new HandCursorCalendarDatePicker
             {
-                Header = "日期",
-                Date = new DateTimeOffset(_selectedDate),
+                Header = "开始日期",
+                Date = new DateTimeOffset(initialDate),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Background = (Brush)Application.Current.Resources["HingeM3SurfaceContainerHighestBrush"],
                 BorderBrush = (Brush)Application.Current.Resources["HingeM3OutlineVariantBrush"],
                 Foreground = (Brush)Application.Current.Resources["HingeM3OnSurfaceBrush"],
             };
-            var titleBox = new TextBox
+            var endDatePicker = new HandCursorCalendarDatePicker
             {
-                Header = "标题",
-                PlaceholderText = "例如：高铁出行",
+                Header = "结束日期",
+                Date = new DateTimeOffset(initialEndDate),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Background = (Brush)Application.Current.Resources["HingeM3SurfaceContainerHighestBrush"],
+                BorderBrush = (Brush)Application.Current.Resources["HingeM3OutlineVariantBrush"],
+                Foreground = (Brush)Application.Current.Resources["HingeM3OnSurfaceBrush"],
             };
-            var locationBox = new TextBox
-            {
-                Header = "地点（可选）",
-                PlaceholderText = "输入地点",
-            };
-            var descriptionBox = new TextBox
-            {
-                Header = "备注（可选）",
-                PlaceholderText = "输入备注",
-                AcceptsReturn = true,
-                MinHeight = 64,
-                Visibility = qiliConfigured ? Visibility.Visible : Visibility.Collapsed,
-            };
-            var allDayBox = new HandCursorCheckBox { Content = "全天", IsChecked = false };
-            var startPicker = new HandCursorTimePicker
-            {
-                Style = (Style)Application.Current.Resources["HingeM3TimePickerStyle"],
-                Header = "开始时间",
-                Time = new TimeSpan(9, 0, 0),
-            };
-            var endPicker = new HandCursorTimePicker
-            {
-                Style = (Style)Application.Current.Resources["HingeM3TimePickerStyle"],
-                Header = "结束时间",
-                Time = new TimeSpan(10, 0, 0),
-            };
+            var allDayBox = new HandCursorCheckBox { Content = "全天", IsChecked = editing?.AllDay == true };
+            var startPicker = new HandCursorTimePicker { Style = (Style)Application.Current.Resources["HingeM3TimePickerStyle"], Header = "开始时间", Time = initialStartTime };
+            var endPicker = new HandCursorTimePicker { Style = (Style)Application.Current.Resources["HingeM3TimePickerStyle"], Header = "结束时间", Time = initialEndTime };
             var timePanel = new StackPanel
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 12,
+                Orientation = Orientation.Horizontal, Spacing = 12,
                 Children = { startPicker, endPicker },
+                Visibility = editing?.AllDay == true ? Visibility.Collapsed : Visibility.Visible,
             };
             allDayBox.Checked += (_, _) => timePanel.Visibility = Visibility.Collapsed;
             allDayBox.Unchecked += (_, _) => timePanel.Visibility = Visibility.Visible;
 
+            var repeatOptions = new (string Rule, string Label)[] { ("", "不重复"), ("FREQ=DAILY", "每天"), ("FREQ=WEEKLY", "每周"), ("FREQ=MONTHLY", "每月"), ("FREQ=YEARLY", "每年") };
+            var repeatBox = new ComboBox { Header = "重复", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = repeatOptions.Select(r => r.Label).ToList(), Visibility = qiliConfigured || isEdit ? Visibility.Visible : Visibility.Collapsed };
+            var matchRepeat = Array.FindIndex(repeatOptions, r => !string.IsNullOrEmpty(r.Rule) && (editing?.RecurrenceRule ?? "").Contains(r.Rule, StringComparison.OrdinalIgnoreCase));
+            repeatBox.SelectedIndex = matchRepeat >= 0 ? matchRepeat : 0;
+
+            var reminderOptions = new (int Min, string Label)[] { (-1, "不提醒"), (0, "准点"), (5, "5 分钟前"), (15, "15 分钟前"), (30, "30 分钟前"), (60, "1 小时前"), (1440, "1 天前") };
+            var reminderBox = new ComboBox { Header = "提醒", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = reminderOptions.Select(r => r.Label).ToList(), Visibility = qiliConfigured || isEdit ? Visibility.Visible : Visibility.Collapsed };
+            var initRem = editing?.ReminderMinutes.FirstOrDefault(-1) ?? -1;
+            var matchRem = Array.FindIndex(reminderOptions, r => r.Min == initRem);
+            reminderBox.SelectedIndex = matchRem >= 0 ? matchRem : 0;
+
+            var locationBox = new TextBox { Header = "地点（可选）", PlaceholderText = "输入地点", Text = editing?.Location ?? string.Empty };
+            var descriptionBox = new TextBox { Header = "备注（可选）", PlaceholderText = "输入备注", AcceptsReturn = true, MinHeight = 64, Text = editing?.Description ?? string.Empty, Visibility = qiliConfigured || isEdit ? Visibility.Visible : Visibility.Collapsed };
+
             var saveToQiliCheck = new HandCursorCheckBox
             {
-                Content = "直接保存到栖历",
-                IsChecked = qiliConfigured,
-                IsEnabled = qiliConfigured && phoneReady,
-                Visibility = qiliConfigured ? Visibility.Visible : Visibility.Collapsed,
+                Content = "保存到栖历 · 个人日历",
+                IsChecked = isEdit || qiliConfigured,
+                IsEnabled = !isEdit && qiliConfigured && phoneReady,
+                Visibility = !isEdit && qiliConfigured ? Visibility.Visible : Visibility.Collapsed,
             };
-            saveToQiliCheck.Checked += (_, _) => descriptionBox.Visibility = Visibility.Visible;
-            saveToQiliCheck.Unchecked += (_, _) => descriptionBox.Visibility = Visibility.Collapsed;
+            saveToQiliCheck.Checked += (_, _) => descriptionBox.Visibility = repeatBox.Visibility = reminderBox.Visibility = Visibility.Visible;
+            saveToQiliCheck.Unchecked += (_, _) => descriptionBox.Visibility = repeatBox.Visibility = reminderBox.Visibility = Visibility.Collapsed;
 
-            var content = new StackPanel
-            {
-                Spacing = 12,
-                Children = { datePicker, titleBox, locationBox, allDayBox, timePanel, descriptionBox, saveToQiliCheck },
-            };
+            var content = new StackPanel { Spacing = 12, MinWidth = 360, Children = { titleBox, startDatePicker, endDatePicker, allDayBox, timePanel, repeatBox, reminderBox, locationBox, descriptionBox, saveToQiliCheck } };
             var dialog = new ContentDialog
             {
                 XamlRoot = RootGrid.XamlRoot,
-                Title = "创建新日程",
+                Title = isEdit ? "编辑日程" : "新建日程",
                 Content = new ScrollViewer { Content = content, MaxHeight = 520 },
-                PrimaryButtonText = qiliConfigured ? "保存" : "在手机日历中创建",
+                PrimaryButtonText = isEdit || qiliConfigured ? "保存" : "在手机日历中创建",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary,
             };
-            var result = await MainWindow.ShowM3ContentDialogAsync(dialog);
-            if (result != ContentDialogResult.Primary) return;
+            if (await MainWindow.ShowM3ContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
 
             var title = titleBox.Text.Trim();
-            if (title.Length == 0)
-            {
-                await ShowMessageAsync("无法创建日程", "日程标题不能为空。", false);
-                return;
-            }
+            if (title.Length == 0) { await ShowMessageAsync("无法保存日程", "日程标题不能为空。", false); return; }
 
-            var selectedDate = datePicker.Date?.Date.Date ?? _selectedDate;
+            var sDate = startDatePicker.Date?.Date.Date ?? _selectedDate;
+            var eDate = endDatePicker.Date?.Date.Date ?? sDate;
+            if (eDate < sDate) eDate = sDate;
             var allDay = allDayBox.IsChecked == true;
-            var saveToQili = qiliConfigured && saveToQiliCheck.IsChecked == true;
+            var saveToQili = isEdit || (qiliConfigured && saveToQiliCheck.IsChecked == true);
+            var selectedRule = repeatBox.SelectedIndex >= 0 ? repeatOptions[repeatBox.SelectedIndex].Rule : "";
+            var selectedRem = reminderBox.SelectedIndex >= 0 && reminderOptions[reminderBox.SelectedIndex].Min >= 0
+                ? new List<int> { reminderOptions[reminderBox.SelectedIndex].Min }
+                : [];
 
             if (saveToQili)
             {
                 var startMs = allDay
-                    ? new DateTimeOffset(DateTime.SpecifyKind(selectedDate, DateTimeKind.Utc)).ToUnixTimeMilliseconds()
-                    : LocalDateTime(selectedDate, startPicker.Time).ToUnixTimeMilliseconds();
+                    ? new DateTimeOffset(DateTime.SpecifyKind(sDate, DateTimeKind.Utc)).ToUnixTimeMilliseconds()
+                    : LocalDateTime(sDate, startPicker.Time).ToUnixTimeMilliseconds();
                 var endMs = allDay
-                    ? startMs + 86_400_000L
-                    : LocalDateTime(selectedDate, endPicker.Time).ToUnixTimeMilliseconds();
-                if (endMs <= startMs) endMs = startMs + 3_600_000L;
+                    ? new DateTimeOffset(DateTime.SpecifyKind(eDate.AddDays(1), DateTimeKind.Utc)).ToUnixTimeMilliseconds()
+                    : LocalDateTime(eDate, endPicker.Time).ToUnixTimeMilliseconds();
+                if (endMs <= startMs) endMs = allDay ? startMs + 86_400_000L : startMs + 3_600_000L;
 
+                var uid = editing?.Uid ?? $"{Guid.NewGuid()}@hinge";
+                var loc = locationBox.Text.Trim();
+                var desc = descriptionBox.Text.Trim();
                 try
                 {
-                    var account = await QiliSettingsStore.TryLoadAccountAsync();
-                    if (account == null)
+                    var account = await QiliSettingsStore.TryLoadAccountAsync() ?? throw new InvalidOperationException("栖历账号未就绪，请重新登录。");
+                    string? prevIcs = null;
+                    var path = editing?.DavPath;
+                    var etag = editing?.Etag;
+                    if (isEdit && !string.IsNullOrEmpty(path))
                     {
-                        CalendarSummaryText.Text = "栖历账号未就绪，请重新登录。";
-                        return;
+                        try
+                        {
+                            var latest = await _qiliClient.GetEventAsync(account, path);
+                            prevIcs = latest.Ics;
+                            if (!string.IsNullOrEmpty(latest.Etag)) etag = latest.Etag;
+                        }
+                        catch { }
                     }
-                    var uid = $"{Guid.NewGuid()}@hinge";
-                    var ics = QiliIcal.BuildSimpleEvent(
-                        uid,
-                        title,
-                        startMs,
-                        endMs,
-                        allDay,
-                        locationBox.Text.Trim(),
-                        descriptionBox.Text.Trim());
-                    await _qiliClient.PutEventAsync(account, null, null, uid, ics);
+                    var ics = QiliIcal.BuildSimpleEvent(uid, title, startMs, endMs, allDay, loc, desc, previousIcs: prevIcs, rrule: selectedRule, reminderMinutes: selectedRem);
+                    await _qiliClient.PutEventAsync(account, isEdit ? path : null, isEdit ? etag : null, uid, ics);
+                    await LoadAsync(connection);
+                }
+                catch (QiliSyncException ex) when (ex.Retryable)
+                {
+                    var ics = QiliIcal.BuildSimpleEvent(uid, title, startMs, endMs, allDay, loc, desc, rrule: selectedRule, reminderMinutes: selectedRem);
+                    QiliSettingsStore.EnqueuePending(new QiliPendingMutation(Guid.NewGuid().ToString("N"), isEdit ? "update" : "create", uid, editing?.DavPath ?? "", editing?.Etag ?? "", ics, title, startMs, endMs, allDay, loc, desc, selectedRule, selectedRem, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ex.Message));
+                    CalendarSummaryText.Text = "已暂存，联网后自动同步。";
                     await LoadAsync(connection);
                 }
                 catch (Exception exception)
@@ -1207,32 +1324,14 @@ public sealed partial class CalendarPage : Page
                 return;
             }
 
-            if (!phoneReady)
-            {
-                await ShowMessageAsync("无法创建日程", "请先在首页连接 Android 手机。", false);
-                return;
-            }
-
-            var start = allDay
-                ? LocalDateTime(selectedDate, TimeSpan.Zero)
-                : LocalDateTime(selectedDate, startPicker.Time);
-            var end = allDay
-                ? start.AddDays(1)
-                : LocalDateTime(selectedDate, endPicker.Time);
+            if (!phoneReady) { await ShowMessageAsync("无法创建日程", "请先在首页连接 Android 手机。", false); return; }
+            var start = allDay ? LocalDateTime(sDate, TimeSpan.Zero) : LocalDateTime(sDate, startPicker.Time);
+            var end = allDay ? LocalDateTime(eDate.AddDays(1), TimeSpan.Zero) : LocalDateTime(eDate, endPicker.Time);
             if (end <= start) end = start.AddHours(1);
-
             try
             {
-                var opened = await _client!.OpenCalendarCreateAsync(
-                    connection!,
-                    title,
-                    start.ToUnixTimeMilliseconds(),
-                    end.ToUnixTimeMilliseconds(),
-                    allDay,
-                    locationBox.Text.Trim());
-                CalendarSummaryText.Text = opened
-                    ? "已在手机日历中打开新建页面。"
-                    : "手机没有可用的日历应用。";
+                var opened = await _client!.OpenCalendarCreateAsync(connection!, title, start.ToUnixTimeMilliseconds(), end.ToUnixTimeMilliseconds(), allDay, locationBox.Text.Trim());
+                CalendarSummaryText.Text = opened ? "已在手机日历中打开新建页面。" : "手机没有可用的日历应用。";
             }
             catch (Exception exception)
             {

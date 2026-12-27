@@ -149,8 +149,8 @@
                                 </Grid.ColumnDefinitions>
                                 <Viewbox Width="24" Height="24" VerticalAlignment="Center"><SymbolIcon Symbol="Calendar" Foreground="{ThemeResource HingeM3PrimaryBrush}" /></Viewbox>
                                 <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                                    <TextBlock Text="栖历日历（CalDAV）" Style="{StaticResource HingeM3TitleMediumStyle}" />
-                                    <TextBlock Text="直连栖历个人与 Google 订阅，与手机日历统一去重" Style="{StaticResource HingeM3BodyVariantStyle}" />
+                                    <TextBlock Text="日历与栖历" Style="{StaticResource HingeM3TitleMediumStyle}" />
+                                    <TextBlock Text="管理日历来源、双向同步、备份与 Google 订阅" Style="{StaticResource HingeM3BodyVariantStyle}" />
                                 </StackPanel>
                                 <SymbolIcon Grid.Column="2" Symbol="Forward" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" VerticalAlignment="Center" />
                             </Grid>

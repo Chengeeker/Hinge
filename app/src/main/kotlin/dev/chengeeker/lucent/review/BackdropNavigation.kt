@@ -33,6 +33,11 @@ import dev.chengeeker.glass.currentGlass
 import dev.chengeeker.glass.customOptics
 
 // Reuse the page's existing GPU recording; never capture the navigation into its own source.
+internal fun navigationMaterialJelly(velocity: Float, pressure: Float): FloatArray {
+    val distortion = if (velocity.isFinite()) (kotlin.math.abs(velocity) / 10).coerceIn(0f, 1f) * .56f * pressure else 0f
+    return floatArrayOf(1 - distortion * .5f, 1 + distortion * .3f)
+}
+
 internal class NavigationBackdrop(
     val source: GraphicsLayer,
     val origin: () -> Offset,

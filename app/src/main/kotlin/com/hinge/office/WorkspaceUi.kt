@@ -812,7 +812,7 @@ import kotlin.math.roundToInt
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.dp)) {
                                 column.forEach { (index, row) ->
                                     val uri = row.text("uri")
-                                    val origin = remember(uri) { dev.chengeeker.lucent.review.GalleryOrigin(corner = 10.dp) }
+                                    val origin = remember(uri) { dev.chengeeker.lucent.review.GalleryOrigin(radius = 10.dp) }
                                     DisposableEffect(index, origin) {
                                         origins[index] = origin
                                         onDispose { if (origins[index] === origin) origins.remove(index) }

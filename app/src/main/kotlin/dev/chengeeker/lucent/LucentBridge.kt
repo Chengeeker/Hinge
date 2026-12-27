@@ -32,13 +32,10 @@ fun LucentVideo(
     modifier: Modifier = Modifier,
     autoplay: Boolean = false,
     title: String = "",
-    controlsOverlay: Boolean = false,
-    onBack: (() -> Unit)? = null,
-    onControlsChanged: ((Boolean) -> Unit)? = null,
+    onControlsHeight: ((Int) -> Unit)? = null,
+    onControlsVisibilityChanged: ((Boolean) -> Unit)? = null,
     onFullscreenChanged: ((Boolean) -> Unit)? = null,
-    onControlsHeightChanged: ((Int) -> Unit)? = null,
-    onTap: (() -> Unit)? = null,
-    onLongPress: (() -> Unit)? = null,
+    onHdrMetadataChanged: ((Boolean) -> Unit)? = null,
 ) = Unit
 
 @Composable

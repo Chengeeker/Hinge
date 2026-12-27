@@ -39,6 +39,8 @@ class ReviewBackdrop internal constructor(val layer: GraphicsLayer, internal val
     var revision = 0L
     internal var galleryHeader: androidx.compose.ui.layout.LayoutCoordinates? = null
 }
+val LocalPageActive = staticCompositionLocalOf { true }
+
 val LocalBackdrop = staticCompositionLocalOf<ReviewBackdrop?> { null }
 val LocalContentTop = staticCompositionLocalOf { 0.dp }
 

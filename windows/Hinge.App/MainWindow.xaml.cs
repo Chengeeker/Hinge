@@ -959,6 +959,7 @@ public sealed partial class MainWindow : Window
             page.ApplyViewMode();
             page.SelectionStateChanged += FileSelectionStateChanged;
             page.SelectFiles.Click += SelectFilesButton_Click;
+            page.SelectAllFiles.Click += (_, _) => _filePage?.ToggleSelectAll();
             page.SaveSelectedFiles.Click += SaveSelectedFilesButton_Click;
             page.DeleteSelectedFiles.Click += DeleteSelectedFilesButton_Click;
             page.CancelSelection.Click += CancelSelectionButton_Click;
@@ -6555,7 +6556,7 @@ public sealed partial class MainWindow : Window
             _loadedFileCount = 0;
             ClearFileItemViews();
 
-            if (page.Total == 0)
+            if (page.Total == 0 || (visibleEntries.Count == 0 && _remoteFileOffset >= _remoteFileTotal))
             {
                 string message = "这个分类暂时没有可显示的内容。";
                 ShowEmptyFileState(message);

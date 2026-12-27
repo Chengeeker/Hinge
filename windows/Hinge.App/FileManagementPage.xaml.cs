@@ -215,6 +215,7 @@ public sealed partial class FileManagementPage : Page
     public AppBarButton RefreshFiles => RefreshFilesButton;
     public Button NavigateBack => NavigateBackButton;
     public AppBarButton SelectFiles => SelectFilesButton;
+    public Button SelectAllFiles => SelectAllFilesButton;
     public Button SaveSelectedFiles => SaveSelectedFilesButton;
     public Button DeleteSelectedFiles => DeleteSelectedFilesButton;
     public Button CancelSelection => CancelSelectionButton;
@@ -327,9 +328,41 @@ public sealed partial class FileManagementPage : Page
         UpdateSelectionSummary();
     }
 
+    public void ToggleSelectAll()
+    {
+        if (!IsSelectionMode) EnterSelectionMode();
+        var view = IsGridMode ? (ListViewBase)GridFiles : Files;
+        var selectable = view.Items
+            .OfType<FrameworkElement>()
+            .Where(item => item.Tag is RemoteFileEntry { IsDirectory: false })
+            .ToList();
+        if (selectable.Count == 0) return;
+
+        bool allSelected = selectable.All(item => view.SelectedItems.Contains(item));
+        if (allSelected)
+        {
+            view.SelectedItems.Clear();
+        }
+        else
+        {
+            foreach (var item in selectable)
+            {
+                if (!view.SelectedItems.Contains(item)) view.SelectedItems.Add(item);
+            }
+        }
+        UpdateSelectionSummary();
+    }
+
     public void UpdateSelectionSummary()
     {
-        SelectedCountText.Text = $"已选 {GetSelectedEntries().Count} 项";
+        var selectedCount = GetSelectedEntries().Count;
+        SelectedCountText.Text = $"已选 {selectedCount} 项";
+        var view = IsGridMode ? (ListViewBase)GridFiles : Files;
+        var selectableCount = view.Items
+            .OfType<FrameworkElement>()
+            .Count(item => item.Tag is RemoteFileEntry { IsDirectory: false });
+        SelectAllFilesButton.IsEnabled = selectableCount > 0;
+        SelectAllFilesButton.Content = selectableCount > 0 && selectedCount >= selectableCount ? "取消全选" : "全选";
         SelectionStateChanged?.Invoke(this, EventArgs.Empty);
     }
 

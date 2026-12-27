@@ -3617,10 +3617,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
             val fallback = scanDocumentFiles()
             return storageDirectoryPagePayload(fallback, offset, limit)
         }
-        if (category == "packages" && total == 0 && hasAllFilesAccess()) {
-            val fallback = scanPackageFiles()
-            return storageDirectoryPagePayload(fallback, offset, limit)
-        }
         return mapOf("items" to entries, "total" to total, "scannedCount" to scannedCount)
     }
 
@@ -4046,9 +4042,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         if (category == "documents" && entries.isEmpty() && hasAllFilesAccess()) {
             return scanDocumentFiles()
         }
-        if (category == "packages" && entries.isEmpty() && hasAllFilesAccess()) {
-            return scanPackageFiles()
-        }
         return entries
     }
 
@@ -4094,48 +4087,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         uri = Uri.fromFile(file).toString(),
                         isDirectory = false,
                         category = "documents",
-                    ),
-                )
-            }
-        }
-        entries.sortByDescending { (it["modifiedAt"] as? Long) ?: 0L }
-        return entries
-    }
-
-    private fun scanPackageFiles(): List<Map<String, Any?>> {
-        val root = Environment.getExternalStorageDirectory().canonicalFile
-        val pending = java.util.ArrayDeque<File>()
-        val entries = ArrayList<Map<String, Any?>>()
-        pending.add(root)
-        while (pending.isNotEmpty()) {
-            val directory = pending.removeFirst()
-            val children = try {
-                directory.listFiles()
-            } catch (_: SecurityException) {
-                null
-            } ?: continue
-            for (file in children) {
-                if (file.isDirectory) {
-                    if (file.name != "Android") pending.addLast(file)
-                    continue
-                }
-                val extension = file.extension.lowercase(Locale.ROOT)
-                if (extension !in HingeMimeDetector.packageExtensions) continue
-                val relativePath = file.canonicalPath
-                    .removePrefix(root.path)
-                    .trimStart(File.separatorChar)
-                    .replace(File.separatorChar, '/')
-                entries.add(
-                    storageEntry(
-                        id = relativePath,
-                        name = file.name,
-                        relativePath = relativePath,
-                        mimeType = guessMimeType(file.name),
-                        sizeBytes = file.length(),
-                        modifiedAt = file.lastModified(),
-                        uri = Uri.fromFile(file).toString(),
-                        isDirectory = false,
-                        category = "packages",
                     ),
                 )
             }

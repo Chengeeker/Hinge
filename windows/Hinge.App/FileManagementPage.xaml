@@ -232,6 +232,7 @@
                     </local:HingeWrapPanel>
                     <local:HingeWrapPanel x:Name="SelectionActionBar" Grid.Row="3" Spacing="8" LineSpacing="8" VerticalAlignment="Center" Visibility="Collapsed">
                         <TextBlock x:Name="SelectedCountText" Text="已选 0 项" VerticalAlignment="Center" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" />
+                        <local:HandCursorButton x:Name="SelectAllFilesButton" AutomationProperties.AutomationId="FileManagementPage.SelectAllFilesButton" Content="全选" />
                         <local:HandCursorButton x:Name="SaveSelectedFilesButton" AutomationProperties.AutomationId="FileManagementPage.SaveSelectedFilesButton" Content="保存到电脑" />
                         <local:HandCursorButton x:Name="DeleteSelectedFilesButton" AutomationProperties.AutomationId="FileManagementPage.DeleteSelectedFilesButton" Content="删除" />
                         <local:HandCursorButton x:Name="CancelSelectionButton" AutomationProperties.AutomationId="FileManagementPage.CancelSelectionButton" Content="取消" />

@@ -4,6 +4,7 @@ import dev.chengeeker.glass.currentGlass
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Info
@@ -20,6 +21,7 @@ import dev.chengeeker.lucent.LocalLucentStyle
 
 class GalleryPhotoActions(
     val share: () -> Unit,
+    val sendWithHinge: (() -> Unit)? = null,
     val delete: () -> Unit,
 )
 
@@ -52,7 +54,14 @@ internal fun GalleryQuickActions(
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(material) { GalleryQuickButton(Icons.Rounded.IosShare, "分享", enabled, tint, actions.share) }
         Spacer(Modifier.weight(1f))
-        Box(material) { GalleryQuickButton(Icons.Outlined.DeleteOutline, "删除", enabled, deleteTint, actions.delete) }
+        if (actions.sendWithHinge != null) {
+            Row(material.padding(horizontal = 4.dp)) {
+                GalleryQuickButton(Icons.AutoMirrored.Rounded.Send, "通过 Hinge 发送", enabled, tint, actions.sendWithHinge)
+                GalleryQuickButton(Icons.Outlined.DeleteOutline, "删除", enabled, deleteTint, actions.delete)
+            }
+        } else {
+            Box(material) { GalleryQuickButton(Icons.Outlined.DeleteOutline, "删除", enabled, deleteTint, actions.delete) }
+        }
         Spacer(Modifier.weight(1f))
         Box(material) {
             GalleryQuickButton(Icons.Rounded.Info, "查看属性", enabled && onDetails != null, tint) { onDetails?.invoke() }

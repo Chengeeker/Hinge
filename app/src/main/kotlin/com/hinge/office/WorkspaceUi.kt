@@ -821,14 +821,30 @@ class PhotoGalleryRequest(
                                 share = {
                                     runCatching {
                                         val parsed = android.net.Uri.parse(uri)
+                                        val mime = row.text("mimeType").ifBlank { "image/*" }
+                                        val name = row.text("name")
                                         val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                            type = row.text("mimeType").ifBlank { "image/*" }
+                                            type = mime
                                             putExtra(android.content.Intent.EXTRA_STREAM, parsed)
-                                            clipData = android.content.ClipData.newUri(context.contentResolver, row.text("name"), parsed)
+                                            clipData = android.content.ClipData.newRawUri(name, parsed)
                                             addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
-                                        context.startActivity(android.content.Intent.createChooser(send, null))
+                                        val chooser = android.content.Intent.createChooser(send, "分享图片").apply {
+                                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            putExtra(
+                                                android.content.Intent.EXTRA_EXCLUDE_COMPONENTS,
+                                                arrayOf(android.content.ComponentName(context, MainActivity::class.java)),
+                                            )
+                                        }
+                                        model.activity.startActivity(chooser)
+                                    }.onFailure { error ->
+                                        android.util.Log.w("HingeGallery", "share image failed: $uri", error)
+                                        model.message = "无法分享此图片：${error.message ?: error.javaClass.simpleName}"
                                     }
+                                },
+                                sendWithHinge = {
+                                    model.phone.prepare(listOf(android.net.Uri.parse(uri)), external = false)
+                                    galleryIndex = null
                                 },
                                 delete = {
                                     pendingDelete = row

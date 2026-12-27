@@ -702,6 +702,8 @@ class PhotoGalleryRequest(
         val request = ++generation
         val target = album
         val q = searchQuery.trim()
+        val searchingAll = target == null && q.isNotEmpty()
+        val showPhotos = target != null || searchingAll
         loading = true
         error = ""
         if (reset) {
@@ -714,15 +716,15 @@ class PhotoGalleryRequest(
             if (request != generation) return
             allowed = permission
             if (permission) {
-                if (target == null) {
+                if (!showPhotos) {
                     val result = model.api.call("photoAlbums").asRows()
                     if (request == generation) albums = result
                 } else {
                     val args = mutableMapOf<String, Any?>(
-                        "albumId" to target.text("id"),
                         "offset" to if (reset) 0 else photos.size,
                         "limit" to 100,
                     )
+                    if (target != null) args["albumId"] = target.text("id")
                     if (q.isNotEmpty()) args["query"] = q
                     val page = model.api.call("photosPage", args).asMap()
                     if (request == generation) {
@@ -740,12 +742,15 @@ class PhotoGalleryRequest(
         }
     }
 
+    val searchingAll = album == null && searchQuery.trim().isNotEmpty()
+    val showPhotos = album != null || searchingAll
+
     LaunchedEffect(album, searchQuery, revision, model.foreground) {
         if (album == null || searchQuery.isNotEmpty()) scroll.scrollTo(0)
         load(true)
     }
     LaunchedEffect(album, searchQuery) {
-        snapshotFlow { album != null && photos.size < total && !loading && scroll.maxValue - scroll.value < 900 }
+        snapshotFlow { (album != null || searchQuery.isNotBlank()) && photos.size < total && !loading && scroll.maxValue - scroll.value < 900 }
             .distinctUntilChanged().collect { if (it) load(false) }
     }
     BackHandler(enabled = galleryIndex == null && (searchQuery.isNotEmpty() || album != null)) {
@@ -761,20 +766,20 @@ class PhotoGalleryRequest(
                 start = ((maxWidth.value - available) / 2).dp,
                 end = ((maxWidth.value - available) / 2).dp,
                 top = 8.dp,
-                bottom = if (model.settings["floatingCapsuleNavigation"] == true && album == null) 136.dp + safeBottom else 24.dp + safeBottom,
+                bottom = if (model.settings["floatingCapsuleNavigation"] == true && !showPhotos) 136.dp + safeBottom else 24.dp + safeBottom,
             ),
         ) {
             if (allowed == false) PermissionCard(model, "Symbols.photo_library_rounded", "需要照片读取权限", "只读取图片，不会上传。", "requestPhotosPermission") { revision++ }
             if (error.isNotEmpty()) OriginalError("读取相册失败", error)
             if (allowed != false) {
-                val data = if (album == null) albums else photos
+                val data = if (!showPhotos) albums else photos
                 if (data.isEmpty() && !loading) {
                     OriginalEmpty(
-                        if (album == null) "Symbols.photo_library_rounded" else "Symbols.photo_rounded",
-                        if (album == null) "暂无相册" else if (searchQuery.isNotBlank()) "未找到匹配图片" else "相册为空",
+                        if (!showPhotos) "Symbols.photo_library_rounded" else "Symbols.photo_rounded",
+                        if (!showPhotos) "暂无相册" else if (searchQuery.isNotBlank()) "未找到匹配图片" else "相册为空",
                         "",
                     )
-                } else if (album == null) {
+                } else if (!showPhotos) {
                     val columns = ceil(available / (280 + 12)).toInt().coerceAtLeast(1)
                     albums.chunked(columns).forEach { group ->
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

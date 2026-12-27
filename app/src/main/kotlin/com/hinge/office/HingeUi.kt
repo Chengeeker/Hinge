@@ -285,7 +285,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         }
     }
 
-    val hideBottomBar = activeGallery != null || (basePage == "相册" && photoAlbum != null)
+    val hideBottomBar = activeGallery != null || (basePage == "相册" && (photoAlbum != null || photoSearchOpen))
     BackHandler(enabled = !overlayPresent && activeGallery == null) { backEmbedded() }
     val backdrop = rememberGlassBackdrop()
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -300,7 +300,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                     HingeAlbumAwareTopBar(
                         page = basePage,
                         albumName = if (basePage == "相册") photoAlbum?.text("name").orEmpty() else "",
-                        searchOpen = basePage == "相册" && photoAlbum != null && photoSearchOpen,
+                        searchOpen = basePage == "相册" && photoSearchOpen,
                         searchQuery = photoSearchQuery,
                         back = if (basePage in rootTabs) null else ({ backEmbedded() }),
                         onOpenSearch = { photoSearchOpen = true },
@@ -424,7 +424,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                         HingeAlbumAwareTopBar(
                             page = route,
                             albumName = activeAlbumName,
-                            searchOpen = route == "相册" && photoAlbum != null && photoSearchOpen,
+                            searchOpen = route == "相册" && photoSearchOpen,
                             searchQuery = photoSearchQuery,
                             back = handleBack,
                             onOpenSearch = { photoSearchOpen = true },
@@ -596,7 +596,8 @@ private fun HingeAlbumAwareTopBar(
     onSearchQueryChange: (String) -> Unit,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    if (page == "相册" && albumName.isNotEmpty() && searchOpen) {
+    if (page == "相册" && searchOpen) {
+        val placeholder = if (albumName.isNotEmpty()) "搜索当前相册" else "搜索全部图片"
         TopAppBar(
             expandedHeight = 56.dp,
             navigationIcon = {
@@ -615,7 +616,7 @@ private fun HingeAlbumAwareTopBar(
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (searchQuery.isEmpty()) {
-                                Text("搜索文件名", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(placeholder, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             inner()
                         }
@@ -635,8 +636,9 @@ private fun HingeAlbumAwareTopBar(
         )
     } else {
         HingePageBar(if (page == "相册" && albumName.isNotEmpty()) albumName else page, back) {
-            if (page == "相册" && albumName.isNotEmpty()) {
-                IconButton(onClick = onOpenSearch) { HIcon("Symbols.search_rounded", "搜索文件名") }
+            if (page == "相册") {
+                val desc = if (albumName.isNotEmpty()) "搜索当前相册" else "搜索全部图片"
+                IconButton(onClick = onOpenSearch) { HIcon("Symbols.search_rounded", desc) }
             }
             actions()
         }

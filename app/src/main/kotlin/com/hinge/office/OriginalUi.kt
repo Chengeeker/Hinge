@@ -351,7 +351,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
                 Triple("通知历史", null, "notifications")
             ).forEach { (title, subtitle, icon) ->
                 OriginalRow(title, subtitle, "Symbols.${icon}_rounded", action = { open(title) },
-                    titleStyle = MaterialTheme.typography.bodyLarge, endPadding = 16.dp)
+                    titleStyle = MaterialTheme.typography.titleMedium, iconColor = MaterialTheme.colorScheme.primary, endPadding = 16.dp)
             }
         }
     }

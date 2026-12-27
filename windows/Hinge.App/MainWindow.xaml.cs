@@ -2462,22 +2462,85 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private const string CloudRelayCfAccountIdSettingName = "CloudRelayCfAccountId";
+    private const string CloudRelayCfApiTokenSettingName = "CloudRelayCfApiTokenProtectedV1";
+
+    private static async Task<(string AccountId, string ApiToken)> LoadSavedCloudflareDeployCredentialsAsync()
+    {
+        string accountId = ReadUserSetting(CloudRelayCfAccountIdSettingName) as string ?? string.Empty;
+        string apiToken = string.Empty;
+        if (ReadUserSetting(CloudRelayCfApiTokenSettingName) is string protectedText && !string.IsNullOrWhiteSpace(protectedText))
+        {
+            try
+            {
+                var raw = await new Windows.Security.Cryptography.DataProtection.DataProtectionProvider()
+                    .UnprotectAsync(Windows.Security.Cryptography.CryptographicBuffer.DecodeFromBase64String(protectedText));
+                apiToken = Windows.Security.Cryptography.CryptographicBuffer.ConvertBinaryToString(
+                    Windows.Security.Cryptography.BinaryStringEncoding.Utf8, raw);
+            }
+            catch { apiToken = string.Empty; }
+        }
+        return (accountId, apiToken);
+    }
+
+    private static async Task SaveCloudflareDeployCredentialsAsync(string accountId, string apiToken)
+    {
+        WriteUserSetting(CloudRelayCfAccountIdSettingName, accountId.Trim());
+        var plain = Windows.Security.Cryptography.CryptographicBuffer.ConvertStringToBinary(
+            apiToken.Trim(), Windows.Security.Cryptography.BinaryStringEncoding.Utf8);
+        var protectedData = await new Windows.Security.Cryptography.DataProtection.DataProtectionProvider("LOCAL=user")
+            .ProtectAsync(plain);
+        WriteUserSetting(CloudRelayCfApiTokenSettingName,
+            Windows.Security.Cryptography.CryptographicBuffer.EncodeToBase64String(protectedData));
+    }
+
+    private static void ClearSavedCloudflareDeployCredentials()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(@"Software\Hinge", writable: true);
+        key?.DeleteValue(CloudRelayCfAccountIdSettingName, throwOnMissingValue: false);
+        key?.DeleteValue(CloudRelayCfApiTokenSettingName, throwOnMissingValue: false);
+    }
+
     private async void OneClickDeployCloudRelay_Click(object sender, RoutedEventArgs e)
     {
         var page = _cloudRelaySettingsPage;
         if (page == null) return;
+        var (savedAccountId, savedApiToken) = await LoadSavedCloudflareDeployCredentialsAsync();
+        var existingWorker = CloudRelayDeployment.ExtractManagedWorkerName(_cloudRelaySettings.Endpoint);
+
         var accountBox = new TextBox
         {
             Header = "Cloudflare 控制台地址或账户 ID",
             MaxLength = 2048,
-            PlaceholderText = "粘贴浏览器完整地址或 32 位账户 ID"
+            PlaceholderText = "粘贴浏览器完整地址或 32 位账户 ID",
+            Text = savedAccountId
         };
         var tokenBox = new PasswordBox
         {
-            Header = "Cloudflare API 令牌（仅本次部署使用，不保存）",
+            Header = "Cloudflare API 令牌",
             MaxLength = 512,
-            PlaceholderText = "需授权 Workers Scripts 编辑 + R2 Storage 编辑"
+            PlaceholderText = "需授权 Workers Scripts 编辑 + R2 Storage 编辑",
+            Password = savedApiToken
         };
+        var rememberBox = new CheckBox
+        {
+            Content = "记住账户 ID 与 API 令牌（使用 Windows DPAPI 加密保存在本机）",
+            IsChecked = true
+        };
+        var clearSavedButton = new Button
+        {
+            Content = "清除已保存凭据",
+            Visibility = string.IsNullOrEmpty(savedAccountId) && string.IsNullOrEmpty(savedApiToken)
+                ? Visibility.Collapsed : Visibility.Visible
+        };
+        clearSavedButton.Click += (_, _) =>
+        {
+            ClearSavedCloudflareDeployCredentials();
+            accountBox.Text = string.Empty;
+            tokenBox.Password = string.Empty;
+            clearSavedButton.Visibility = Visibility.Collapsed;
+        };
+
         var panel = new StackPanel { Spacing = 10 };
         void AddNote(string text) => panel.Children.Add(new TextBlock
         {
@@ -2485,7 +2548,9 @@ public sealed partial class MainWindow : Window
             TextWrapping = TextWrapping.Wrap,
             Style = (Style)Application.Current.Resources["HingeM3BodyVariantStyle"]
         });
-        AddNote("将在你的 Cloudflare 账户中自动创建私有 R2 存储桶和统一 Hinge Relay 3.0 Worker（含 Durable Object 实时状态/远控与每小时清理任务），完成后自动注册本机。");
+        AddNote(existingWorker != null
+            ? $"检测到现有统一服务：{existingWorker}。点击主按钮可原地升级到最新版（保留原地址、数据、密钥与已注册设备）；如需全新部署可点「新建全新服务」。"
+            : "将在你的 Cloudflare 账户中自动创建私有 R2 存储桶和统一 Hinge Relay Worker（含 Durable Object 实时状态/远控与每小时清理任务），完成后自动注册本机。");
         panel.Children.Add(new HyperlinkButton
         {
             Content = "打开 Cloudflare Workers 控制台",
@@ -2495,31 +2560,42 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(accountBox);
         panel.Children.Add(new HyperlinkButton
         {
-            Content = "创建 API 令牌（部署后可立即撤销）",
+            Content = "创建 API 令牌（仅限本账户）",
             NavigateUri = new Uri("https://dash.cloudflare.com/profile/api-tokens"),
             Padding = new Thickness(0, 2, 0, 2)
         });
         panel.Children.Add(tokenBox);
+        panel.Children.Add(rememberBox);
+        panel.Children.Add(clearSavedButton);
+
         var dialog = new ContentDialog
         {
-            Title = "一键部署统一 Hinge Relay",
+            Title = existingWorker != null ? "升级或部署统一 Hinge Relay" : "一键部署统一 Hinge Relay",
             Content = new ScrollViewer
             {
                 Content = panel,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
             },
-            PrimaryButtonText = "部署并注册本机",
+            PrimaryButtonText = existingWorker != null ? "原地升级现有 Worker" : "部署并注册本机",
+            SecondaryButtonText = existingWorker != null ? "新建全新服务" : null,
             CloseButtonText = "取消",
-            IsPrimaryButtonEnabled = false,
+            IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(accountBox.Text) && !string.IsNullOrWhiteSpace(tokenBox.Password),
+            IsSecondaryButtonEnabled = !string.IsNullOrWhiteSpace(accountBox.Text) && !string.IsNullOrWhiteSpace(tokenBox.Password),
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = page.XamlRoot
         };
-        void UpdateEnabled() => dialog.IsPrimaryButtonEnabled =
-            !string.IsNullOrWhiteSpace(accountBox.Text) && !string.IsNullOrWhiteSpace(tokenBox.Password);
+        void UpdateEnabled()
+        {
+            bool ready = !string.IsNullOrWhiteSpace(accountBox.Text) && !string.IsNullOrWhiteSpace(tokenBox.Password);
+            dialog.IsPrimaryButtonEnabled = ready;
+            dialog.IsSecondaryButtonEnabled = ready;
+        }
         accountBox.TextChanged += (_, _) => UpdateEnabled();
         tokenBox.PasswordChanged += (_, _) => UpdateEnabled();
-        if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
+        var choice = await ShowContentDialogAsync(dialog);
+        if (choice != ContentDialogResult.Primary && choice != ContentDialogResult.Secondary) return;
+        bool isUpgrade = existingWorker != null && choice == ContentDialogResult.Primary;
 
         page.IsEnabled = false;
         page.DeployProgress.Visibility = Visibility.Visible;
@@ -2529,7 +2605,23 @@ public sealed partial class MainWindow : Window
             using var deployer = new CloudRelayDeployment();
             var accountInput = accountBox.Text.Trim();
             var apiToken = tokenBox.Password.Trim();
+            if (rememberBox.IsChecked == true)
+            {
+                try { await SaveCloudflareDeployCredentialsAsync(DesktopRelayDeployment.Account(accountInput), apiToken); }
+                catch { /* Invalid account ID will be surfaced cleanly by Deploy/Upgrade below. */ }
+            }
+            else
+            {
+                ClearSavedCloudflareDeployCredentials();
+            }
             tokenBox.Password = string.Empty;
+
+            if (isUpgrade)
+            {
+                await deployer.UpgradeAsync(accountInput, apiToken, existingWorker!, progress, CancellationToken.None);
+                page.Status.Text = $"已原地升级 {existingWorker} 到最新版！原地址、密钥和已注册设备保持不变，现在可以直接点「授权新设备」。";
+                return;
+            }
             var deployed = await deployer.DeployAsync(accountInput, apiToken, progress, CancellationToken.None);
 
             page.Status.Text = "正在自动注册当前 Windows 设备…";

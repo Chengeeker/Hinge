@@ -121,4 +121,27 @@ public class CloudRelayUnifiedTests
         Assert.DoesNotContain(settings.DeviceToken, unified.ToString());
         Assert.DoesNotContain(settings.DeviceToken, unified.PhoneKey);
     }
+
+    [Fact]
+    public async Task UpgradeAsyncReplacesWorkerInPlaceAndPreservesExistingBindings()
+    {
+        Assert.Equal("hinge-relay-0123456789abcdef",
+            CloudRelayDeployment.ExtractManagedWorkerName("https://hinge-relay-0123456789abcdef.example.workers.dev"));
+        Assert.Null(CloudRelayDeployment.ExtractManagedWorkerName("https://custom.example.com"));
+
+        var calls = new List<string>();
+        using var deployer = new CloudRelayDeployment(new MockCloudflareApi(async req =>
+        {
+            var path = req.RequestUri!.AbsolutePath.Replace($"/client/v4/accounts/{AccountId}/", "");
+            calls.Add($"{req.Method} {path}");
+            var parts = Assert.IsType<MultipartFormDataContent>(req.Content).ToArray();
+            var metadata = await parts[0].ReadAsStringAsync();
+            Assert.DoesNotContain("RELAY_ADMIN_TOKEN", metadata);
+            Assert.Contains("keep_bindings", metadata);
+            return Ok(new { id = "hinge-relay-0123456789abcdef" });
+        }));
+
+        await deployer.UpgradeAsync(AccountId, ApiToken, "hinge-relay-0123456789abcdef", null, default);
+        Assert.Equal(new[] { "PUT workers/scripts/hinge-relay-0123456789abcdef" }, calls);
+    }
 }

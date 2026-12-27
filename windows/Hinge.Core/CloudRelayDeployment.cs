@@ -138,6 +138,62 @@ public sealed class CloudRelayDeployment : IDisposable
         }
     }
 
+    public static string? ExtractManagedWorkerName(string? endpoint)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint) || !Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var uri))
+            return null;
+        var label = uri.Host.Split('.').FirstOrDefault();
+        return label != null && Regex.IsMatch(label, @"\Ahinge-relay-[0-9a-f]{16}\z") ? label : null;
+    }
+
+    public async Task UpgradeAsync(
+        string accountIdOrUrl,
+        string apiToken,
+        string workerName,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        var account = DesktopRelayDeployment.Account(accountIdOrUrl);
+        var token = apiToken.Trim();
+        if (!Regex.IsMatch(token, @"\A[a-zA-Z0-9_.~-]{16,256}\z"))
+            throw new InvalidOperationException("请使用授权目标账户 Workers Scripts 编辑权限的 API 令牌。");
+        if (!Regex.IsMatch(workerName, @"\Ahinge-relay-[0-9a-f]{16}\z"))
+            throw new InvalidOperationException("当前地址不是一键部署创建的 Worker，请使用新建或手动升级。");
+
+        var scriptPath = $"{account}/workers/scripts/{workerName}";
+        progress?.Report($"正在原地升级 Worker（{workerName}）到统一最新版…");
+        // Omit RELAY_ADMIN_TOKEN so Cloudflare keeps the existing secret untouched (keep_bindings).
+        using var body = BuildUpgradeMultipart(workerName);
+        await CallAsync(HttpMethod.Put, scriptPath, token, body, cancellationToken);
+        progress?.Report("升级完成，现有地址、R2 数据、加密密钥和已注册设备均已保留。");
+    }
+
+    private static MultipartFormDataContent BuildUpgradeMultipart(string bucketName)
+    {
+        const string module = "hinge-relay-worker.mjs";
+        using var stream = typeof(CloudRelayDeployment).Assembly.GetManifestResourceStream("Hinge.Unified.Worker.mjs")
+            ?? throw new InvalidDataException("Missing embedded unified relay worker bundle.");
+        using var reader = new StreamReader(stream);
+        var metadata = JsonSerializer.Serialize(new
+        {
+            main_module = module,
+            compatibility_date = "2026-09-22",
+            compatibility_flags = new[] { "nodejs_compat" },
+            keep_bindings = new[] { "secret_text", "plain_text", "r2_bucket", "durable_object_namespace" },
+            bindings = new object[]
+            {
+                new { name = "BUCKET", type = "r2_bucket", bucket_name = bucketName },
+                new { name = "HUB", type = "durable_object_namespace", class_name = "HingeRelayHub" },
+            },
+        });
+        var body = new MultipartFormDataContent();
+        body.Add(new StringContent(metadata, Encoding.UTF8, "application/json"), "metadata");
+        var script = new ByteArrayContent(Encoding.UTF8.GetBytes(reader.ReadToEnd()));
+        script.Headers.ContentType = new MediaTypeHeaderValue("application/javascript+module");
+        body.Add(script, module, module);
+        return body;
+    }
+
     private static MultipartFormDataContent BuildMultipart(string bucketName, string adminToken)
     {
         const string module = "hinge-relay-worker.mjs";

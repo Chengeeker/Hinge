@@ -24,6 +24,8 @@ class DesktopOptions {
     var gameCamera by mutableStateOf(false);var showStats by mutableStateOf(false);var panelPage by mutableStateOf("操作")
     var opacity by mutableFloatStateOf(.55f);var presetPicker by mutableStateOf(false);var gamePreferences by mutableStateOf(false)
     var gameHaptics by mutableStateOf(true)
+    var naturalScroll by mutableStateOf(true)
+    var dragVisual by mutableStateOf(DesktopDragVisual.Idle)
     var systemPending by mutableStateOf(false)
     var streamProfile by mutableStateOf("host")
     var streamAudio by mutableStateOf(false)
@@ -106,10 +108,21 @@ fun DesktopTools(
                                             "hinge/desktop_video")
                                     }
                                 }
-                                Text(if(compact)if(direct)"点按操作 · 滑动移鼠标 · 长按后拖拽" else "滑动移鼠标 · 轻点左键 · 长按后拖拽" else if(direct)"滑动只移动鼠标 · 轻点左键 · 停住长按后移动可拖拽" else "滑动移动指针 · 轻点左键 · 双指轻点右键 · 停住长按后移动可拖拽",Modifier.padding(start=inset,end=inset,bottom=if(compact)4.dp else 12.dp),style=MaterialTheme.typography.bodySmall)
+                                Text(if(compact)if(direct)"轻点左键 · 滑动拖拽 · 长按松手右键 · 双指缩放/滚动" else "滑动移指针 · 双击拖 · 长按见「拖」拖拽/松手右键 · 双指缩放/滚动" else if(direct)"轻点左键 · 按下即拖动 · 长按松手右键 · 双指轻点右键、捏合缩放、滑动滚动" else "滑动移动指针 · 双击后按住拖动 · 长按见「拖」拖拽、松手右键 · 双指轻点右键、捏合缩放、滑动滚动",Modifier.padding(start=inset,end=inset,bottom=if(compact)4.dp else 12.dp),style=MaterialTheme.typography.bodySmall)
                                 if (state.mapping) toggle("游戏视角", state.gameCamera,
                                     onChange = { remote.releaseKeys(); state.gameCamera = it; state.zoomMode = false },
                                     subtitle = "滑动只转视角；操作地图或菜单时关闭", enabled = canControl)
+                                toggle("自然滚动", state.naturalScroll,
+                                    onChange = { enabled ->
+                                        state.naturalScroll = enabled
+                                        model.run {
+                                            val peerId = remote.peer.text("deviceId")
+                                            model.api.call("saveInputMode",
+                                                mapOf("peerId" to "desktopTraditionalScroll.$peerId", "direct" to !enabled),
+                                                "hinge/desktop_video")
+                                        }
+                                    },
+                                    subtitle = "双指上滑时内容随手指上移（与手机触屏一致）")
                                 toggle("显示鼠标按键", state.mouseButtons, onChange = {
                                     remote.releaseKeys()
                                     state.mouseButtons = it
@@ -155,7 +168,7 @@ fun DesktopTools(
                             }
                             toggle("缩放 / 平移画面", state.zoomMode,
                                 onChange = { remote.releaseKeys(); state.zoomMode = it },
-                                subtitle = "双指捏合缩放，拖动平移。切回鼠标操作后，双指滑动滚动。")
+                                subtitle = "普通模式已支持双指捏合缩放；开启后单指也可平移画面且不触发鼠标。")
                             FlowRow(Modifier.padding(start=inset,end=inset,bottom=inset),horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf(1f,1.5f,2f).forEach{scale->AssistChip(onClick={state.zoom=scale;state.panX=0f;state.panY=0f},border=null,label={Text(if(scale==1f)"适应屏幕" else "${(scale*100).toInt()}%")})}}
                             toggle("性能信息", state.showStats, onChange = { state.showStats = it },
                                 subtitle = "显示接收、解码、输出帧率和实际视频码率")

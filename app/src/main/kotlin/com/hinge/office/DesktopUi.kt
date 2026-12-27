@@ -75,7 +75,11 @@ import kotlin.math.*
     val showDesktopRails = fullDesktop && !showMappingControls
     LaunchedEffect(Unit) {
         gameDocument=loadGameDocument(model,desktopMode)
-        if(desktopMode) options.direct=model.api.call("loadInputMode",mapOf("peerId" to "desktopInputMode.${peer.text("deviceId")}"),"hinge/desktop_video")==true
+        if (desktopMode) {
+            val peerId = peer.text("deviceId")
+            options.direct = model.api.call("loadInputMode", mapOf("peerId" to "desktopInputMode.$peerId"), "hinge/desktop_video") == true
+            options.naturalScroll = model.api.call("loadInputMode", mapOf("peerId" to "desktopTraditionalScroll.$peerId"), "hinge/desktop_video") != true
+        }
     }
     DisposableEffect(remote) {
         model.remote=remote
@@ -163,6 +167,7 @@ import kotlin.math.*
                     it.desktop = desktopMode
                     it.panOnly = options.zoomMode
                     it.direct = options.direct && desktopMode && model.desktop["absoluteMouse"] == true
+                    it.naturalScroll = options.naturalScroll
                     it.inputEnabled = (canInput || (options.zoomMode && canAdjustView)) &&
                         !options.actions && !options.editing && !options.presetPicker && !options.gamePreferences
                     it.aspect = model.desktop.number("width", 16).toFloat() / model.desktop.number("height", 9)
@@ -170,6 +175,7 @@ import kotlin.math.*
                     it.panX = options.panX
                     it.panY = options.panY
                     it.onViewChanged = { scale, x, y -> options.zoom = scale; options.panX = x; options.panY = y }
+                    it.onDragVisualChanged = { visual -> options.dragVisual = visual }
                 },
             ) }
             if(desktopMode&&model.desktop.text("state") !in listOf("ready","stats","format"))Column(Modifier.align(Alignment.Center).padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
@@ -187,6 +193,36 @@ import kotlin.math.*
                     "公网 · ${trafficSize(model.desktop.number("tunnelBytes"))}$warning · $inputLabel"
                 }
                 Text(caption,Modifier.align(Alignment.BottomStart).padding(start=12.dp,bottom=12.dp).background(Color.Black.copy(alpha=.54f),RoundedCornerShape(12.dp)).padding(horizontal=10.dp,vertical=6.dp),color=Color.White,style=MaterialTheme.typography.bodyMedium.flutterFontSize(12f))
+                if (options.dragVisual != DesktopDragVisual.Idle && !options.zoomMode && !options.viewOnly) {
+                    val dragLabel = if (options.dragVisual == DesktopDragVisual.Dragging) "拖 · 拖动中" else "拖 · 移动拖拽 / 松手右键"
+                    Surface(
+                        Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 12.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .92f),
+                    ) {
+                        Text(
+                            dragLabel,
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.labelLarge.flutterFontSize(12f),
+                        )
+                    }
+                }
+                if (options.zoom > 1.01f) {
+                    Surface(
+                        onClick = { options.zoom = 1f; options.panX = 0f; options.panY = 0f },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 12.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(alpha = .6f),
+                    ) {
+                        Text(
+                            "${(options.zoom * 100).roundToInt()}% · 还原",
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge.flutterFontSize(12f),
+                        )
+                    }
+                }
                 if(options.showStats)Text(statistics.ifEmpty{remote.status},Modifier.align(Alignment.TopStart).padding(8.dp).fillMaxWidth().background(Color.Black.copy(alpha=.54f),RoundedCornerShape(8.dp)).padding(6.dp),color=Color.White,style=MaterialTheme.typography.bodyMedium.flutterFontSize(11f),maxLines=7,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
         }
@@ -225,7 +261,7 @@ import kotlin.math.*
                 FilledTonalIconButton(onClick={options.textInput=true},enabled=canInput){HIcon("Icons.keyboard","发送文本")}
                 HingeTonalButton(onClick={remote.input(Wire.input(4,1))},enabled=canInput,modifier=Modifier.weight(1f)){Text("右键")}
             }
-            Text(if(desktopMode) "普通滑动只移动鼠标；停住长按后再移动才拖拽，抬手松开。双指轻点右键、滑动滚动。切到缩放画面后可双指捏合或拖动画面。" else "此功能传输控制输入，不显示电脑画面。${if(remote.encrypted)"当前控制流已加密。" else "当前局域网控制流未加密，请勿输入密码或敏感内容。"}",modifier=Modifier.padding(start=20.dp,end=20.dp,bottom=8.dp),style=MaterialTheme.typography.bodySmall,textAlign=TextAlign.Center)
+            Text(if(desktopMode) "双指捏合缩放、滑动滚动、轻点右键；指针模式双击后按住或长按见「拖」再移动拖拽，触控模式按下即可拖拽，长按松手右键。" else "此功能传输控制输入，不显示电脑画面。${if(remote.encrypted)"当前控制流已加密。" else "当前局域网控制流未加密，请勿输入密码或敏感内容。"}",modifier=Modifier.padding(start=20.dp,end=20.dp,bottom=8.dp),style=MaterialTheme.typography.bodySmall,textAlign=TextAlign.Center)
         }
         if (showMappingControls && currentPreset != null) {
             Box(Modifier.fillMaxSize().then(if(fullDesktop)Modifier.windowInsetsPadding(WindowInsets.displayCutout)else Modifier)){
@@ -280,18 +316,50 @@ import kotlin.math.*
 
 private class GestureSurface(context:android.content.Context,private val remote:RemoteController):View(context) {
     var sensitivity=3f
+        set(value){field=value;desktopController.sensitivity=value}
     var direct=false
-        set(value){if(field!=value)resetDesktop();field=value}
+        set(value){if(field!=value){field=value;desktopController.direct=value}}
     var inputEnabled=false
-        set(value){if(field!=value)resetDesktop();field=value}
-    var desktop=false;var zoom=1f;var aspect=16f/9
+        set(value){if(field!=value){field=value;resetDesktop()}}
+    var desktop=false
+    var naturalScroll=true
+        set(value){field=value;desktopController.naturalScroll=value}
+    var zoom=1f
+        set(value){field=value;desktopController.zoom=value}
+    var aspect=16f/9
     var panOnly=false
-        set(value){if(field!=value)resetDesktop();field=value}
+        set(value){if(field!=value){field=value;desktopController.panOnly=value}}
     var panX = 0f
+        set(value){field=value;desktopController.panX=value}
     var panY = 0f
-    private var startX=0f;private var startY=0f;private var previousX=0f;private var previousY=0f
-    private var moved=false;private var multi=false;private var dragging=false
+        set(value){field=value;desktopController.panY=value}
+    var onViewChanged:(Float,Float,Float)->Unit={_,_,_->}
+    var onDragVisualChanged:(DesktopDragVisual)->Unit={}
     private val touchpad=TouchpadGesture({x,y->remote.input(Wire.input(1,x=x,y=y))},{remote.input(Wire.input(6,wheel=it))},{remote.input(Wire.input(4,it))},{remote.key(-1,it)})
+    private var pendingArmRunnable:Runnable?=null
+    private val desktopController=DesktopGestureController(object:DesktopGestureCallbacks{
+        override fun moveRelative(dx:Int,dy:Int){remote.input(Wire.input(1,flags=4,x=dx,y=dy))}
+        override fun moveAbsolute(screenX:Float,screenY:Float)=absolute(screenX,screenY)
+        override fun click(button:Int){remote.input(Wire.input(4,button))}
+        override fun holdLeft(down:Boolean){remote.key(-1,down)}
+        override fun scroll(wheelDelta:Int){remote.input(Wire.input(6,wheel=wheelDelta))}
+        override fun isExternalMouseHeld():Boolean=remote.mouseHeld
+        override fun isInVideo(screenX:Float,screenY:Float):Boolean=mapped(screenX,screenY)!=null
+        override fun updateView(zoom:Float,panX:Float,panY:Float){
+            this@GestureSurface.zoom=zoom;this@GestureSurface.panX=panX;this@GestureSurface.panY=panY
+            onViewChanged(zoom,panX,panY)
+        }
+        override fun dragVisualChanged(state:DesktopDragVisual){onDragVisualChanged(state)}
+        override fun hapticTick(){performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)}
+        override fun performClick(){this@GestureSurface.performClick()}
+        override fun scheduleArmDrag(delayMs:Long,token:Int){
+            cancelArmDrag()
+            val task=Runnable{desktopController.onArmDragTimeout(token)}
+            pendingArmRunnable=task
+            postDelayed(task,delayMs)
+        }
+        override fun cancelArmDrag(){pendingArmRunnable?.let{removeCallbacks(it)};pendingArmRunnable=null}
+    })
     init{isClickable=true;contentDescription="电脑触控区域"}
     override fun performClick():Boolean {super.performClick();return true}
     private fun mapped(x:Float,y:Float):Pair<Float,Float>? {
@@ -302,86 +370,20 @@ private class GestureSurface(context:android.content.Context,private val remote:
         return ((sceneX-left)/(displayWidth-resources.displayMetrics.density).coerceAtLeast(1f)).coerceIn(0f,1f) to ((sceneY-top)/(displayHeight-resources.displayMetrics.density).coerceAtLeast(1f)).coerceIn(0f,1f)
     }
     private fun absolute(x:Float,y:Float){mapped(x,y)?.let{(nx,ny)->remote.input(Wire.input(1,flags=8,x=(nx*65535).roundToInt(),y=(ny*65535).roundToInt()))}}
-    var onViewChanged:(Float,Float,Float)->Unit={_,_,_->}
-    private val points=linkedMapOf<Int,Pair<Float,Float>>()
-    private enum class TwoFingerIntent { View, Scroll, IgnorePinch }
-
-    private var armed=false;private var external=false
-    private var gestureIntent: TwoFingerIntent? = null
-    private var baseX=0f;private var baseY=0f;private var baseDistance=0f;private var baseZoom=1f;private var basePanX=0f;private var basePanY=0f
-    private var fractionX=0f;private var fractionY=0f;private var fractionWheel=0f
-    private val armDrag=Runnable{if(inputEnabled&&!panOnly&&points.size==1&&!moved&&!remote.mouseHeld)armed=true}
-    private fun relative(dx:Float,dy:Float){val density=resources.displayMetrics.density;fractionX+=dx/density*sensitivity;fractionY+=dy/density*sensitivity;val x=fractionX.toInt();val y=fractionY.toInt();fractionX-=x;fractionY-=y;if(x!=0||y!=0)remote.input(Wire.input(1,flags=4,x=x,y=y))}
-    private fun resetDesktop(){touchpad.cancel();removeCallbacks(armDrag);if(dragging)remote.key(-1,false);dragging=false;points.clear();multi=false;external=false;armed=false;fractionX=0f;fractionY=0f;fractionWheel=0f;gestureIntent=null}
+    private fun resetDesktop(){touchpad.cancel();desktopController.reset()}
     private fun desktopTouch(e:MotionEvent):Boolean{
-        val density=resources.displayMetrics.density;val index=e.actionIndex;val id=e.getPointerId(index)
+        desktopController.widthPx=width
+        desktopController.heightPx=height
+        desktopController.density=resources.displayMetrics.density
+        val index=e.actionIndex;val id=e.getPointerId(index)
         when(e.actionMasked){
-            MotionEvent.ACTION_DOWN,MotionEvent.ACTION_POINTER_DOWN->{
-                if (e.actionMasked == MotionEvent.ACTION_DOWN) resetDesktop()
-                else if (points.isEmpty()) return true
-                if(direct&&!panOnly&&!remote.mouseHeld&&points.isEmpty()&&mapped(e.getX(index),e.getY(index))==null)return true
-                points[id]=e.getX(index) to e.getY(index)
-                if(points.size==1){startX=e.getX(index);startY=e.getY(index);previousX=startX;previousY=startY;moved=false;multi=false;external=!panOnly && remote.mouseHeld;armed=false;gestureIntent=null;if(!panOnly&&!remote.mouseHeld)postDelayed(armDrag,450)}
-                else if(points.size==2){removeCallbacks(armDrag);armed=false;if(dragging)remote.key(-1,false);dragging=false;multi=true;gestureIntent=null;val pair=points.values.toList();baseX=(pair[0].first+pair[1].first)/2;baseY=(pair[0].second+pair[1].second)/2;previousX=baseX;previousY=baseY;baseDistance=hypot(pair[0].first-pair[1].first,pair[0].second-pair[1].second);baseZoom=zoom;basePanX=panX+width*(1-zoom)/2;basePanY=panY+height*(1-zoom)/2}
-            }
-            MotionEvent.ACTION_MOVE->{
-                if(points.isEmpty())return true
-                val old=points.values.first()
-                for(i in 0 until e.pointerCount)if(e.getPointerId(i) in points)points[e.getPointerId(i)]=e.getX(i) to e.getY(i)
-                if(points.size>=2){
-                    val pair=points.values.take(2);val x=(pair[0].first+pair[1].first)/2;val y=(pair[0].second+pair[1].second)/2;val distance=hypot(pair[0].first-pair[1].first,pair[0].second-pair[1].second)
-                    if (!panOnly && (external || (remote.mouseHeld && !dragging))) {
-                        external = true
-                        relative(x - previousX, y - previousY)
-                        previousX = x
-                        previousY = y
-                        return true
-                    }
-                    if (gestureIntent == null) {
-                        val pinch = abs(distance - baseDistance) > 10 * density
-                        val move = hypot(x - baseX, y - baseY) > 12 * density
-                        gestureIntent = when {
-                            panOnly && (pinch || move) -> TwoFingerIntent.View
-                            pinch -> TwoFingerIntent.IgnorePinch
-                            move -> TwoFingerIntent.Scroll
-                            else -> return true
-                        }
-                    }
-                    when (gestureIntent) {
-                        TwoFingerIntent.View -> {
-                            val next = (baseZoom * distance / baseDistance.coerceAtLeast(density)).coerceIn(1f, 4f)
-                            val px = (x - (baseX - basePanX) * (next / baseZoom)).coerceIn(width * (1 - next), 0f)
-                            val py = (y - (baseY - basePanY) * (next / baseZoom)).coerceIn(height * (1 - next), 0f)
-                            zoom = next
-                            panX = px - width * (1 - next) / 2
-                            panY = py - height * (1 - next) / 2
-                            onViewChanged(zoom, panX, panY)
-                        }
-                        TwoFingerIntent.Scroll -> {
-                            fractionWheel += -(y - previousY) / density * 2 * sensitivity
-                            val wheel = fractionWheel.toInt()
-                            if (wheel != 0) {
-                                remote.input(Wire.input(6, wheel = wheel))
-                                fractionWheel -= wheel
-                            }
-                        }
-                        TwoFingerIntent.IgnorePinch, null -> Unit
-                    }
-                    previousX=x;previousY=y;return true
-                }
-                if(multi)return true
-                val point=points.values.first();val dx=point.first-old.first;val dy=point.second-old.second
-                if(hypot(point.first-startX,point.second-startY)>8*density){moved=true;removeCallbacks(armDrag);if(!panOnly&&armed&&!external&&!remote.mouseHeld){dragging=true;armed=false;if(direct)absolute(startX,startY);remote.key(-1,true);performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)}}
-                if(panOnly){panX=(panX+dx).coerceIn(width*(1-zoom)/2,width*(zoom-1)/2);panY=(panY+dy).coerceIn(height*(1-zoom)/2,height*(zoom-1)/2);onViewChanged(zoom,panX,panY)}
-                else if(external||remote.mouseHeld&&!dragging){external=true;relative(dx,dy)}else if(direct){if(moved||dragging)absolute(point.first,point.second)}else relative(dx,dy)
-            }
-            MotionEvent.ACTION_UP,MotionEvent.ACTION_POINTER_UP->{
-                if(points.remove(id)==null)return true
-                removeCallbacks(armDrag);if(points.isNotEmpty())return true
-                if(!panOnly){if(dragging){remote.key(-1,false);dragging=false}else if(!external){if(multi){if(gestureIntent==null)remote.input(Wire.input(4,1))}else if(!moved&&!remote.mouseHeld){if(direct)absolute(e.getX(index),e.getY(index));remote.input(Wire.input(4));performClick()}}}
-                multi=false;external=false;armed=false;gestureIntent=null
-            }
-            MotionEvent.ACTION_CANCEL->resetDesktop()
+            MotionEvent.ACTION_DOWN,MotionEvent.ACTION_POINTER_DOWN->
+                desktopController.onDown(id,e.getX(index),e.getY(index),e.eventTime,e.actionMasked==MotionEvent.ACTION_DOWN)
+            MotionEvent.ACTION_MOVE->
+                desktopController.onMove(List(e.pointerCount){i->Triple(e.getPointerId(i),e.getX(i),e.getY(i))})
+            MotionEvent.ACTION_UP,MotionEvent.ACTION_POINTER_UP->
+                desktopController.onUp(id,e.getX(index),e.getY(index),e.eventTime)
+            MotionEvent.ACTION_CANCEL->desktopController.reset()
         }
         return true
     }

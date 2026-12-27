@@ -2148,7 +2148,7 @@ var bodyLimit = (options) => {
 };
 
 // src/lib/validation.ts
-var RELAY_VERSION = "3.1.0";
+var RELAY_VERSION = "3.2.0";
 var API_VERSION = 1;
 var CONFIG_SCHEMA_VERSION = 1;
 var PART_SIZE = 8 * 1024 * 1024;
@@ -2505,6 +2505,213 @@ async function cleanupExpired(env) {
   if (failed) throw new Error("Some cleanup operations were deferred to the next sweep");
 }
 
+// src/lib/webui.ts
+var WEB_UI_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+var WEB_UI_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hinge Relay</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7fb;--card:#fff;--text:#18181b;--muted:#636674;--border:#e4e6ee;--primary:#3b5bdb;--ok:#12b886;--warn:#f59f00;--danger:#e03131;--chip:#eef2ff}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1117;--card:#171a23;--text:#eceef4;--muted:#9aa0b2;--border:#262b38;--primary:#748ffc;--ok:#20c997;--warn:#fcc419;--danger:#ff6b6b;--chip:#1f2740}}
+*{box-sizing:border-box}
+body{margin:0;padding:24px 16px;background:var(--bg);color:var(--text);font:14px/1.55 system-ui,-apple-system,"Segoe UI","PingFang SC",sans-serif}
+main{max-width:860px;margin:0 auto;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px}
+h1{margin:0 0 4px;font-size:22px;display:flex;align-items:center;gap:10px}
+h2{margin:0 0 12px;font-size:16px}
+.muted{color:var(--muted);font-size:13px}
+.dot{width:10px;height:10px;border-radius:99px;background:var(--ok);display:inline-block}
+.dot.off{background:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.chip{background:var(--chip);color:var(--primary);border-radius:99px;padding:3px 10px;font-size:12px;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-top:12px}
+.stat{border:1px solid var(--border);border-radius:12px;padding:12px}
+.stat b{display:block;font-size:18px;margin-top:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+input{flex:1;min-width:200px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:transparent;color:var(--text);font:inherit}
+button{padding:9px 14px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--text);font:inherit;font-weight:600;cursor:pointer}
+button.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+button.danger{color:var(--danger);border-color:var(--danger)}
+button:disabled{opacity:.55;cursor:default}
+table{width:100%;border-collapse:collapse;margin-top:8px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--border);font-size:13px;vertical-align:middle}
+th{color:var(--muted);font-weight:600}
+.status{margin-top:10px;font-size:13px;white-space:pre-wrap;word-break:break-all}
+.err{color:var(--danger)}
+.ok{color:var(--ok)}
+.hidden{display:none}
+code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
+.box{margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);word-break:break-all;font:12px/1.5 ui-monospace,Consolas,monospace}
+</style>
+</head>
+<body>
+<main>
+  <section class="card">
+    <h1><span class="dot" id="healthDot"></span> Hinge Relay</h1>
+    <div class="muted">\u81EA\u6258\u7BA1\u96F6\u77E5\u8BC6\u52A0\u5BC6\u4E2D\u8F6C\u670D\u52A1 \xB7 \u6587\u4EF6 / \u5B9E\u65F6\u72B6\u6001 / \u4FE1\u4EE4 / \u684C\u9762\u8FDC\u63A7</div>
+    <div class="grid">
+      <div class="stat"><span class="muted">\u670D\u52A1\u7AEF\u7248\u672C</span><b id="ver">\u68C0\u67E5\u4E2D\u2026</b></div>
+      <div class="stat"><span class="muted">\u534F\u8BAE\u7248\u672C</span><b id="apiVer">\u2014</b></div>
+      <div class="stat"><span class="muted">\u9ED8\u8BA4\u4FDD\u7559\u671F</span><b id="ttl">\u2014</b></div>
+      <div class="stat"><span class="muted">\u670D\u52A1\u5668\u65F6\u95F4</span><b id="srvTime">\u2014</b></div>
+    </div>
+    <div class="chips" id="caps"></div>
+  </section>
+
+  <section class="card">
+    <h2>\u7BA1\u7406\u5458\u9762\u677F</h2>
+    <div id="loginBox">
+      <p class="muted" style="margin:0 0 10px">\u8F93\u5165\u90E8\u7F72\u65F6\u7684 <code>RELAY_ADMIN_TOKEN</code> \u89E3\u9501\u8BBE\u5907\u7BA1\u7406\u3001\u6388\u6743\u7801\u751F\u6210\u4E0E\u8FC7\u671F\u6E05\u7406\u3002\u4EE4\u724C\u4EC5\u4FDD\u5B58\u5728\u5F53\u524D\u9875\u9762\u5185\u5B58\u4E2D\uFF0C\u5237\u65B0\u5373\u6E05\u7A7A\u3002</p>
+      <div class="row">
+        <input id="adminInput" type="password" placeholder="\u7C98\u8D34 RELAY_ADMIN_TOKEN" autocomplete="off">
+        <button class="primary" id="unlockBtn">\u89E3\u9501\u7BA1\u7406</button>
+      </div>
+    </div>
+    <div id="adminPanel" class="hidden">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <div class="row">
+          <button class="primary" id="refreshBtn">\u5237\u65B0\u8BBE\u5907</button>
+          <button id="inviteBtn">\u751F\u6210\u4E00\u6B21\u6027\u6388\u6743\u7801</button>
+          <button id="cleanupBtn">\u6E05\u7406\u8FC7\u671F\u5BF9\u8C61</button>
+        </div>
+        <button id="lockBtn">\u9501\u5B9A\u5E76\u6E05\u7A7A\u4EE4\u724C</button>
+      </div>
+      <div id="inviteBox" class="hidden">
+        <div class="muted">\u53EF\u9009\uFF1A\u586B\u5165\u672C\u5730 <code>Relay \u52A0\u5BC6\u5BC6\u94A5</code>\uFF08\u4EC5\u5728\u6D4F\u89C8\u5668\u5185\u62FC\u88C5\u5B8C\u6574 <code>hinge-relay-setup://v2/</code> \u5BFC\u5165\u5305\uFF0C\u4E0D\u4F1A\u4E0A\u4F20\u5230\u670D\u52A1\u5668\uFF09\uFF1A</div>
+        <div class="row" style="margin-top:6px">
+          <input id="keyInput" type="password" placeholder="\u53EF\u9009\uFF1A32 \u5B57\u8282 Base64URL \u52A0\u5BC6\u5BC6\u94A5" autocomplete="off">
+          <button id="copyInviteBtn">\u590D\u5236\u7ED3\u679C</button>
+        </div>
+        <div class="box" id="inviteOut"></div>
+      </div>
+      <div style="overflow-x:auto;margin-top:8px">
+        <table>
+          <thead><tr><th>\u72B6\u6001</th><th>\u8BBE\u5907</th><th>\u5E73\u53F0 / \u7248\u672C</th><th>\u6CE8\u518C\u65F6\u95F4</th><th>\u64CD\u4F5C</th></tr></thead>
+          <tbody id="deviceRows"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="status" id="msg"></div>
+  </section>
+</main>
+<script>
+(()=>{
+let adminToken="",lastInvite=null;
+const $=id=>document.getElementById(id);
+const setMsg=(t,cls="")=>{const el=$("msg");el.textContent=t;el.className="status "+cls;};
+const fmtTime=s=>s?new Date(s*1000).toLocaleString():"\u2014";
+async function api(path,opt={}){
+  const headers={"Content-Type":"application/json",...(opt.headers||{})};
+  if(adminToken)headers["Authorization"]="Bearer "+adminToken;
+  const res=await fetch(path,{...opt,headers});
+  if(res.status===204)return null;
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok)throw new Error(data.error||("HTTP "+res.status));
+  return data;
+}
+async function loadHealth(){
+  try{
+    const h=await api("/v1/health");
+    $("ver").textContent=h.relayVersion||"\u2014";
+    $("apiVer").textContent="v"+(h.apiVersion??"\u2014");
+    $("ttl").textContent=(h.maxTtlHours??"\u2014")+" \u5C0F\u65F6";
+    $("srvTime").textContent=fmtTime(h.serverTime);
+    const caps=$("caps");caps.textContent="";
+    (h.capabilities||[]).forEach(c=>{const s=document.createElement("span");s.className="chip";s.textContent=c;caps.appendChild(s);});
+  }catch(e){
+    $("healthDot").className="dot off";
+    $("ver").textContent="\u5F02\u5E38";
+    setMsg("\u65E0\u6CD5\u8BFB\u53D6 /v1/health\uFF1A"+e.message,"err");
+  }
+}
+function renderDevices(items){
+  const tb=$("deviceRows");tb.textContent="";
+  if(!items.length){
+    const tr=document.createElement("tr"),td=document.createElement("td");
+    td.colSpan=5;td.className="muted";td.textContent="\u6682\u65E0\u5DF2\u6CE8\u518C\u8BBE\u5907";tr.appendChild(td);tb.appendChild(tr);return;
+  }
+  items.forEach(d=>{
+    const tr=document.createElement("tr");
+    const st=document.createElement("td");
+    const dot=document.createElement("span");dot.className="dot"+(d.online?"":" off");
+    st.appendChild(dot);st.appendChild(document.createTextNode(d.online?" \u5728\u7EBF":" \u79BB\u7EBF"));
+    const nm=document.createElement("td");nm.textContent=d.name||"Hinge device";
+    const idSub=document.createElement("div");idSub.className="muted";
+    const code=document.createElement("code");code.textContent=(d.relayDeviceId||"").slice(0,12)+"\u2026";idSub.appendChild(code);nm.appendChild(idSub);
+    const pf=document.createElement("td");pf.textContent=(d.platform||"?")+" \xB7 "+(d.clientVersion||"?");
+    const tm=document.createElement("td");tm.textContent=fmtTime(d.registeredAt);
+    const op=document.createElement("td");
+    const btn=document.createElement("button");btn.className="danger";btn.textContent="\u540A\u9500";
+    btn.onclick=async()=>{
+      if(!confirm("\u786E\u8BA4\u540A\u9500\u8BBE\u5907\u300C"+(d.name||d.relayDeviceId)+"\u300D\uFF1F\u540A\u9500\u540E\u5176\u4EE4\u724C\u7ACB\u5373\u5931\u6548\u3002"))return;
+      try{await api("/v1/admin/devices/"+encodeURIComponent(d.relayDeviceId),{method:"DELETE"});setMsg("\u5DF2\u540A\u9500\u8BBE\u5907\u3002","ok");await loadDevices();}
+      catch(e){setMsg("\u540A\u9500\u5931\u8D25\uFF1A"+e.message,"err");}
+    };
+    op.appendChild(btn);
+    tr.append(st,nm,pf,tm,op);tb.appendChild(tr);
+  });
+}
+async function loadDevices(){
+  const data=await api("/v1/admin/devices");
+  renderDevices(data.items||[]);
+}
+function b64url(str){
+  const bytes=new TextEncoder().encode(str);let bin="";
+  bytes.forEach(b=>bin+=String.fromCharCode(b));
+  return btoa(bin).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");
+}
+function updateInviteOut(){
+  if(!lastInvite)return;
+  const k=$("keyInput").value.trim();
+  const exp=fmtTime(lastInvite.expiresAt);
+  if(k){
+    const bundle="hinge-relay-setup://v2/"+b64url(JSON.stringify({endpoint:location.origin,key:k,inviteCode:lastInvite.inviteCode,expiresAt:lastInvite.expiresAt}));
+    $("inviteOut").textContent=bundle;
+  }else{
+    $("inviteOut").textContent="\u6388\u6743\u7801\uFF08\u6709\u6548\u671F\u81F3 "+exp+"\uFF0C\u5355\u6B21\u4F7F\u7528\uFF09\uFF1A\\n"+lastInvite.inviteCode;
+  }
+}
+$("unlockBtn").onclick=async()=>{
+  const v=$("adminInput").value.trim();if(!v)return setMsg("\u8BF7\u8F93\u5165 RELAY_ADMIN_TOKEN","err");
+  adminToken=v;
+  try{
+    await loadDevices();
+    $("adminInput").value="";$("loginBox").classList.add("hidden");$("adminPanel").classList.remove("hidden");
+    setMsg("\u5DF2\u89E3\u9501\u7BA1\u7406\u9762\u677F\u3002","ok");
+  }catch(e){adminToken="";setMsg("\u89E3\u9501\u5931\u8D25\uFF1A"+e.message,"err");}
+};
+$("refreshBtn").onclick=async()=>{try{await loadDevices();setMsg("\u8BBE\u5907\u5217\u8868\u5DF2\u5237\u65B0\u3002","ok");}catch(e){setMsg(e.message,"err");}};
+$("inviteBtn").onclick=async()=>{
+  try{
+    lastInvite=await api("/v1/admin/invites",{method:"POST",body:JSON.stringify({ttlSeconds:600})});
+    $("inviteBox").classList.remove("hidden");updateInviteOut();
+    setMsg("\u5DF2\u751F\u6210\u4E00\u6B21\u6027\u6388\u6743\u7801\uFF0810 \u5206\u949F\u6709\u6548\u3001\u4EC5\u53EF\u4F7F\u7528\u4E00\u6B21\uFF09\u3002","ok");
+  }catch(e){setMsg("\u751F\u6210\u5931\u8D25\uFF1A"+e.message,"err");}
+};
+$("keyInput").oninput=updateInviteOut;
+$("copyInviteBtn").onclick=async()=>{
+  try{await navigator.clipboard.writeText($("inviteOut").textContent);setMsg("\u5DF2\u590D\u5236\u5230\u526A\u8D34\u677F\u3002","ok");}
+  catch{setMsg("\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u5168\u9009\u590D\u5236\u3002","err");}
+};
+$("cleanupBtn").onclick=async()=>{
+  try{await api("/v1/admin/cleanup",{method:"POST"});setMsg("\u5DF2\u6267\u884C\u4E00\u8F6E\u8FC7\u671F\u5BF9\u8C61\u6E05\u7406\u3002","ok");}
+  catch(e){setMsg("\u6E05\u7406\u5931\u8D25\uFF1A"+e.message,"err");}
+};
+$("lockBtn").onclick=()=>{
+  adminToken="";lastInvite=null;$("keyInput").value="";$("deviceRows").textContent="";
+  $("inviteBox").classList.add("hidden");$("adminPanel").classList.add("hidden");$("loginBox").classList.remove("hidden");
+  setMsg("\u5DF2\u9501\u5B9A\u5E76\u6E05\u7A7A\u5185\u5B58\u4E2D\u7684\u4EE4\u724C\u3002");
+};
+loadHealth();
+})();
+<\/script>
+</body>
+</html>
+`;
+
 // src/index.ts
 var app = new Hono2();
 function json(c, body, status = 200) {
@@ -2513,6 +2720,12 @@ function json(c, body, status = 200) {
 function error(c, message, status) {
   return json(c, { error: message }, status);
 }
+app.get("/", (c) => c.html(WEB_UI_HTML, 200, {
+  "Cache-Control": "no-store",
+  "Content-Security-Policy": WEB_UI_CSP,
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer"
+}));
 app.use("/v1/*", async (c, next) => {
   if (c.req.method === "OPTIONS") c.res = new Response(null, { status: 204 });
   else await next();
@@ -2530,6 +2743,7 @@ var smallBody = jsonLimit(16 * 1024);
 app.use("/v1/register", smallBody);
 app.use("/v1/register/invite", smallBody);
 app.use("/v1/invites", smallBody);
+app.use("/v1/admin/invites", smallBody);
 app.use("/v1/transfers", smallBody);
 app.use("/v1/transfers/:transferId/complete", jsonLimit(4 * 1024 * 1024));
 app.onError((cause, c) => {
@@ -2540,7 +2754,7 @@ app.onError((cause, c) => {
   return error(c, "relay operation failed", 500);
 });
 app.get("/v1/health", (c) => {
-  const capabilities = c.env.RELAY_CAPABILITIES ? c.env.RELAY_CAPABILITIES.split(",").map((s) => s.trim()).filter(Boolean) : c.env.HUB ? ["files-v1", "presence-v1", "signal-v1", "desktop-v1", "invite-v1"] : ["files-v1", "invite-v1"];
+  const capabilities = c.env.RELAY_CAPABILITIES ? c.env.RELAY_CAPABILITIES.split(",").map((s) => s.trim()).filter(Boolean) : c.env.HUB ? ["files-v1", "presence-v1", "signal-v1", "desktop-v1", "invite-v1", "admin-ui-v1"] : ["files-v1", "invite-v1", "admin-ui-v1"];
   return json(c, {
     service: "hinge-relay",
     relayVersion: RELAY_VERSION,
@@ -2615,9 +2829,23 @@ app.post("/v1/register", async (c) => {
   }
   return registerNewDevice(c, body);
 });
-app.post("/v1/invites", async (c) => {
-  const issuer = await authenticateDevice(c.req.raw, c.env);
-  if (!issuer) return error(c, "device authentication failed", 401);
+async function requireAdmin(c) {
+  const adminAuth = verifyAdminToken(c.req.raw, c.env);
+  if (adminAuth === "not_configured") {
+    return json(c, {
+      error: `RELAY_ADMIN_TOKEN is not configured or is shorter than ${MIN_ADMIN_TOKEN_LENGTH} characters. Configure the deployment secret and restart or redeploy.`,
+      code: "admin_token_not_configured"
+    }, 503);
+  }
+  if (adminAuth === "invalid") {
+    return json(c, {
+      error: "Admin token is missing or incorrect. Check the Relay URL, confirm the saved secret is active, and paste its exact value.",
+      code: "admin_auth_failed"
+    }, 401);
+  }
+  return null;
+}
+async function issueInvite(c, createdBy) {
   let body = {};
   try {
     const raw2 = await c.req.text();
@@ -2633,11 +2861,77 @@ app.post("/v1/invites", async (c) => {
   const hash = await sha256Hex(inviteCode);
   await writeJson(c.env, inviteKey(hash), {
     version: 1,
-    createdBy: issuer.relayDeviceId,
+    createdBy,
     createdAt: now,
     expiresAt
   });
   return json(c, { inviteCode, expiresAt });
+}
+app.get("/v1/admin/devices", async (c) => {
+  const denied = await requireAdmin(c);
+  if (denied) return denied;
+  const listed = await c.env.BUCKET.list({ prefix: "devices/", limit: 100 });
+  const rawDevices = [];
+  for (const obj of listed.objects) {
+    const id = obj.key.replace(/^devices\//, "").replace(/\.json$/, "");
+    if (!isSafeId(id)) continue;
+    const device = await readDevice(c.env, id);
+    if (!device) continue;
+    rawDevices.push(device);
+  }
+  let onlineMap = {};
+  if (c.env.HUB && rawDevices.length > 0) {
+    try {
+      const peers = rawDevices.slice(0, 32).map((d) => d.relayDeviceId).join(",");
+      const hub = c.env.HUB.get(c.env.HUB.idFromName("hub"));
+      const res = await hub.fetch(`https://hub.internal/internal/presence?peers=${encodeURIComponent(peers)}`, {
+        headers: { "X-Hinge-Internal-Device": rawDevices[0].relayDeviceId }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        onlineMap = data.peers ?? {};
+      }
+    } catch {
+    }
+  }
+  const items = rawDevices.map((d) => ({
+    relayDeviceId: d.relayDeviceId,
+    name: d.name,
+    platform: d.platform,
+    clientVersion: d.clientVersion,
+    registeredAt: d.registeredAt,
+    lastSeen: onlineMap[d.relayDeviceId]?.lastSeen ?? d.lastSeen * 1e3,
+    online: onlineMap[d.relayDeviceId]?.online === true
+  }));
+  return json(c, { items });
+});
+app.delete("/v1/admin/devices/:relayDeviceId", async (c) => {
+  const denied = await requireAdmin(c);
+  if (denied) return denied;
+  const id = c.req.param("relayDeviceId");
+  if (!isSafeId(id)) return error(c, "invalid relayDeviceId", 422);
+  await c.env.BUCKET.delete(deviceKey(id));
+  return new Response(null, { status: 204 });
+});
+app.post("/v1/admin/invites", async (c) => {
+  const denied = await requireAdmin(c);
+  if (denied) return denied;
+  return issueInvite(c, "admin-ui");
+});
+app.post("/v1/admin/cleanup", async (c) => {
+  const denied = await requireAdmin(c);
+  if (denied) return denied;
+  if (!await claimCleanup(c.env)) {
+    c.header("Retry-After", "60");
+    return error(c, "cleanup already requested", 429);
+  }
+  await cleanupExpired(c.env);
+  return json(c, { ok: true });
+});
+app.post("/v1/invites", async (c) => {
+  const issuer = await authenticateDevice(c.req.raw, c.env);
+  if (!issuer) return error(c, "device authentication failed", 401);
+  return issueInvite(c, issuer.relayDeviceId);
 });
 app.post("/v1/register/invite", async (c) => {
   const inviteCode = bearerToken(c.req.raw);

@@ -84,4 +84,15 @@ class RelayPresenceTest {
             .put("key", "short")
             .put("unified", true)))
     }
+
+    @Test
+    fun relayDeploymentHelpersValidateAccountsAndManagedWorkers() {
+        assertEquals("0123456789abcdef0123456789abcdef",
+            RelayDeploymentHelpers.normalizeAccountId("https://dash.cloudflare.com/0123456789ABCDEF0123456789abcdef/workers-and-pages"))
+        assertEquals("hinge-relay-0123456789abcdef",
+            RelayDeploymentHelpers.extractManagedWorkerName("https://hinge-relay-0123456789abcdef.example.workers.dev"))
+        assertNull(RelayDeploymentHelpers.extractManagedWorkerName("https://custom.example.com"))
+        assertTrue(RelayDeploymentHelpers.isValidSubdomain("alice-123"))
+        assertFalse(RelayDeploymentHelpers.isValidSubdomain("-bad"))
+    }
 }

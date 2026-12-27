@@ -21,12 +21,29 @@ import java.security.SecureRandom
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var lastInviteBundle by remember { mutableStateOf("") }
+    var showDeployDialog by remember { mutableStateOf(false) }
     val token = relayDeviceToken(settings, endpoint, key)
+    val managedWorker = RelayDeploymentHelpers.extractManagedWorkerName(endpoint)
     val changed = token.isBlank() && settings.text("deviceToken").isNotBlank()
     fun values() = mapOf("endpoint" to endpoint.trim(), "deviceToken" to relayDeviceToken(settings, endpoint, key), "relayEncryptionKey" to key.trim(), "enabled" to enabled)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Text("可选的异步文件中转",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp))
-        Text("优先使用局域网。统一 Hinge Relay 3.0 可同时提供实时在线状态、公网桌面远控与加密文件中转。");Spacer(Modifier.height(16.dp))
+        Text("优先使用局域网。统一 Hinge Relay 3.2 可同时提供实时在线状态、公网桌面远控、加密文件中转与轻量网页管理面板。");Spacer(Modifier.height(16.dp))
+        HingeSettingsCard {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Cloudflare 一键部署与原地升级", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (managedWorker != null) "检测到现有 Worker：$managedWorker，可直接原地升级到 3.2.0（保留原地址、密钥、数据与已注册设备）。"
+                    else "填入账户 ID 与 API 令牌，自动部署统一服务（含实时状态、远控、授权码与轻量网页管理页）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HingeFilledButton(enabled = !busy, onClick = { showDeployDialog = true }) {
+                    Text(if (managedWorker != null) "原地升级 / 部署 Worker" else "一键部署到 Cloudflare")
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
         HingeSettingsCard { OriginalRow("启用 Cloud Relay",if(changed)"地址或密钥已更改，请重新注册此设备" else if(token.isNotEmpty())"当前设备已注册，可在局域网不可用时使用" else "完成设备注册后才能发送或接收",trailing={Switch(enabled,{enabled=it;model.run{model.saveSetting("cloudRelay",values())}},enabled=!busy)}) }
         Spacer(Modifier.height(8.dp))
         val presenceSubtitle = when {
@@ -197,6 +214,71 @@ import java.security.SecureRandom
         }
         Spacer(Modifier.height(20.dp))
         Text("中断后重新发送相同文件可继续上传。实时通道连通后新文件会立即唤醒拉取；离线时最长每 5 分钟轮询一次。")
+    }
+    if (showDeployDialog) {
+        val saved = remember { CloudflareDeployCredentialStore.load(model.activity) }
+        var cfAccount by remember { mutableStateOf(saved.first) }
+        var cfToken by remember { mutableStateOf(saved.second) }
+        var rememberCreds by remember { mutableStateOf(true) }
+        val ready = cfAccount.isNotBlank() && cfToken.isNotBlank()
+        AlertDialog(
+            onDismissRequest = { if (!busy) showDeployDialog = false },
+            title = { Text(if (managedWorker != null) "升级或部署统一 Relay" else "一键部署统一 Relay") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (managedWorker != null) "原地升级 $managedWorker 会保留原地址、R2 数据、加密密钥和已注册设备。"
+                        else "将在你的 Cloudflare 账户自动创建私有 R2 存储桶和统一 Worker（需授权 Workers Scripts 与 R2 Storage 编辑权限）。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    HingeTextField(cfAccount, { cfAccount = it }, label = { Text("账户 ID 或控制台地址") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+                    HingeTextField(cfToken, { cfToken = it }, label = { Text("Cloudflare API 令牌") }, visualTransformation = PasswordVisualTransformation(), maxLines = 1, modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = rememberCreds, onCheckedChange = { rememberCreds = it })
+                        Text("记住凭据（AndroidKeyStore 加密）", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (saved.first.isNotBlank() || saved.second.isNotBlank()) {
+                        TextButton(onClick = {
+                            CloudflareDeployCredentialStore.clear(model.activity)
+                            cfAccount = ""
+                            cfToken = ""
+                        }) { Text("清除已保存凭据") }
+                    }
+                }
+            },
+            confirmButton = {
+                HingeFilledButton(enabled = ready && !busy, onClick = {
+                    showDeployDialog = false
+                    model.run {
+                        busy = true
+                        try {
+                            if (rememberCreds) CloudflareDeployCredentialStore.save(model.activity, cfAccount, cfToken)
+                            else CloudflareDeployCredentialStore.clear(model.activity)
+                            val deployer = CloudflareRelayDeployer()
+                            val report: (String) -> Unit = { msg -> model.activity.runOnUiThread { status = msg } }
+                            if (managedWorker != null) {
+                                deployer.upgrade(model.activity, cfAccount, cfToken, managedWorker, report)
+                                status = "已原地升级 $managedWorker 到最新版（含轻量网页管理页）。"
+                            } else {
+                                val res = deployer.deploy(model.activity, cfAccount, cfToken, report)
+                                status = "正在自动注册本机…"
+                                val cfg = mapOf("endpoint" to res.endpoint, "deviceToken" to "", "relayEncryptionKey" to res.encryptionKey, "enabled" to true)
+                                val issued = Relay(cfg, model.identity).register(res.adminToken)
+                                endpoint = res.endpoint
+                                key = res.encryptionKey
+                                model.saveSetting("cloudRelay", cfg + ("deviceToken" to issued))
+                                status = "部署并注册成功！可点「授权新设备」接入电脑。"
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            status = "操作失败：${e.message}"
+                        } finally { busy = false }
+                    }
+                }) { Text(if (managedWorker != null) "原地升级" else "部署并注册") }
+            },
+            dismissButton = { TextButton(onClick = { showDeployDialog = false }) { Text("取消") } },
+        )
     }
 }
 

@@ -719,6 +719,70 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         val prefs = activity.getSharedPreferences("pc_quick_launch", android.content.Context.MODE_PRIVATE)
         prefs.edit().putString("apps_${deviceId.lowercase()}", JSONArray(apps).toString()).apply()
     }
+
+    internal var pcWallpaperRevision by mutableIntStateOf(0)
+
+    private fun pcCacheKey(raw: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.lowercase().toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it) }
+
+    private fun wallpaperFile(deviceId: String) = File(activity.cacheDir, "pc_wallpaper_${pcCacheKey(deviceId)}.jpg")
+    private fun appIconFile(path: String) = File(activity.cacheDir, "pc_icons/${pcCacheKey(path)}.png")
+
+    internal fun loadCachedPcWallpaper(deviceId: String): android.graphics.Bitmap? {
+        if (deviceId.isBlank()) return null
+        val file = wallpaperFile(deviceId)
+        if (!file.isFile) return null
+        return runCatching { android.graphics.BitmapFactory.decodeFile(file.path) }.getOrNull()
+    }
+
+    internal suspend fun syncPcWallpaper(deviceId: String, connectionId: String) {
+        if (deviceId.isBlank() || connectionId.isBlank()) return
+        val prefs = activity.getSharedPreferences("pc_wallpaper_meta", android.content.Context.MODE_PRIVATE)
+        val versionKey = "ver_${deviceId.lowercase()}"
+        val file = wallpaperFile(deviceId)
+        val knownVersion = if (file.isFile) prefs.getString(versionKey, "").orEmpty() else ""
+        val reply = runCatching {
+            requestDesktopControl(connectionId, "pcWallpaper", mapOf("knownVersion" to knownVersion), timeoutMs = 12_000L)
+        }.getOrNull() ?: return
+        if (reply["ok"] != true || reply["unchanged"] == true) return
+        val encoded = reply.text("imageBase64")
+        if (encoded.isBlank()) return
+        val saved = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                file.parentFile?.mkdirs()
+                file.writeBytes(bytes)
+                true
+            }.getOrDefault(false)
+        }
+        if (saved) {
+            prefs.edit().putString(versionKey, reply.text("version")).apply()
+            pcWallpaperRevision++
+        }
+    }
+
+    internal fun loadCachedPcAppIcon(path: String): android.graphics.Bitmap? {
+        if (path.isBlank()) return null
+        val file = appIconFile(path)
+        if (!file.isFile) return null
+        return runCatching { android.graphics.BitmapFactory.decodeFile(file.path) }.getOrNull()
+    }
+
+    internal suspend fun savePcAppIcon(path: String, base64Png: String): android.graphics.Bitmap? {
+        if (path.isBlank() || base64Png.isBlank()) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = android.util.Base64.decode(base64Png, android.util.Base64.DEFAULT)
+                val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+                val file = appIconFile(path)
+                file.parentFile?.mkdirs()
+                file.writeBytes(bytes)
+                bitmap
+            }.getOrNull()
+        }
+    }
     private fun wakeData(deviceId: String) =
         WakeOnLan.trustedComputer(recentDevices, deviceId)?.get("wakeOnLan").asMap()
 

@@ -4,10 +4,12 @@
 )
 package com.hinge.office
 
+import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -28,70 +30,142 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ComputerHeroBanner(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit = {}) {
+internal fun rememberPcWallpaper(model: HingeModel, deviceId: String, connectionId: String): Bitmap? {
+    var bitmap by remember(deviceId) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(deviceId, model.pcWallpaperRevision) {
+        if (deviceId.isNotBlank()) {
+            bitmap = withContext(Dispatchers.IO) { model.loadCachedPcWallpaper(deviceId) }
+        }
+    }
+    LaunchedEffect(deviceId, connectionId) {
+        if (deviceId.isNotBlank() && connectionId.isNotBlank()) {
+            model.syncPcWallpaper(deviceId, connectionId)
+        }
+    }
+    return bitmap
+}
+
+@Composable
+internal fun ComputerHeroBanner(
+    wallpaper: Bitmap? = null,
+    showBottomScrim: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit = {},
+) {
     Box(modifier.background(Color(0xFF0A0314))) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0B0218), Color(0xFF28053B), Color(0xFF140212)),
-                ),
+        if (wallpaper != null) {
+            Image(
+                bitmap = wallpaper.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
             )
-            // Outer warm crimson-magenta atmospheric glow
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xAAFF4E8C),
-                        Color(0x889C1FA6),
-                        Color(0x3335138C),
-                        Color.Transparent,
+            if (showBottomScrim) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Transparent, Color(0xBB000000)),
+                            ),
+                        ),
+                )
+            }
+        } else {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color(0xFF0B0218), Color(0xFF28053B), Color(0xFF140212)),
+                    ),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xAAFF4E8C),
+                            Color(0x889C1FA6),
+                            Color(0x3335138C),
+                            Color.Transparent,
+                        ),
+                        center = Offset(w * 0.50f, h * 0.92f),
+                        radius = maxOf(w, h) * 0.85f,
                     ),
                     center = Offset(w * 0.50f, h * 0.92f),
                     radius = maxOf(w, h) * 0.85f,
-                ),
-                center = Offset(w * 0.50f, h * 0.92f),
-                radius = maxOf(w, h) * 0.85f,
-            )
-            // Subtle cool blue rim on the upper-left arc
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x552962FF), Color.Transparent),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0x552962FF), Color.Transparent),
+                        center = Offset(w * 0.24f, h * 0.42f),
+                        radius = minOf(w, h) * 0.68f,
+                    ),
                     center = Offset(w * 0.24f, h * 0.42f),
                     radius = minOf(w, h) * 0.68f,
-                ),
-                center = Offset(w * 0.24f, h * 0.42f),
-                radius = minOf(w, h) * 0.68f,
-            )
-            // Planet horizon rim highlight
-            val rimRadius = minOf(w, h) * 0.68f
-            drawCircle(
-                brush = Brush.sweepGradient(
-                    colors = listOf(
-                        Color(0xFFFFA3C7),
-                        Color(0xFFFFD6A5),
-                        Color(0xFF7B2FF7),
-                        Color(0xFF2563EB),
-                        Color(0xFFFFA3C7),
+                )
+                val rimRadius = minOf(w, h) * 0.68f
+                drawCircle(
+                    brush = Brush.sweepGradient(
+                        colors = listOf(
+                            Color(0xFFFFA3C7),
+                            Color(0xFFFFD6A5),
+                            Color(0xFF7B2FF7),
+                            Color(0xFF2563EB),
+                            Color(0xFFFFA3C7),
+                        ),
+                        center = Offset(w * 0.5f, h * 0.28f),
                     ),
                     center = Offset(w * 0.5f, h * 0.28f),
-                ),
-                center = Offset(w * 0.5f, h * 0.28f),
-                radius = rimRadius,
-                style = Stroke(width = maxOf(2f, minOf(w, h) * 0.018f)),
-                alpha = 0.55f,
-            )
+                    radius = rimRadius,
+                    style = Stroke(width = maxOf(2f, minOf(w, h) * 0.018f)),
+                    alpha = 0.55f,
+                )
+            }
         }
         content()
+    }
+}
+
+@Composable
+private fun PcAppIcon(
+    name: String,
+    bitmap: Bitmap?,
+    size: Dp = 38.dp,
+) {
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(size).clip(RoundedCornerShape(8.dp)),
+        )
+    } else {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(size),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    name.take(1).uppercase(),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
     }
 }
 
@@ -124,6 +198,9 @@ private fun peerStatusVisual(connected: Boolean, connecting: Boolean, checking: 
 
 @Composable
 internal fun ComputerHomeCard(
+    model: HingeModel,
+    deviceId: String,
+    connectionId: String,
     name: String,
     connected: Boolean,
     connecting: Boolean,
@@ -133,6 +210,7 @@ internal fun ComputerHomeCard(
     onClick: () -> Unit,
 ) {
     val (statusText, statusColor) = peerStatusVisual(connected, connecting, checking, nearby)
+    val wallpaper = rememberPcWallpaper(model, deviceId, connectionId)
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().height(104.dp),
@@ -140,7 +218,7 @@ internal fun ComputerHomeCard(
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            ComputerHeroBanner(Modifier.weight(0.42f).fillMaxHeight()) {
+            ComputerHeroBanner(wallpaper = wallpaper, modifier = Modifier.weight(0.42f).fillMaxHeight()) {
                 StatusPill(statusText, statusColor, Modifier.align(Alignment.TopStart).padding(8.dp))
             }
             Row(
@@ -207,14 +285,46 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
     val checking = !connected && model.isCheckingConnection(deviceId)
     val (statusText, statusColor) = peerStatusVisual(connected, connecting, checking, nearby)
     val canWake = deviceId.isNotBlank() && WakeOnLan.trustedComputer(model.recentDevices, deviceId) != null
+    val wallpaper = rememberPcWallpaper(model, deviceId, connectionId)
 
     var pinnedApps by remember(deviceId) { mutableStateOf(model.loadPinnedPcApps(deviceId)) }
+    val appIcons = remember(deviceId) { mutableStateMapOf<String, Bitmap?>() }
     var showAddApp by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showWakeForm by remember { mutableStateOf(false) }
     var editingPinned by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    // Load cached icons for pinned apps immediately, then fetch missing ones when connected.
+    LaunchedEffect(pinnedApps, connectionId) {
+        val missing = mutableListOf<String>()
+        withContext(Dispatchers.IO) {
+            pinnedApps.forEach { app ->
+                val path = app.text("path")
+                if (path.isNotBlank() && appIcons[path] == null) {
+                    val cached = model.loadCachedPcAppIcon(path)
+                    if (cached != null) appIcons[path] = cached
+                    else missing.add(path)
+                }
+            }
+        }
+        if (connected && connectionId.isNotBlank() && missing.isNotEmpty()) {
+            missing.chunked(25).forEach { batch ->
+                runCatching {
+                    model.requestDesktopControl(connectionId, "pcAppIcons", mapOf("paths" to batch), timeoutMs = 15_000L)
+                }.onSuccess { reply ->
+                    val map = reply["icons"].asMap()
+                    map.forEach { (path, raw) ->
+                        val b64 = raw?.toString().orEmpty()
+                        if (b64.isNotBlank()) {
+                            model.savePcAppIcon(path, b64)?.let { appIcons[path] = it }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fun enterDesktop() {
         when {
@@ -262,39 +372,44 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.MiddleEllipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        Box {
-                            IconButton(onClick = { showMenu = true }, modifier = Modifier.size(32.dp)) {
-                                HIcon("Symbols.more_vert_rounded", "更多操作", size = 20.dp)
-                            }
-                            DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                                if (connected) {
-                                    DropdownMenuItem(
-                                        text = { Text("断开连接") },
-                                        onClick = { showMenu = false; model.disconnect(session) },
-                                    )
-                                } else if (nearby) {
-                                    DropdownMenuItem(
-                                        text = { Text("连接电脑") },
-                                        onClick = { showMenu = false; model.connectPeer(peer) },
-                                    )
-                                }
-                                if (canWake && !connected) {
-                                    DropdownMenuItem(
-                                        text = { Text("远程开机") },
-                                        onClick = { showMenu = false; showWakeForm = true },
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("已连接的电脑") },
-                                    onClick = { showMenu = false; open("已连接的机型") },
-                                )
-                            }
-                        }
                     }
                 },
                 navigationIcon = { HingeBackButton(back) },
+                actions = {
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
+                            HIcon("Symbols.more_vert_rounded", "更多操作")
+                        }
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false },
+                            modifier = Modifier.hingeWindowTapFeedback(),
+                        ) {
+                            if (connected) {
+                                DropdownMenuItem(
+                                    text = { Text("断开连接") },
+                                    onClick = { showMenu = false; model.disconnect(session) },
+                                )
+                            } else if (nearby) {
+                                DropdownMenuItem(
+                                    text = { Text("连接电脑") },
+                                    onClick = { showMenu = false; model.connectPeer(peer) },
+                                )
+                            }
+                            if (canWake && !connected) {
+                                DropdownMenuItem(
+                                    text = { Text("远程开机") },
+                                    onClick = { showMenu = false; showWakeForm = true },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("已连接的电脑") },
+                                onClick = { showMenu = false; open("已连接的机型") },
+                            )
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
             )
         },
@@ -307,7 +422,6 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            // Joined hero banner + 4-button action strip
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
@@ -315,7 +429,9 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     ComputerHeroBanner(
-                        Modifier
+                        wallpaper = wallpaper,
+                        showBottomScrim = true,
+                        modifier = Modifier
                             .fillMaxWidth()
                             .height(196.dp)
                             .clickable(onClick = ::enterDesktop),
@@ -373,7 +489,6 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
                 }
             }
 
-            // Quick launch Windows applications
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OriginalSectionHeading("快速启动", Modifier.weight(1f))
@@ -490,19 +605,7 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
                                                     horizontalAlignment = Alignment.CenterHorizontally,
                                                     verticalArrangement = Arrangement.Center,
                                                 ) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                                        modifier = Modifier.size(38.dp),
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Text(
-                                                                appName.take(1).uppercase(),
-                                                                style = MaterialTheme.typography.titleMedium,
-                                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                            )
-                                                        }
-                                                    }
+                                                    PcAppIcon(appName, appIcons[appPath], size = 38.dp)
                                                     Spacer(Modifier.height(6.dp))
                                                     Text(
                                                         appName,
@@ -531,6 +634,7 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
             model = model,
             connectionId = connectionId,
             pinnedPaths = pinnedApps.map { it.text("path") }.toSet(),
+            appIcons = appIcons,
             dismiss = { showAddApp = false },
             toggleApp = { app ->
                 val path = app.text("path")
@@ -547,8 +651,15 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
     }
 
     if (showMoreSheet) {
-        ModalBottomSheet(onDismissRequest = { showMoreSheet = false }) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showMoreSheet = false }, sheetState = sheetState) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .hingeWindowTapFeedback()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) {
                 Text("更多功能", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
                 OriginalRow("公网远控", icon = "Symbols.cloud_rounded", action = {
                     showMoreSheet = false; open("公网远控")
@@ -615,9 +726,11 @@ private fun AddWindowsAppSheet(
     model: HingeModel,
     connectionId: String,
     pinnedPaths: Set<String>,
+    appIcons: MutableMap<String, Bitmap?>,
     dismiss: () -> Unit,
     toggleApp: (Map<String, Any?>) -> Unit,
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var apps by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
@@ -641,6 +754,35 @@ private fun AddWindowsAppSheet(
         loading = false
     }
 
+    // Load cached icons first, then request missing icons from Windows in batches.
+    LaunchedEffect(apps, connectionId) {
+        if (apps.isEmpty()) return@LaunchedEffect
+        val missing = mutableListOf<String>()
+        withContext(Dispatchers.IO) {
+            apps.forEach { app ->
+                val path = app.text("path")
+                if (path.isNotBlank() && appIcons[path] == null) {
+                    val cached = model.loadCachedPcAppIcon(path)
+                    if (cached != null) appIcons[path] = cached
+                    else missing.add(path)
+                }
+            }
+        }
+        missing.chunked(25).forEach { batch ->
+            runCatching {
+                model.requestDesktopControl(connectionId, "pcAppIcons", mapOf("paths" to batch), timeoutMs = 15_000L)
+            }.onSuccess { reply ->
+                val map = reply["icons"].asMap()
+                map.forEach { (path, raw) ->
+                    val b64 = raw?.toString().orEmpty()
+                    if (b64.isNotBlank()) {
+                        model.savePcAppIcon(path, b64)?.let { appIcons[path] = it }
+                    }
+                }
+            }
+        }
+    }
+
     val filtered = remember(apps, query) {
         val q = query.trim()
         if (q.isEmpty()) apps
@@ -650,8 +792,14 @@ private fun AddWindowsAppSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = dismiss) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.82f).navigationBarsPadding()) {
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.85f)
+                .hingeWindowTapFeedback()
+                .navigationBarsPadding(),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -686,27 +834,14 @@ private fun AddWindowsAppSheet(
                     contentPadding = PaddingValues(vertical = 8.dp),
                 ) {
                     items(filtered, key = { it.text("path") }) { app ->
-                        val added = app.text("path") in pinnedPaths
+                        val path = app.text("path")
+                        val added = path in pinnedPaths
                         val name = app.text("name")
                         val folder = app.text("folder")
                         OriginalRow(
                             title = name,
                             subtitle = folder.ifBlank { null },
-                            leading = {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier.size(36.dp),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            name.take(1).uppercase(),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        )
-                                    }
-                                }
-                            },
+                            leading = { PcAppIcon(name, appIcons[path], size = 36.dp) },
                             trailing = {
                                 Text(
                                     if (added) "已添加" else "添加",
@@ -799,11 +934,7 @@ internal fun ComputerFileTransferPage(model: HingeModel, back: () -> Unit) {
             )
         },
     ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
+        Column(Modifier.fillMaxSize().padding(padding)) {
             LazyColumn(
                 Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(bottom = 16.dp),
@@ -1090,6 +1221,7 @@ private fun PcFileBrowserSheet(
     computerName: String,
     dismiss: () -> Unit,
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var currentPath by remember { mutableStateOf("") }
     var parentPath by remember { mutableStateOf("") }
     var items by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
@@ -1137,8 +1269,14 @@ private fun PcFileBrowserSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = dismiss) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.86f).navigationBarsPadding()) {
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.85f)
+                .hingeWindowTapFeedback()
+                .navigationBarsPadding(),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1180,7 +1318,10 @@ private fun PcFileBrowserSheet(
                 items.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     Text("这个文件夹是空的", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                else -> LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                else -> LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
                     items(items, key = { it.text("path") }) { item ->
                         val isDir = item["isDirectory"] == true
                         val isDrive = item["isDrive"] == true

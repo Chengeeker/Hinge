@@ -37,6 +37,11 @@ import kotlin.math.*
         gameHaptics=model.settings["hapticFeedbackEnabled"]!=false
         if (tunnel != null) streamProfile = "dataSaver"
     } }
+    LaunchedEffect(mode) {
+        if (mode == "游戏模式") {
+            model.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
     DisposableEffect(Unit) {
         onDispose { model.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }

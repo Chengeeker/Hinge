@@ -33,7 +33,7 @@ internal fun WakeComputerButton(model: HingeModel, peer: Map<String, Any?>) {
 @Composable
 private fun AccessForm(title: String, action: String, dismiss: () -> Unit,
                        confirm: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.widthIn(max = 560.dp).fillMaxWidth(), shape = AlertDialogDefaults.shape,
+    Surface(Modifier.widthIn(max = 560.dp).fillMaxWidth().hingeWindowTapFeedback(), shape = AlertDialogDefaults.shape,
         color = AlertDialogDefaults.containerColor) {
         Column(Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {

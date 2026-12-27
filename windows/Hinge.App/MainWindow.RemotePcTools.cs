@@ -1,6 +1,13 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text;
 using System.Text.Json;
 using Hinge.Core;
+using Microsoft.Win32;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
 
 namespace Hinge.App;
 
@@ -12,15 +19,19 @@ public sealed partial class MainWindow
         "license", "website", "主页", "visit ", "release notes", "更新日志",
     };
 
+    private static readonly ConcurrentDictionary<string, string> AppIconCache = new(StringComparer.OrdinalIgnoreCase);
+    private static string _cachedWallpaperKey = "";
+    private static string _cachedWallpaperBase64 = "";
+
     private async Task<bool> TryHandleRemotePcControlAsync(SessionConnection connection, ProtocolFrame frame)
     {
-        if (frame.Payload.Length > 8192 || connection.RemoteDeviceId is not { } peerId)
+        if (frame.Payload.Length > 16384 || connection.RemoteDeviceId is not { } peerId)
             return false;
 
         using var document = JsonDocument.Parse(frame.Payload);
         var root = document.RootElement;
         var action = root.TryGetProperty("action", out var actionProp) ? actionProp.GetString() : null;
-        if (action is not ("pcApps" or "pcLaunchApp" or "pcBrowse" or "pcDownload" or "pcReceiveInfo"))
+        if (action is not ("pcApps" or "pcAppIcons" or "pcLaunchApp" or "pcBrowse" or "pcDownload" or "pcReceiveInfo" or "pcWallpaper"))
             return false;
 
         var requestId = root.TryGetProperty("requestId", out var idProp) ? idProp.GetString() ?? "" : "";
@@ -51,6 +62,12 @@ public sealed partial class MainWindow
                 });
                 return true;
 
+            case "pcWallpaper":
+                var knownVersion = root.TryGetProperty("knownVersion", out var verProp) ? verProp.GetString() ?? "" : "";
+                var wallpaperReply = await ReadDesktopWallpaperReplyAsync(action, requestId, knownVersion);
+                await SendPcControlReplyAsync(connection, wallpaperReply);
+                return true;
+
             case "pcApps":
                 var apps = await Task.Run(EnumerateWindowsStartApps);
                 await SendPcControlReplyAsync(connection, new
@@ -59,6 +76,27 @@ public sealed partial class MainWindow
                     requestId,
                     ok = true,
                     apps,
+                });
+                return true;
+
+            case "pcAppIcons":
+                var requestedPaths = new List<string>();
+                if (root.TryGetProperty("paths", out var pathsProp) && pathsProp.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in pathsProp.EnumerateArray())
+                    {
+                        if (requestedPaths.Count >= 40) break;
+                        var p = item.GetString();
+                        if (!string.IsNullOrWhiteSpace(p)) requestedPaths.Add(p);
+                    }
+                }
+                var icons = await ExtractShortcutIconsAsync(requestedPaths);
+                await SendPcControlReplyAsync(connection, new
+                {
+                    action,
+                    requestId,
+                    ok = true,
+                    icons,
                 });
                 return true;
 
@@ -92,6 +130,333 @@ public sealed partial class MainWindow
 
     private static Task SendPcControlReplyAsync(SessionConnection connection, object payload) =>
         connection.SendFrameAsync(MessageType.DesktopControl, JsonSerializer.SerializeToUtf8Bytes(payload));
+
+    private static string ResolveWindowsWallpaperPath()
+    {
+        try
+        {
+            var buffer = new StringBuilder(1024);
+            if (SystemParametersInfo(SpiGetDeskWallpaper, (uint)buffer.Capacity, buffer, 0))
+            {
+                var path = buffer.ToString().Trim();
+                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                    return path;
+            }
+        }
+        catch { }
+
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop");
+            var path = (key?.GetValue("WallPaper") as string)?.Trim() ?? "";
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                return path;
+        }
+        catch { }
+
+        // Windows 11/10 fallback: TranscodedWallpaper in AppData\Roaming\Microsoft\Windows\Themes
+        try
+        {
+            var transcoded = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Microsoft", "Windows", "Themes", "TranscodedWallpaper");
+            if (File.Exists(transcoded)) return transcoded;
+        }
+        catch { }
+
+        return "";
+    }
+
+    private static async Task<object> ReadDesktopWallpaperReplyAsync(string action, string requestId, string knownVersion)
+    {
+        var wallpaperPath = ResolveWindowsWallpaperPath();
+        if (string.IsNullOrWhiteSpace(wallpaperPath))
+            return new { action, requestId, ok = false, error = "未找到桌面壁纸" };
+
+        FileInfo info;
+        try { info = new FileInfo(wallpaperPath); }
+        catch { return new { action, requestId, ok = false, error = "无法读取桌面壁纸" }; }
+
+        var version = $"{info.LastWriteTimeUtc.Ticks}-{info.Length}";
+        if (!string.IsNullOrEmpty(knownVersion) && string.Equals(knownVersion, version, StringComparison.Ordinal))
+            return new { action, requestId, ok = true, version, unchanged = true };
+
+        var cacheKey = $"{wallpaperPath}|{version}";
+        if (string.Equals(_cachedWallpaperKey, cacheKey, StringComparison.Ordinal) && !string.IsNullOrEmpty(_cachedWallpaperBase64))
+            return new { action, requestId, ok = true, version, imageBase64 = _cachedWallpaperBase64 };
+
+        try
+        {
+            using var fileStream = File.OpenRead(wallpaperPath);
+            using var input = fileStream.AsRandomAccessStream();
+            var decoder = await BitmapDecoder.CreateAsync(input);
+
+            const double maxW = 720.0;
+            const double maxH = 405.0;
+            var srcW = (double)decoder.PixelWidth;
+            var srcH = (double)decoder.PixelHeight;
+            if (srcW <= 0 || srcH <= 0)
+                return new { action, requestId, ok = false, error = "壁纸尺寸无效" };
+
+            var scale = Math.Min(1.0, Math.Min(maxW / srcW, maxH / srcH));
+            var dstW = Math.Max(1u, (uint)Math.Round(srcW * scale));
+            var dstH = Math.Max(1u, (uint)Math.Round(srcH * scale));
+
+            var transform = new BitmapTransform
+            {
+                ScaledWidth = dstW,
+                ScaledHeight = dstH,
+                InterpolationMode = BitmapInterpolationMode.Linear,
+            };
+            var pixelData = await decoder.GetPixelDataAsync(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Ignore,
+                transform,
+                ExifOrientationMode.RespectExifOrientation,
+                ColorManagementMode.DoNotColorManage);
+
+            using var output = new InMemoryRandomAccessStream();
+            var props = new BitmapPropertySet
+            {
+                ["ImageQuality"] = new BitmapTypedValue(0.76f, Windows.Foundation.PropertyType.Single),
+            };
+            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, output, props);
+            encoder.SetPixelData(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Ignore,
+                dstW,
+                dstH,
+                96,
+                96,
+                pixelData.DetachPixelData());
+            await encoder.FlushAsync();
+
+            var bytes = new byte[output.Size];
+            using var reader = output.GetInputStreamAt(0);
+            await reader.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, InputStreamOptions.None);
+            var base64 = Convert.ToBase64String(bytes);
+            _cachedWallpaperKey = cacheKey;
+            _cachedWallpaperBase64 = base64;
+            return new { action, requestId, ok = true, version, imageBase64 = base64 };
+        }
+        catch (Exception error)
+        {
+            return new { action, requestId, ok = false, error = $"读取壁纸失败：{error.Message}" };
+        }
+    }
+
+    private static Task<Dictionary<string, string>> ExtractShortcutIconsAsync(IReadOnlyList<string> paths)
+    {
+        var tcs = new TaskCompletionSource<Dictionary<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var roots = StartMenuRoots();
+                var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var raw in paths)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string fullPath;
+                    try { fullPath = Path.GetFullPath(raw.Trim()); }
+                    catch { continue; }
+                    if (!fullPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ||
+                        !IsInsideStartMenu(fullPath, roots) || !File.Exists(fullPath))
+                        continue;
+
+                    var info = new FileInfo(fullPath);
+                    var key = $"{fullPath}|{info.LastWriteTimeUtc.Ticks}";
+                    if (AppIconCache.TryGetValue(key, out var cached))
+                    {
+                        if (!string.IsNullOrEmpty(cached)) result[fullPath] = cached;
+                        continue;
+                    }
+
+                    var pngBase64 = ExtractShellIconPngBase64(fullPath, 48);
+                    AppIconCache[key] = pngBase64 ?? "";
+                    if (!string.IsNullOrEmpty(pngBase64)) result[fullPath] = pngBase64;
+                }
+                tcs.TrySetResult(result);
+            }
+            catch (Exception error)
+            {
+                tcs.TrySetException(error);
+            }
+        })
+        {
+            IsBackground = true,
+        };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return tcs.Task;
+    }
+
+    private static string? ExtractShellIconPngBase64(string path, int size)
+    {
+        IntPtr hBitmap = IntPtr.Zero;
+        IShellItemImageFactory? factory = null;
+        try
+        {
+            var iid = typeof(IShellItemImageFactory).GUID;
+            if (SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out var obj) != 0 || obj == null)
+                return null;
+            factory = obj as IShellItemImageFactory;
+            if (factory == null) return null;
+            if (factory.GetImage(new NativeSize { Width = size, Height = size }, SiigbfIconOnly, out hBitmap) != 0 ||
+                hBitmap == IntPtr.Zero)
+                return null;
+
+            return EncodeHBitmapToPngBase64(hBitmap);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
+            if (factory != null) Marshal.ReleaseComObject(factory);
+        }
+    }
+
+    private static string? EncodeHBitmapToPngBase64(IntPtr hBitmap)
+    {
+        if (GetObject(hBitmap, Marshal.SizeOf<NativeBitmap>(), out var bmp) == 0)
+            return null;
+        var width = bmp.bmWidth;
+        var height = Math.Abs(bmp.bmHeight);
+        if (width <= 0 || height <= 0 || width > 256 || height > 256)
+            return null;
+
+        var bi = new BitmapInfo
+        {
+            bmiHeader = new BitmapInfoHeader
+            {
+                biSize = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+                biWidth = width,
+                biHeight = -height, // top-down
+                biPlanes = 1,
+                biBitCount = 32,
+                biCompression = 0, // BI_RGB
+            },
+        };
+
+        var pixels = new byte[width * height * 4];
+        var hdc = GetDC(IntPtr.Zero);
+        try
+        {
+            var lines = GetDIBits(hdc, hBitmap, 0, (uint)height, pixels, ref bi, 0 /* DIB_RGB_COLORS */);
+            if (lines == 0) return null;
+        }
+        finally
+        {
+            ReleaseDC(IntPtr.Zero, hdc);
+        }
+
+        // If all alpha bytes are zero (legacy opaque icons), force opaque alpha.
+        var hasAlpha = false;
+        for (int i = 3; i < pixels.Length; i += 4)
+        {
+            if (pixels[i] != 0) { hasAlpha = true; break; }
+        }
+        if (!hasAlpha)
+        {
+            for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+        }
+
+        using var output = new InMemoryRandomAccessStream();
+        var encoder = BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, output).AsTask().GetAwaiter().GetResult();
+        encoder.SetPixelData(
+            BitmapPixelFormat.Bgra8,
+            BitmapAlphaMode.Premultiplied,
+            (uint)width,
+            (uint)height,
+            96,
+            96,
+            pixels);
+        encoder.FlushAsync().AsTask().GetAwaiter().GetResult();
+
+        var bytes = new byte[output.Size];
+        using var reader = output.GetInputStreamAt(0);
+        reader.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, InputStreamOptions.None).AsTask().GetAwaiter().GetResult();
+        return Convert.ToBase64String(bytes);
+    }
+
+    private const uint SpiGetDeskWallpaper = 0x0073;
+    private const int SiigbfIconOnly = 0x00000004;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, StringBuilder pvParam, uint fWinIni);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
+    private static extern int SHCreateItemFromParsingName(
+        [MarshalAs(UnmanagedType.LPWStr)] string pszPath,
+        IntPtr pbc,
+        ref Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out object ppv);
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b")]
+    private interface IShellItemImageFactory
+    {
+        [PreserveSig]
+        int GetImage(NativeSize size, int flags, out IntPtr phbm);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeSize { public int Width; public int Height; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeBitmap
+    {
+        public int bmType;
+        public int bmWidth;
+        public int bmHeight;
+        public int bmWidthBytes;
+        public ushort bmPlanes;
+        public ushort bmBitsPixel;
+        public IntPtr bmBits;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfoHeader
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfo
+    {
+        public BitmapInfoHeader bmiHeader;
+        public uint bmiColors;
+    }
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
+
+    [DllImport("gdi32.dll", EntryPoint = "GetObjectW")]
+    private static extern int GetObject(IntPtr hObject, int nCount, out NativeBitmap lpObject);
+
+    [DllImport("gdi32.dll")]
+    private static extern int GetDIBits(IntPtr hdc, IntPtr hbmp, uint uStartScan, uint cScanLines,
+        byte[] lpvBits, ref BitmapInfo lpbi, uint uUsage);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
     private static IReadOnlyList<string> StartMenuRoots()
     {

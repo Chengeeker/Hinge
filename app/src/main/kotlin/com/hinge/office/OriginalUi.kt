@@ -212,7 +212,11 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
                 val nearby = model.devices.any { sameDeviceId(it.text("deviceId"), id) }
                 val connecting = sameDeviceId(model.connectingDevice, id)
                 val duplicate = connectedDeviceLabel(peer, known) != peer.text("name")
+                val connId = ready.firstOrNull { sameDeviceId(it.text("deviceId"), id) }?.text("connectionId").orEmpty()
                 ComputerHomeCard(
+                    model = model,
+                    deviceId = id,
+                    connectionId = connId,
                     name = peer.text("name"),
                     connected = connected,
                     connecting = connecting,

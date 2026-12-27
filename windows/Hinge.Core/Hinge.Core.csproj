@@ -17,6 +17,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Hinge.Tests" />
     <EmbeddedResource Include="Hinge.Desktop.Worker.mjs" LogicalName="Hinge.Desktop.Worker.mjs" />
+    <EmbeddedResource Include="Hinge.Unified.Worker.mjs" LogicalName="Hinge.Unified.Worker.mjs" />
     <PackageReference Include="WebDav.Client" Version="2.9.0" />
   </ItemGroup>
 </Project>

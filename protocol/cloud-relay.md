@@ -148,6 +148,16 @@ R2 桶或 SQLite 数据目录必须保持私有。默认 TTL 为 168 小时，�
 - 临时错误有限重试。注册会轮换设备令牌，不自动重试。服务地址或文件密钥变化后需重新注册。旧桶中的数据不会自动复制到新桶或数据库。
 - 局域网可用时仍优先走 TCP，两个通道之间不接续分块。已提交文件没有发送端撤回接口。Android 被系统强制停止后要等应用再次运行才能继续收件。公网桌面远控使用独立服务。
 
+## 7. 统一 Relay 3.0 扩展（实时在线状态、信令与桌面隧道）
+
+Hinge Relay 3.0 将原异步文件中转（API v1）与公网桌面远控合为单一服务，保持 `API_VERSION=1` 与 `CONFIG_SCHEMA_VERSION=1` 向后兼容：
+
+- **`GET /v1/health` 能力协商**：新增可选 `capabilities` 数组（Worker / Node.js 24 独立版返回 `["files-v1", "presence-v1", "signal-v1", "desktop-v1"]`；Pages Functions 仅 HTTP 返回 `["files-v1"]`）。
+- **实时状态与信令（`GET /v1/presence`，WebSocket 升级）**：沿用 `Authorization: Bearer <deviceToken>` 与 `X-Hinge-Relay-Device`。载荷使用独立密钥 `HMAC-SHA256(RelayEncryptionKey, "Hinge-Relay-Presence-v1")` 与 AES-256-GCM 端到端加密，线格式为 `v1.<base64url(nonce12 || ciphertext || tag16)>`，AAD 为 `Hinge-Relay-Presence-v1|<senderRelayDeviceId>|<kind>`。支持 `presence`、`subscribe`、`query`、`signal`（如文件上传完成后发送 `inbox_hint` 触发接收端立即拉取）与 `"ping"` / `"pong"` 保活。HTTP 兜底 `GET /v1/presence?peers=id1,id2`。
+- **统一桌面隧道**：`GET /v1/desktop/host` 与 `GET /v1/desktop/phone?target=<hostRelayDeviceId>` 复用设备令牌鉴权；旧版 `/v1/host` 与 `/v1/phone`（`HOST_KEY`/`PHONE_KEY`）保持兼容。
+- **三态可达性**：客户端将对端状态区分为 `LAN_CONNECTED`（局域网已连接）、`RELAY_ONLINE`（公网在线 · 未连局域网）、`OFFLINE`（离线或休眠）。
+- **一键部署**：Windows 客户端内置 `Hinge.Unified.Worker.mjs`，通过 Cloudflare REST API 自动创建私有 R2 存储桶、Durable Object `HingeRelayHub`、随机 `RELAY_ADMIN_TOKEN` Secret、每小时 Cron 并完成本机注册。
+
 ## 6. 变更检查清单
 
 1. 对照 Android Kotlin 的 `Relay.kt`、`RelayUpload.kt`、`RelayPolicy.kt` 和 Windows 的 `CloudRelayCrypto.cs`、`CloudRelayClient.cs`、`CloudRelayTransferService.cs`，用已有跨端向量检查加密结果。

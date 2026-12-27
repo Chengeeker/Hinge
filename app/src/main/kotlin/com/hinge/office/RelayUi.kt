@@ -25,8 +25,34 @@ import java.security.SecureRandom
     fun values() = mapOf("endpoint" to endpoint.trim(), "deviceToken" to relayDeviceToken(settings, endpoint, key), "relayEncryptionKey" to key.trim(), "enabled" to enabled)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Text("可选的异步文件中转",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp))
-        Text("优先使用局域网。已信任的设备不在同一网络时，可通过自建服务中转加密文件。");Spacer(Modifier.height(16.dp))
+        Text("优先使用局域网。统一 Hinge Relay 3.0 可同时提供实时在线状态、公网桌面远控与加密文件中转。");Spacer(Modifier.height(16.dp))
         HingeSettingsCard { OriginalRow("启用 Cloud Relay",if(changed)"地址或密钥已更改，请重新注册此设备" else if(token.isNotEmpty())"当前设备已注册，可在局域网不可用时使用" else "完成设备注册后才能发送或接收",trailing={Switch(enabled,{enabled=it;model.run{model.saveSetting("cloudRelay",values())}},enabled=!busy)}) }
+        Spacer(Modifier.height(8.dp))
+        val presenceSubtitle = when {
+            token.isEmpty() -> "注册后自动连接"
+            !model.relayPresenceSupported -> "当前服务端未启用实时状态（升级到 Hinge Relay 3.0 即可开启）"
+            model.relayPresenceConnected -> {
+                val onlineCount = model.peerPresence.values.count { it.online }
+                if (onlineCount > 0) "已连接 · $onlineCount 台受信任设备公网在线" else "已连接 · 等待对端上线"
+            }
+            else -> "正在连接实时状态通道…"
+        }
+        HingeSettingsCard { OriginalRow("实时状态通道", presenceSubtitle) }
+        val trustedComputers = model.recentDevices.filter { WakeOnLan.trustedComputer(model.recentDevices, it.text("deviceId")) != null }
+        if (trustedComputers.isNotEmpty() && token.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            HingeSettingsCard {
+                trustedComputers.forEach { peer ->
+                    val id = peer.text("deviceId")
+                    val stateLabel = when (model.deviceReachability(id)) {
+                        DeviceReachability.LAN_CONNECTED -> "局域网已连接"
+                        DeviceReachability.RELAY_ONLINE -> "公网在线 · 未连局域网（开机运行中）"
+                        DeviceReachability.OFFLINE -> "离线或休眠"
+                    }
+                    OriginalRow(connectedDeviceLabel(peer, trustedComputers), stateLabel)
+                }
+            }
+        }
         Spacer(Modifier.height(12.dp));HingeTextField(endpoint,{endpoint=it;admin="";status=""},enabled=!busy,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Uri),label={Text("Relay 地址")},placeholder={Text("https://relay.example.com")},modifier=Modifier.fillMaxWidth())
         Spacer(Modifier.height(12.dp));HingeTextField(key,{key=it;status=""},enabled=!busy,label={Text("Relay 加密密钥")},supportingText={Text("两台已信任设备必须使用同一密钥；密钥不会上传到中转服务。")},modifier=Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp));FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -64,7 +90,8 @@ import java.security.SecureRandom
                     busy = true
                     try {
                         val health = Relay(values(), model.identity).health()
-                        status = "Hinge Relay ${health.version} · API v1 可用。此项仅检查服务版本。"
+                        val caps = if (health.capabilities.isNotEmpty()) " · ${health.capabilities.joinToString(", ")}" else ""
+                        status = "Hinge Relay ${health.version} · API v1 可用$caps。"
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

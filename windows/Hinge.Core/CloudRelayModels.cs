@@ -68,7 +68,11 @@ public sealed record CloudRelayUploadSession(
 
 public sealed record CloudRelayHealth(
     string Service, string RelayVersion, int ApiVersion, int ConfigSchemaVersion,
-    long? ServerTime = null, int? MaxTtlHours = null);
+    long? ServerTime = null, int? MaxTtlHours = null, string[]? Capabilities = null)
+{
+    public bool HasCapability(string capability) =>
+        Capabilities != null && Array.Exists(Capabilities, c => string.Equals(c, capability, StringComparison.Ordinal));
+}
 
 public sealed class CloudRelayPollSchedule
 {

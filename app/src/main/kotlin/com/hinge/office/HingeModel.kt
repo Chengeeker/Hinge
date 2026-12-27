@@ -86,6 +86,14 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     private var relayPollAfter = 0L
     internal var relayStatus by mutableStateOf("")
         private set
+    internal var relayPresenceConnected by mutableStateOf(false)
+        private set
+    internal var relayPresenceSupported by mutableStateOf(false)
+        private set
+    internal var peerPresence by mutableStateOf<Map<String, PeerPresenceState>>(emptyMap())
+        private set
+    private var relayPresenceClient: RelayPresenceClient? = null
+    private var relayPresenceJob: Job? = null
     private val suppressedHistory = linkedSetOf<String>()
     private val smsQueue = ArrayDeque<Map<String, Any?>>()
     private val known = mutableMapOf<String, Map<String, Any?>>()
@@ -310,6 +318,15 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         return connectedDeviceLabel(row, targets).ifBlank { "电脑" }
     }
 
+    internal fun deviceReachability(deviceId: String): DeviceReachability {
+        if (ready.any { sameDeviceId(it.text("deviceId"), deviceId) }) return DeviceReachability.LAN_CONNECTED
+        val config = settings["cloudRelay"].asMap()
+        if (!relayPollingEnabled(config) || config.text("relayEncryptionKey").isBlank()) return DeviceReachability.OFFLINE
+        val relayId = runCatching { RelayCrypto.id(config.text("relayEncryptionKey"), deviceId) }.getOrNull()
+            ?: return DeviceReachability.OFFLINE
+        return if (peerPresence[relayId]?.online == true) DeviceReachability.RELAY_ONLINE else DeviceReachability.OFFLINE
+    }
+
     internal val relayReady get() = settings["cloudRelay"].asMap().let {
         relayPollingEnabled(it) && it.text("relayEncryptionKey").isNotBlank() &&
             runCatching { relayEndpoint(it.text("endpoint")) }.isSuccess
@@ -363,6 +380,19 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 val status = if (result.delivered) "completed" else "awaitingPickup"
                 record(result.id, size, size, status)
                 if (cached) source.delete()
+                if (!result.delivered) {
+                    val cfg = settings["cloudRelay"].asMap()
+                    val peerRelayId = runCatching { RelayCrypto.id(cfg.text("relayEncryptionKey"), deviceId) }.getOrNull()
+                    if (peerRelayId != null) {
+                        val hint = JSONObject()
+                            .put("v", 1)
+                            .put("kind", "inbox_hint")
+                            .put("transferId", result.id)
+                            .put("ts", System.currentTimeMillis())
+                            .toString()
+                        relayPresenceClient?.sendSignal(peerRelayId, hint)
+                    }
+                }
                 activateRelayPolling()
                 return DesktopDispatch("cloud-upload-${result.id}", status)
             } catch (_: RelayPeerUnavailable) {
@@ -564,7 +594,71 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         relaySchedule = RelayPollSchedule()
         relayPollAfter = 0L
         relayStatus = ""
+        stopRelayPresence()
         activateRelayPolling()
+        startRelayPresence()
+    }
+
+    private fun stopRelayPresence() {
+        relayPresenceJob?.cancel()
+        relayPresenceJob = null
+        relayPresenceClient?.close()
+        relayPresenceClient = null
+        relayPresenceConnected = false
+        relayPresenceSupported = false
+        peerPresence = emptyMap()
+    }
+
+    private fun startRelayPresence() {
+        val config = settings["cloudRelay"].asMap()
+        if (!initialized || !relayPollingEnabled(config) || config.text("relayEncryptionKey").isBlank()) return
+        relayPresenceJob?.cancel()
+        relayPresenceJob = scope.launch {
+            val health = runCatching { Relay(config, identity).health() }.getOrNull() ?: return@launch
+            if (!health.capabilities.contains("presence-v1")) {
+                relayPresenceSupported = false
+                return@launch
+            }
+            relayPresenceSupported = true
+            val secret = config.text("relayEncryptionKey")
+            val endpoint = config.text("endpoint")
+            val token = config.text("deviceToken")
+            val localRelayId = runCatching { RelayCrypto.id(secret, identity.text("deviceId")) }.getOrNull() ?: return@launch
+            val trusted = withContext(storage) {
+                readList("trust_store.json")
+                    .filter { it.text("trustState") == "trusted" }
+                    .mapNotNull { runCatching { RelayCrypto.id(secret, it.text("deviceId")) }.getOrNull() }
+                    .distinct()
+            }
+            val client = RelayPresenceClient(
+                endpoint = endpoint,
+                encryptionKey = secret,
+                deviceToken = token,
+                localRelayDeviceId = localRelayId,
+                presenceJsonFactory = {
+                    JSONObject()
+                        .put("v", 1)
+                        .put("kind", "presence")
+                        .put("online", true)
+                        .put("platform", "android")
+                        .put("appVersion", BuildConfig.VERSION_NAME)
+                        .put("fileRelayReady", true)
+                        .put("ts", System.currentTimeMillis())
+                        .toString()
+                },
+                onConnectionChanged = { ok -> scope.launch(Dispatchers.Main) { relayPresenceConnected = ok } },
+                onPeerUpdate = { state ->
+                    scope.launch(Dispatchers.Main) { peerPresence = peerPresence + (state.relayDeviceId to state) }
+                },
+                onSignal = { _, decrypted ->
+                    if (decrypted.contains("\"inbox_hint\"")) {
+                        scope.launch(Dispatchers.Main) { activateRelayPolling() }
+                    }
+                },
+            )
+            relayPresenceClient = client
+            client.start(trusted)
+        }
     }
 
     internal fun activateRelayPolling() {
@@ -1088,6 +1182,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     }
     override fun close() {
         setDiscoveryVisible(false)
+        stopRelayPresence()
         phone.close()
         remote?.close()
         subscriptions.forEach { it.close() }

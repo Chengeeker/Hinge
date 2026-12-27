@@ -18,7 +18,12 @@ internal fun relayDeviceToken(saved: Map<String, Any?>, endpoint: String, key: S
     if (saved.text("endpoint").trim().trimEnd('/') == endpoint.trim().trimEnd('/') &&
         saved.text("relayEncryptionKey").trim() == key.trim()) saved.text("deviceToken").trim() else ""
 
-internal data class RelayHealth(val version: String, val serverTime: Long, val expiresAt: Long)
+internal data class RelayHealth(
+    val version: String,
+    val serverTime: Long,
+    val expiresAt: Long,
+    val capabilities: Set<String> = emptySet(),
+)
 
 internal fun parseRelayHealth(bytes: ByteArray, now: Long = System.currentTimeMillis() / 1000): RelayHealth {
     val json = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrNull()
@@ -29,9 +34,15 @@ internal fun parseRelayHealth(bytes: ByteArray, now: Long = System.currentTimeMi
     val time = json.optLong("serverTime", now)
     val ttl = json.optLong("maxTtlHours", 168)
     require(time in 1..253402300799L && ttl in 1..720L) { "Relay 时间或保留期限无效" }
+    val caps = buildSet {
+        val arr = json.optJSONArray("capabilities")
+        if (arr != null) for (i in 0 until arr.length()) {
+            arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+        }
+    }
     // Old v1 Workers did not advertise their clock. Allow a little clock skew.
     val margin = if (json.has("serverTime")) 0L else 300L
-    return RelayHealth(json.getString("relayVersion"), time, time + minOf(ttl, 168) * 3600 - margin)
+    return RelayHealth(json.getString("relayVersion"), time, time + minOf(ttl, 168) * 3600 - margin, caps)
 }
 
 internal class RelayHttpError(val status: Int, val retrySeconds: Long? = null) : IOException(

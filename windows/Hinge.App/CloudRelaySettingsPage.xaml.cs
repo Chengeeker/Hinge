@@ -15,6 +15,9 @@ public sealed partial class CloudRelaySettingsPage : Page
     public Button Save => SaveCloudRelayButton;
     public Button Register => RegisterCloudRelayButton;
     public Button Test => TestCloudRelayButton;
+    public Button OneClickDeploy => OneClickDeployCloudRelayButton;
+    public ProgressBar DeployProgress => CloudRelayDeployProgressBar;
+    public TextBlock PresenceStatus => CloudRelayPresenceStatusText;
     public TextBlock Status => CloudRelayStatusText;
 
     public CloudRelaySettingsPage()

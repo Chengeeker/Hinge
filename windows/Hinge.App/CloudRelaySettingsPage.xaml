@@ -21,14 +21,26 @@
                 </local:HandCursorButton>
                 <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="Cloud Relay" Style="{StaticResource HingePageTitleStyle}" />
-                    <TextBlock Text="局域网不可用时，通过自建的 Workers、Pages 或独立服务中转加密文件。" Style="{StaticResource HingePageDescriptionStyle}" TextWrapping="Wrap" />
+                    <TextBlock Text="统一自托管中转：一次部署同时提供实时在线状态、公网桌面远控与加密文件中转。" Style="{StaticResource HingePageDescriptionStyle}" TextWrapping="Wrap" />
                 </StackPanel>
             </Grid>
 
             <Border Style="{StaticResource HingeCardStyle}" Padding="24">
                 <StackPanel Spacing="12">
+                    <TextBlock Text="快速部署（推荐）" Style="{StaticResource HingeCardTitleStyle}" />
+                    <TextBlock Text="粘贴 Cloudflare 账户 ID/控制台地址和临时 API 令牌，自动创建私有 R2 存储桶、实时状态与远控服务（Durable Object）及每小时清理任务，并完成本机注册。无需 Fork 仓库或命令行。" FontSize="14" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <local:HandCursorButton x:Name="OneClickDeployCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.OneClickDeployCloudRelayButton" Style="{StaticResource AccentButtonStyle}" Content="一键部署到 Cloudflare" />
+                    </StackPanel>
+                    <ProgressBar x:Name="CloudRelayDeployProgressBar" IsIndeterminate="True" Visibility="Collapsed" />
+                    <TextBlock x:Name="CloudRelayPresenceStatusText" Text="实时状态通道：未连接" FontSize="13" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource HingeCardStyle}" Padding="24">
+                <StackPanel Spacing="12">
                     <ToggleSwitch x:Name="CloudRelayEnabledToggle" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayEnabledToggle" Header="启用 Cloud Relay" OnContent="开启" OffContent="关闭" />
-                    <TextBlock Text="优先通过局域网传输。两台已信任设备需使用同一密钥并分别注册。上传中断后，在原设备通过中继重发同一文件即可尝试续传。" FontSize="14" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
+                    <TextBlock Text="手动配置或连接已部署的服务（含 Docker / Node.js 24 独立版）。优先通过局域网传输，两台已信任设备需使用同一密钥并分别注册。" FontSize="14" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
                     <TextBox x:Name="CloudRelayEndpointTextBox" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayEndpointTextBox" Header="Relay 地址" PlaceholderText="https://relay.example.com" />
                     <TextBox x:Name="CloudRelayKeyTextBox" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayKeyTextBox" Header="Relay 加密密钥" PlaceholderText="Base64URL 32 字节密钥" />
                     <PasswordBox x:Name="CloudRelayAdminTokenTextBox" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayAdminTokenTextBox" Header="部署 Token（仅注册时使用）" />

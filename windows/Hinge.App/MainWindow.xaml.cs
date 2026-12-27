@@ -197,6 +197,9 @@ public sealed partial class MainWindow : Window
     private bool _cloudRelayPollInFlight;
     private readonly CloudRelayPollSchedule _cloudRelaySchedule = new();
     private CancellationTokenSource _cloudRelayConfiguration = new();
+    private CloudRelayPresenceClient? _cloudRelayPresenceClient;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RelayPeerPresence> _cloudRelayPeerPresence = new(StringComparer.Ordinal);
+    private bool _cloudRelayPresenceSupported;
     private readonly Dictionary<string, string> _remotePairingCodes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ContentDialog> _pairingPrompts = new(StringComparer.OrdinalIgnoreCase);
     private static readonly SemaphoreSlim _contentDialogGate = new(1, 1);
@@ -2264,6 +2267,8 @@ public sealed partial class MainWindow : Window
         page.Save.Click += SaveCloudRelay_Click;
         page.Register.Click += RegisterCloudRelay_Click;
         page.Test.Click += TestCloudRelay_Click;
+        page.OneClickDeploy.Click += OneClickDeployCloudRelay_Click;
+        UpdateCloudRelayPresenceUi();
     }
 
     private void StartBlePairing_Click(object sender, RoutedEventArgs e)
@@ -2378,7 +2383,12 @@ public sealed partial class MainWindow : Window
         _cloudRelayConfiguration.Dispose();
         _cloudRelayConfiguration = new CancellationTokenSource();
         _cloudRelayPollTimer?.Stop();
-        if (settings.IsConfigured) _ = PollCloudRelayAsync();
+        StopCloudRelayPresence();
+        if (settings.IsConfigured)
+        {
+            _ = PollCloudRelayAsync();
+            _ = StartCloudRelayPresenceAsync(settings, _cloudRelayConfiguration.Token);
+        }
     }
 
     private async void RegisterCloudRelay_Click(object sender, RoutedEventArgs e)
@@ -2440,12 +2450,120 @@ public sealed partial class MainWindow : Window
             _cloudRelaySettingsPage.Status.Text = "正在检查 Relay 版本…";
             var health = await _cloudRelayClient.GetHealthAsync(endpoint);
             if (_cloudRelaySettingsPage.Endpoint.Text.Trim() != endpoint) return;
-            _cloudRelaySettingsPage.Status.Text = $"Hinge Relay {health.RelayVersion} · API v{health.ApiVersion} 可用。未测试设备注册或文件读写。";
+            string caps = health.Capabilities is { Length: > 0 } ? $" · 能力：{string.Join(", ", health.Capabilities)}" : string.Empty;
+            _cloudRelaySettingsPage.Status.Text = $"Hinge Relay {health.RelayVersion} · API v{health.ApiVersion} 可用{caps}。";
         }
         catch (Exception exception)
         {
             if (_cloudRelaySettingsPage.Endpoint.Text.Trim() == endpoint)
                 _cloudRelaySettingsPage.Status.Text = $"测试失败：{exception.Message}";
+        }
+    }
+
+    private async void OneClickDeployCloudRelay_Click(object sender, RoutedEventArgs e)
+    {
+        var page = _cloudRelaySettingsPage;
+        if (page == null) return;
+        var accountBox = new TextBox
+        {
+            Header = "Cloudflare 控制台地址或账户 ID",
+            MaxLength = 2048,
+            PlaceholderText = "粘贴浏览器完整地址或 32 位账户 ID"
+        };
+        var tokenBox = new PasswordBox
+        {
+            Header = "Cloudflare API 令牌（仅本次部署使用，不保存）",
+            MaxLength = 512,
+            PlaceholderText = "需授权 Workers Scripts 编辑 + R2 Storage 编辑"
+        };
+        var panel = new StackPanel { Spacing = 10 };
+        void AddNote(string text) => panel.Children.Add(new TextBlock
+        {
+            Text = text,
+            TextWrapping = TextWrapping.Wrap,
+            Style = (Style)Application.Current.Resources["HingeM3BodyVariantStyle"]
+        });
+        AddNote("将在你的 Cloudflare 账户中自动创建私有 R2 存储桶和统一 Hinge Relay 3.0 Worker（含 Durable Object 实时状态/远控与每小时清理任务），完成后自动注册本机。");
+        panel.Children.Add(new HyperlinkButton
+        {
+            Content = "打开 Cloudflare Workers 控制台",
+            NavigateUri = new Uri("https://dash.cloudflare.com/?to=/:account/workers-and-pages"),
+            Padding = new Thickness(0, 2, 0, 2)
+        });
+        panel.Children.Add(accountBox);
+        panel.Children.Add(new HyperlinkButton
+        {
+            Content = "创建 API 令牌（部署后可立即撤销）",
+            NavigateUri = new Uri("https://dash.cloudflare.com/profile/api-tokens"),
+            Padding = new Thickness(0, 2, 0, 2)
+        });
+        panel.Children.Add(tokenBox);
+        var dialog = new ContentDialog
+        {
+            Title = "一键部署统一 Hinge Relay",
+            Content = new ScrollViewer
+            {
+                Content = panel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            },
+            PrimaryButtonText = "部署并注册本机",
+            CloseButtonText = "取消",
+            IsPrimaryButtonEnabled = false,
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = page.XamlRoot
+        };
+        void UpdateEnabled() => dialog.IsPrimaryButtonEnabled =
+            !string.IsNullOrWhiteSpace(accountBox.Text) && !string.IsNullOrWhiteSpace(tokenBox.Password);
+        accountBox.TextChanged += (_, _) => UpdateEnabled();
+        tokenBox.PasswordChanged += (_, _) => UpdateEnabled();
+        if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
+
+        page.IsEnabled = false;
+        page.DeployProgress.Visibility = Visibility.Visible;
+        try
+        {
+            var progress = new Progress<string>(msg => DispatcherQueue.TryEnqueue(() => page.Status.Text = msg));
+            using var deployer = new CloudRelayDeployment();
+            var accountInput = accountBox.Text.Trim();
+            var apiToken = tokenBox.Password.Trim();
+            tokenBox.Password = string.Empty;
+            var deployed = await deployer.DeployAsync(accountInput, apiToken, progress, CancellationToken.None);
+
+            page.Status.Text = "正在自动注册当前 Windows 设备…";
+            string relayDeviceId = CloudRelayCrypto.ComputeRelayDeviceId(deployed.RelayEncryptionKey, _localIdentity.DeviceId);
+            var creds = await _cloudRelayClient.RegisterAsync(
+                deployed.Endpoint,
+                deployed.AdminToken,
+                relayDeviceId,
+                _localIdentity.Name,
+                "windows",
+                Constants.AppVersion);
+
+            page.Endpoint.Text = deployed.Endpoint;
+            page.Key.Text = deployed.RelayEncryptionKey;
+            page.AdminToken.Password = deployed.AdminToken;
+            page.Enabled.Toggled -= CloudRelayEnabled_Toggled;
+            page.Enabled.IsOn = true;
+            page.Enabled.Toggled += CloudRelayEnabled_Toggled;
+            ApplyCloudRelaySettings(new CloudRelaySettings
+            {
+                Enabled = true,
+                Endpoint = deployed.Endpoint,
+                DeviceToken = creds.DeviceToken,
+                RelayEncryptionKey = deployed.RelayEncryptionKey
+            });
+            page.Status.Text = $"部署并注册成功！地址：{deployed.Endpoint}。临时部署 Token 仅留在上方输入框供你立即在手机端注册（重启或离开页面即清空，不会落盘保存）。";
+        }
+        catch (Exception ex)
+        {
+            page.Status.Text = $"一键部署失败：{ex.Message}";
+        }
+        finally
+        {
+            tokenBox.Password = string.Empty;
+            page.DeployProgress.Visibility = Visibility.Collapsed;
+            page.IsEnabled = true;
         }
     }
 
@@ -8542,6 +8660,104 @@ public sealed partial class MainWindow : Window
         _cloudRelayPollTimer.IsRepeating = false;
         _cloudRelayPollTimer.Tick += (_, _) => _ = PollCloudRelayAsync();
         _ = PollCloudRelayAsync();
+        if (_cloudRelaySettings.IsConfigured)
+            _ = StartCloudRelayPresenceAsync(_cloudRelaySettings, _cloudRelayConfiguration.Token);
+    }
+
+    private void StopCloudRelayPresence()
+    {
+        var previous = _cloudRelayPresenceClient;
+        _cloudRelayPresenceClient = null;
+        _cloudRelayPresenceSupported = false;
+        _cloudRelayPeerPresence.Clear();
+        previous?.Dispose();
+        DispatcherQueue.TryEnqueue(UpdateCloudRelayPresenceUi);
+    }
+
+    private async Task StartCloudRelayPresenceAsync(CloudRelaySettings settings, CancellationToken token)
+    {
+        if (!settings.IsConfigured || _allowClose) return;
+        try
+        {
+            var health = await _cloudRelayClient.GetHealthAsync(settings.Endpoint, token);
+            if (token.IsCancellationRequested || settings != _cloudRelaySettings || _allowClose) return;
+            if (!health.HasCapability("presence-v1"))
+            {
+                _cloudRelayPresenceSupported = false;
+                DispatcherQueue.TryEnqueue(UpdateCloudRelayPresenceUi);
+                return;
+            }
+            _cloudRelayPresenceSupported = true;
+            var client = new CloudRelayPresenceClient(settings, _localIdentity.DeviceId, BuildLocalPresenceJson);
+            client.ConnectionChanged += _ => DispatcherQueue.TryEnqueue(UpdateCloudRelayPresenceUi);
+            client.PeerUpdated += presence =>
+            {
+                _cloudRelayPeerPresence[presence.RelayDeviceId] = presence;
+                DispatcherQueue.TryEnqueue(UpdateCloudRelayPresenceUi);
+            };
+            client.SignalReceived += signal =>
+            {
+                if (signal.DecryptedPayloadJson.Contains("\"inbox_hint\"", StringComparison.Ordinal))
+                    DispatcherQueue.TryEnqueue(() => _ = PollCloudRelayAsync());
+            };
+            var peerRelayIds = _trustStore.GetAllTrustedDevices()
+                .Where(d => d.TrustState == TrustState.Trusted)
+                .Select(d => CloudRelayCrypto.ComputeRelayDeviceId(settings.RelayEncryptionKey, d.DeviceId))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            _cloudRelayPresenceClient = client;
+            client.Start(peerRelayIds);
+            DispatcherQueue.TryEnqueue(UpdateCloudRelayPresenceUi);
+        }
+        catch
+        {
+            // Keep file polling working even if presence handshake is unavailable.
+        }
+    }
+
+    private string BuildLocalPresenceJson()
+    {
+        var lanIps = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(ni => ni.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up &&
+                ni.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+            .SelectMany(ni => ni.GetIPProperties().UnicastAddresses)
+            .Select(ua => ua.Address)
+            .Where(ip => ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(ip))
+            .Select(ip => ip.ToString())
+            .Take(6)
+            .ToArray();
+        return System.Text.Json.JsonSerializer.Serialize(new
+        {
+            v = 1,
+            kind = "presence",
+            online = true,
+            platform = "windows",
+            appVersion = Constants.AppVersion,
+            lanIps,
+            desktopSharing = _desktopSharingEnabled,
+            desktopRelayReady = _desktopRelayEnabled && _desktopRelayConfig != null,
+            fileRelayReady = _cloudRelaySettings.IsConfigured,
+            ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        });
+    }
+
+    private void UpdateCloudRelayPresenceUi()
+    {
+        var page = _cloudRelaySettingsPage;
+        if (page == null) return;
+        if (!_cloudRelaySettings.IsConfigured)
+            page.PresenceStatus.Text = "实时状态通道：未配置";
+        else if (!_cloudRelayPresenceSupported)
+            page.PresenceStatus.Text = "实时状态通道：当前服务端版本不支持（升级到 Hinge Relay 3.0 即可开启）";
+        else if (_cloudRelayPresenceClient?.IsConnected == true)
+        {
+            int onlinePeers = _cloudRelayPeerPresence.Values.Count(p => p.Online);
+            page.PresenceStatus.Text = onlinePeers > 0
+                ? $"实时状态通道：已连接 · {onlinePeers} 台受信任设备公网在线"
+                : "实时状态通道：已连接 · 等待对端上线";
+        }
+        else
+            page.PresenceStatus.Text = "实时状态通道：正在连接…";
     }
 
     private void ScheduleCloudRelayPoll(bool active, Exception? failure = null)
@@ -8789,6 +9005,15 @@ public sealed partial class MainWindow : Window
                     TotalBytes = fileInfo.Length,
                     UpdatedAtUtc = DateTimeOffset.UtcNow
                 });
+                if (!result.Delivered && _cloudRelayPresenceClient?.IsConnected == true)
+                {
+                    var peerRelayId = CloudRelayCrypto.ComputeRelayDeviceId(settings.RelayEncryptionKey, deviceId);
+                    var hint = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        v = 1, kind = "inbox_hint", transferId, ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                    });
+                    _ = _cloudRelayPresenceClient.SendSignalAsync(peerRelayId, hint);
+                }
                 if (result.ResumedPendingIds.Count > 0)
                 {
                     if (_pendingFileSendStore.SettleRelayRetry(deviceId, path, result.ResumedPendingIds))

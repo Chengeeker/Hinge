@@ -574,10 +574,6 @@ class PhotoGalleryRequest(
     var pendingDelete by remember { mutableStateOf<Map<String, Any?>?>(null) }
     val scroll = rememberScrollState()
     var generation by remember { mutableIntStateOf(0) }
-    val favoritesPrefs = remember(context) { context.getSharedPreferences("hinge_photo_favorites", android.content.Context.MODE_PRIVATE) }
-    var favoriteUris by remember(favoritesPrefs) {
-        mutableStateOf(favoritesPrefs.getStringSet("uris", emptySet()).orEmpty().toSet())
-    }
     val origins = remember { mutableStateMapOf<Int, dev.chengeeker.lucent.review.GalleryOrigin>() }
 
     val deleteLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -770,7 +766,6 @@ class PhotoGalleryRequest(
     // Hoist 1:1 Lucent Player photo viewer to the root overlay in HingeUi.kt so TopAppBar and bottom bar are covered.
     val latestPhotos by rememberUpdatedState(photos)
     val latestAlbum by rememberUpdatedState(album)
-    val latestFavorites by rememberUpdatedState(favoriteUris)
     val latestOnGalleryChange by rememberUpdatedState(onGalleryChange)
     val mediaList = remember(photos) {
         photos.map { row ->
@@ -809,15 +804,6 @@ class PhotoGalleryRequest(
                                 model.phone.prepare(listOf(android.net.Uri.parse(uri)), external = false)
                                 galleryIndex = null
                             },
-                            dev.chengeeker.lucent.review.GalleryPhotoMenuItem("用其他应用打开") {
-                                runCatching {
-                                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                                        setDataAndType(android.net.Uri.parse(uri), "image/*")
-                                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(intent)
-                                }
-                            },
                         )
                     },
                     photoDetails = { photo, listState ->
@@ -831,9 +817,7 @@ class PhotoGalleryRequest(
                         val row = latestPhotos.firstOrNull { it.text("uri") == photo.url }
                         if (row != null) {
                             val uri = row.text("uri")
-                            val fav = uri in latestFavorites
                             dev.chengeeker.lucent.review.GalleryPhotoActions(
-                                favorite = fav,
                                 share = {
                                     runCatching {
                                         val parsed = android.net.Uri.parse(uri)
@@ -845,11 +829,6 @@ class PhotoGalleryRequest(
                                         }
                                         context.startActivity(android.content.Intent.createChooser(send, null))
                                     }
-                                },
-                                toggleFavorite = {
-                                    val next = if (fav) latestFavorites - uri else latestFavorites + uri
-                                    favoriteUris = next
-                                    favoritesPrefs.edit().putStringSet("uris", next).apply()
                                 },
                                 delete = {
                                     pendingDelete = row
@@ -866,30 +845,27 @@ class PhotoGalleryRequest(
 
     pendingDelete?.let { target ->
         val uri = android.net.Uri.parse(target.text("uri"))
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            LaunchedEffect(target) {
-                runCatching {
-                    val sender = android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
-                    deleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build())
-                }
-                pendingDelete = null
-            }
-        } else {
-            HingeAlertDialog(
-                onDismissRequest = { pendingDelete = null },
-                title = { Text("删除照片？") },
-                text = { Text(target.text("name")) },
-                confirmButton = {
-                    TextButton(onClick = {
+        HingeAlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除照片？") },
+            text = { Text("${target.text("name")}\n将从手机相册中删除此照片。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        runCatching {
+                            val sender = android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
+                            deleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build())
+                        }
+                    } else {
                         runCatching { context.contentResolver.delete(uri, null, null) }
-                        pendingDelete = null
                         galleryIndex = null
                         revision++
-                    }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-                },
-                dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } },
-            )
-        }
+                    }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } },
+        )
     }
 }
 

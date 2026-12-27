@@ -16,8 +16,6 @@ internal class TapHaptics {
     private var gestureActive = false
     private var componentFeedbackEmitted = false
     private var interactiveConsumed = false
-    internal var componentSeq = 0L
-        private set
 
     // The gesture owns its feedback; no time gate that could swallow the next tap.
     fun dispatchTouch(event: MotionEvent, density: Float, enabled: () -> Boolean,
@@ -45,7 +43,6 @@ internal class TapHaptics {
     }
 
     fun componentFeedback(emit: () -> Unit) {
-        componentSeq++
         if (gestureActive) componentFeedbackEmitted = true
         emit()
     }

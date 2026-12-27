@@ -651,7 +651,7 @@ import kotlin.math.roundToInt
     }
 }
 
-internal class PhotoGalleryRequest(
+class PhotoGalleryRequest(
     val media: List<dev.chengeeker.lucent.review.GalleryMedia>,
     val start: Int,
     val sources: Map<Int, dev.chengeeker.lucent.review.GalleryOrigin>,

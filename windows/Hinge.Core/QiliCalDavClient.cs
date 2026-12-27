@@ -454,7 +454,7 @@ public sealed class QiliCalDavClient
         CancellationToken cancellationToken = default)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var data = await SendApiAsync(origin, HttpMethod.Get, $"state?start={now}&end={now + 86_400_000L}", null, cookie, cancellationToken);
+        var data = await SendApiAsync(origin, HttpMethod.Get, $"state?start={now}&end={now + 1L}", null, cookie, cancellationToken);
         var google = new QiliGoogleInfo(false, 0, string.Empty);
         if (data.TryGetProperty("google", out var gEl) && gEl.ValueKind == JsonValueKind.Object)
         {

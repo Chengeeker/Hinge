@@ -1,5 +1,10 @@
 package com.hinge.office
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -249,5 +254,37 @@ class QiliCalendarTest {
         val split = QiliIcal.splitCalendarIcs(merged)
         assertEquals(2, split.size)
         assertEquals(setOf("u1@test", "u2@test"), split.map { it.first }.toSet())
+    }
+
+    @Test
+    fun qiliClient_fetchWebStateHandlesJsonNullErrorAndLastSync() {
+        val bodyJson = """
+            {
+              "google": { "lastSync": null, "error": null },
+              "devices": [
+                { "id": "dev-1", "name": "Hinge Android", "created": 1766830000000 },
+                { "id": null, "name": "invalid", "created": null }
+              ]
+            }
+        """.trimIndent()
+        val client = QiliClient(
+            http = OkHttpClient.Builder().addInterceptor { chain ->
+                assertTrue(chain.request().url.toString().contains("/api/state?"))
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(bodyJson.toResponseBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            }.build(),
+        )
+        val (google, devices) = client.fetchWebState("https://qili.example.com", "__Host-qili=abc")
+        assertTrue(google.connected)
+        assertEquals(0L, google.lastSyncMs)
+        assertEquals("", google.error)
+        assertEquals(1, devices.size)
+        assertEquals("dev-1", devices.single().id)
+        assertEquals("Hinge Android", devices.single().name)
     }
 }

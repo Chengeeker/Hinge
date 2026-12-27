@@ -102,7 +102,7 @@ private data class PageTarget(
 
 private val rootTabs = listOf("首页", "工作区", "设置")
 private val embeddedPages = rootTabs + listOf("已连接的机型", "连接设备", "笔记", "待办", "日历", "相册")
-private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控板", "通知历史", "传输记录", "个性化", "电脑详情", "电脑文件传输")
+private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控板", "通知历史", "传输记录", "个性化", "电脑详情", "电脑文件传输", "日历管理")
 
 @Composable fun HingeApp(model: HingeModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -362,12 +362,13 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                     "已连接的机型", "连接设备" -> DevicesPage(model, target.page, ::openFromList, sendAction)
                                     "工作区" -> OriginalWorkspace(model, ::openFromList)
                                     "设置" -> OriginalSettings(model) {
-                                        if (it in listOf("连接安全", "存储路径", "关于", "栖历日历")) settingsDialog = it
+                                        if (it == "栖历日历") openFromList("日历管理")
+                                        else if (it in listOf("连接安全", "存储路径", "关于")) settingsDialog = it
                                         else openFromList(it)
                                     }
                                     "笔记", "待办" -> OriginalNotes(model, target.page == "待办", noteAction, workspace,
                                         floating, active = target.page == basePage)
-                                    "日历" -> OriginalCalendar(model)
+                                    "日历" -> OriginalCalendar(model) { openFromList("日历管理") }
                                     "相册" -> OriginalPhotos(
                                         model = model,
                                         album = photoAlbum,
@@ -446,7 +447,7 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                 "已连接的机型", "连接设备" -> DevicesPage(model, route, ::navigate, sendAction)
                                 "笔记", "待办" -> OriginalNotes(model, route == "待办", noteAction, workspace,
                                     floating = false, active = route in visibleRoutes)
-                                "日历" -> OriginalCalendar(model)
+                                "日历" -> OriginalCalendar(model) { navigate("日历管理") }
                                 "相册" -> OriginalPhotos(
                                     model = model,
                                     album = photoAlbum,
@@ -579,7 +580,6 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     when(settingsDialog){
         "连接安全"->PairingSettings(model){settingsDialog=""}
         "存储路径"->StorageDialog(model){settingsDialog=""}
-        "栖历日历"->QiliSettingsDialog(model){settingsDialog=""}
         "关于"->AboutDialog(model){settingsDialog=""}
     }
 }
@@ -677,6 +677,7 @@ internal fun HingePushedPage(model: HingeModel, route: String, active: Boolean, 
             "电脑详情" -> ComputerDetailPage(model, open, back)
             "电脑文件传输" -> ComputerFileTransferPage(model, back)
             "电脑桌面", "触控板", "游戏模式" -> DesktopPage(model, route, active, back)
+            "日历管理" -> CalendarManagePage(model, back)
         }
     } else Scaffold(topBar = { HingePageBar(route, back) }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {

@@ -75,6 +75,8 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
     private var historyWritable = false
     var presetRevision by mutableIntStateOf(0)
     internal var workspaceRevision by mutableIntStateOf(0)
+    internal var calendarRevision by mutableIntStateOf(0)
+    internal var calendarSources by mutableStateOf<List<CalendarSourceDescriptor>>(emptyList())
     var pairingRequest by mutableStateOf<Map<String,Any?>?>(null)
     private val storage = Dispatchers.IO.limitedParallelism(1)
     private val discoverySocket get() = DesktopDiscovery.packets.socket

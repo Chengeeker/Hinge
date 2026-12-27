@@ -239,10 +239,24 @@ internal static class QiliSettingsDialog
 
         void RenderAdmin(QiliGoogleInfo google, List<QiliDeviceInfo> devices)
         {
-            googleInfoText.Text = google.Connected
-                ? $"已订阅" + (google.LastSyncMs > 0 ? $" · 上次同步 {DateTimeOffset.FromUnixTimeMilliseconds(google.LastSyncMs).ToLocalTime():M/d HH:mm}" : "") +
-                  (string.IsNullOrWhiteSpace(google.Error) ? "" : $"\n{google.Error}")
-                : "未设置订阅";
+            if (google.Connected)
+            {
+                var syncLine = google.LastSyncMs > 0
+                    ? $"已订阅 · 上次同步 {DateTimeOffset.FromUnixTimeMilliseconds(google.LastSyncMs).ToLocalTime():M/d HH:mm}"
+                    : "已订阅";
+                var detail = syncLine + "\n订阅网址已加密保存于栖历服务端，不会回传原网址。";
+                if (!string.IsNullOrWhiteSpace(google.Error) && !string.Equals(google.Error.Trim(), "null", StringComparison.OrdinalIgnoreCase))
+                    detail += $"\n{google.Error}";
+                googleInfoText.Text = detail;
+                googleUrlBox.Header = "更换订阅网址（/basic.ics）";
+                googleUrlBox.PlaceholderText = "粘贴新的 Google iCal 网址以覆盖";
+            }
+            else
+            {
+                googleInfoText.Text = "未设置订阅";
+                googleUrlBox.Header = "Google iCal 网址（/basic.ics）";
+                googleUrlBox.PlaceholderText = string.Empty;
+            }
             refreshGoogleBtn.Visibility = disconnectGoogleBtn.Visibility = google.Connected ? Visibility.Visible : Visibility.Collapsed;
             devicesList.Children.Clear();
             if (devices.Count == 0)

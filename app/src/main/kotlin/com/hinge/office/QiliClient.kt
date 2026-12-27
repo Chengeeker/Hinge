@@ -306,19 +306,21 @@ internal class QiliClient(
 
     fun fetchWebState(origin: String, cookie: String): Pair<QiliGoogleInfo, List<QiliDeviceInfo>> = safeCall {
         val now = System.currentTimeMillis()
-        val req = Request.Builder().url("$origin/api/state?start=$now&end=${now + 86_400_000L}")
+        val req = Request.Builder().url("$origin/api/state?start=$now&end=${now + 1L}")
             .header("Cookie", cookie).get().build()
         execute(req, 200) { resp ->
-            val obj = resp.smallJson()
+            val obj = resp.smallJson(maxBytes = 2 * 1024 * 1024L)
             val gObj = obj.optJSONObject("google")
             val google = if (gObj == null) QiliGoogleInfo(false, 0L, "")
-            else QiliGoogleInfo(true, gObj.optLong("lastSync", 0L), gObj.optString("error", ""))
+            else QiliGoogleInfo(true, gObj.optCleanLong("lastSync"), gObj.optCleanString("error"))
             val devicesArr = obj.optJSONArray("devices")
             val devices = buildList {
                 if (devicesArr != null) {
                     for (i in 0 until devicesArr.length()) {
                         val d = devicesArr.optJSONObject(i) ?: continue
-                        add(QiliDeviceInfo(d.optString("id"), d.optString("name"), d.optLong("created", 0L)))
+                        val id = d.optCleanString("id")
+                        if (id.isEmpty()) continue
+                        add(QiliDeviceInfo(id, d.optCleanString("name"), d.optCleanLong("created")))
                     }
                 }
             }
@@ -380,11 +382,19 @@ internal class QiliClient(
         throw QiliSyncFailure("栖历响应无效或不完整，请核对地址后重试")
     }
 
-    private fun Response.smallJson(): JSONObject {
+    private fun Response.smallJson(maxBytes: Long = 64 * 1024L): JSONObject {
         val source = body?.source() ?: throw QiliSyncFailure("服务器未返回数据")
-        if (source.request(64 * 1024L + 1)) throw QiliSyncFailure("服务器响应过大")
+        if (source.request(maxBytes + 1)) throw QiliSyncFailure("服务器响应过大")
         return JSONObject(source.readUtf8())
     }
+
+    private fun JSONObject.optCleanString(key: String): String {
+        if (isNull(key)) return ""
+        return optString(key, "").trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+    }
+
+    private fun JSONObject.optCleanLong(key: String): Long =
+        if (isNull(key)) 0L else optLong(key, 0L)
 
     private fun encodeComponent(value: String): String = URLEncoder.encode(value, "UTF-8")
         .replace("+", "%20").replace("%7E", "~").replace("%21", "!")

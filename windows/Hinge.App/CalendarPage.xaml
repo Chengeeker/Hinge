@@ -26,11 +26,48 @@
                                 AutomationProperties.Name="上个月">
                                 <SymbolIcon Symbol="Back" />
                             </local:HandCursorButton>
-                            <TextBlock
-                                x:Name="MonthTitle"
-                                VerticalAlignment="Center"
-                                Style="{StaticResource HingePageTitleStyle}"
-                                Text="2026年9月" />
+                            <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                                <local:HandCursorButton
+                                    x:Name="YearPickerButton"
+                                    AutomationProperties.AutomationId="CalendarPage.YearPickerButton"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Padding="8,4"
+                                    CornerRadius="8"
+                                    VerticalAlignment="Center"
+                                    Click="YearPickerButton_Click"
+                                    ToolTipService.ToolTip="切换年份"
+                                    AutomationProperties.Name="切换年份">
+                                    <StackPanel Orientation="Horizontal" Spacing="2">
+                                        <TextBlock
+                                            x:Name="YearTitleText"
+                                            VerticalAlignment="Center"
+                                            Style="{StaticResource HingePageTitleStyle}"
+                                            Text="2026年" />
+                                        <FontIcon Glyph="&#xE70D;" FontSize="12" VerticalAlignment="Center" Opacity="0.7" />
+                                    </StackPanel>
+                                </local:HandCursorButton>
+                                <local:HandCursorButton
+                                    x:Name="MonthPickerButton"
+                                    AutomationProperties.AutomationId="CalendarPage.MonthPickerButton"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Padding="8,4"
+                                    CornerRadius="8"
+                                    VerticalAlignment="Center"
+                                    Click="MonthPickerButton_Click"
+                                    ToolTipService.ToolTip="切换月份"
+                                    AutomationProperties.Name="切换月份">
+                                    <StackPanel Orientation="Horizontal" Spacing="2">
+                                        <TextBlock
+                                            x:Name="MonthTitleText"
+                                            VerticalAlignment="Center"
+                                            Style="{StaticResource HingePageTitleStyle}"
+                                            Text="9月" />
+                                        <FontIcon Glyph="&#xE70D;" FontSize="12" VerticalAlignment="Center" Opacity="0.7" />
+                                    </StackPanel>
+                                </local:HandCursorButton>
+                            </StackPanel>
                             <local:HandCursorButton
                                 x:Name="NextMonthButton" AutomationProperties.AutomationId="CalendarPage.NextMonthButton"
                                 Style="{StaticResource HingeIconButtonStyle}"

@@ -20,6 +20,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -328,25 +330,125 @@ internal fun CalendarEventEditorSheet(
         ).show()
     }
 
-    ModalBottomSheet(
+    Dialog(
         onDismissRequest = { if (!busy) close() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Column(
-            Modifier.fillMaxWidth().hingeWindowTapFeedback().navigationBarsPadding().imePadding().padding(bottom = 20.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 8.dp, end = 24.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(enabled = !busy, onClick = close) { HIcon("Symbols.arrow_back_rounded", "取消") }
-                Spacer(Modifier.width(4.dp))
-                Text(if (isEdit) "编辑日程" else "新建日程", style = MaterialTheme.typography.titleLarge)
-            }
-
+        Scaffold(
+            modifier = Modifier.fillMaxSize().hingeWindowTapFeedback(),
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                TopAppBar(
+                    expandedHeight = 56.dp,
+                    windowInsets = WindowInsets.statusBars,
+                    navigationIcon = {
+                        IconButton(enabled = !busy, onClick = close) { HIcon("Symbols.arrow_back_rounded", "取消") }
+                    },
+                    title = { Text(if (isEdit) "编辑日程" else "新建日程", style = MaterialTheme.typography.titleLarge) },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                )
+            },
+            bottomBar = {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        if (error.isNotEmpty()) {
+                            Text(
+                                error,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+                            )
+                        }
+                        if (busy) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            HingeOutlinedButton(modifier = Modifier.weight(1f), enabled = !busy, onClick = close) { Text("取消") }
+                            HingeFilledButton(
+                                modifier = Modifier.weight(1f),
+                                enabled = !busy && title.isNotBlank(),
+                                onClick = {
+                                    busy = true
+                                    error = ""
+                                    val startMs = if (allDay) startDate.atStartOfDay(utc).toInstant().toEpochMilli()
+                                    else startDate.atTime(startTime).atZone(zone).toInstant().toEpochMilli()
+                                    val rawEndMs = if (allDay) endDate.plusDays(1).atStartOfDay(utc).toInstant().toEpochMilli()
+                                    else endDate.atTime(endTime).atZone(zone).toInstant().toEpochMilli()
+                                    val endMs = if (rawEndMs > startMs) rawEndMs else if (allDay) startMs + 86_400_000L else startMs + 3_600_000L
+                                    val reminders = if (reminder >= 0) listOf(reminder) else emptyList()
+                                    model.run {
+                                        try {
+                                            if (isEdit && editing != null) {
+                                                val res = model.api.call(
+                                                    "qiliUpdateEvent",
+                                                    mapOf(
+                                                        "uid" to editing.uid,
+                                                        "davPath" to editing.davPath,
+                                                        "etag" to editing.etag,
+                                                        "title" to title.trim(),
+                                                        "start" to startMs,
+                                                        "end" to endMs,
+                                                        "allDay" to allDay,
+                                                        "location" to location.trim(),
+                                                        "description" to description.trim(),
+                                                        "rrule" to rrule,
+                                                        "reminderMinutes" to reminders,
+                                                    ),
+                                                ).asMap()
+                                                onSaved(if (res["queued"] == true) "已暂存修改，联网后自动同步" else "已更新日程")
+                                            } else if (saveToQili && qiliEnabled) {
+                                                val res = model.api.call(
+                                                    "qiliCreateEvent",
+                                                    mapOf(
+                                                        "title" to title.trim(),
+                                                        "start" to startMs,
+                                                        "end" to endMs,
+                                                        "allDay" to allDay,
+                                                        "location" to location.trim(),
+                                                        "description" to description.trim(),
+                                                        "rrule" to rrule,
+                                                        "reminderMinutes" to reminders,
+                                                    ),
+                                                ).asMap()
+                                                onSaved(if (res["queued"] == true) "已暂存日程，联网后自动同步" else "已保存到栖历")
+                                            } else {
+                                                model.api.call(
+                                                    "calendarCreate",
+                                                    mapOf(
+                                                        "title" to title.trim(),
+                                                        "start" to startMs,
+                                                        "end" to endMs,
+                                                        "allDay" to allDay,
+                                                        "location" to location.trim(),
+                                                    ),
+                                                )
+                                                onSaved("")
+                                            }
+                                            close()
+                                        } catch (e: Exception) {
+                                            error = e.message?.trim().takeUnless { it.isNullOrEmpty() || it.equals("null", ignoreCase = true) } ?: "保存失败，请稍后重试"
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            ) { Text("保存") }
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
             Column(
-                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                Modifier.fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (isEdit && !editing?.recurrenceRule.isNullOrBlank()) {
@@ -450,98 +552,19 @@ internal fun CalendarEventEditorSheet(
                         Switch(checked = saveToQili, onCheckedChange = null, enabled = !busy)
                     }
                 }
-                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                if (busy) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-
-            Row(
-                Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                HingeOutlinedButton(modifier = Modifier.weight(1f), enabled = !busy, onClick = close) { Text("取消") }
-                HingeFilledButton(
-                    modifier = Modifier.weight(1f),
-                    enabled = !busy && title.isNotBlank(),
-                    onClick = {
-                        busy = true
-                        error = ""
-                        val startMs = if (allDay) startDate.atStartOfDay(utc).toInstant().toEpochMilli()
-                        else startDate.atTime(startTime).atZone(zone).toInstant().toEpochMilli()
-                        val rawEndMs = if (allDay) endDate.plusDays(1).atStartOfDay(utc).toInstant().toEpochMilli()
-                        else endDate.atTime(endTime).atZone(zone).toInstant().toEpochMilli()
-                        val endMs = if (rawEndMs > startMs) rawEndMs else if (allDay) startMs + 86_400_000L else startMs + 3_600_000L
-                        val reminders = if (reminder >= 0) listOf(reminder) else emptyList()
-                        model.run {
-                            try {
-                                if (isEdit && editing != null) {
-                                    val res = model.api.call(
-                                        "qiliUpdateEvent",
-                                        mapOf(
-                                            "uid" to editing.uid,
-                                            "davPath" to editing.davPath,
-                                            "etag" to editing.etag,
-                                            "title" to title.trim(),
-                                            "start" to startMs,
-                                            "end" to endMs,
-                                            "allDay" to allDay,
-                                            "location" to location.trim(),
-                                            "description" to description.trim(),
-                                            "rrule" to rrule,
-                                            "reminderMinutes" to reminders,
-                                        ),
-                                    ).asMap()
-                                    onSaved(if (res["queued"] == true) "已暂存修改，联网后自动同步" else "已更新日程")
-                                } else if (saveToQili && qiliEnabled) {
-                                    val res = model.api.call(
-                                        "qiliCreateEvent",
-                                        mapOf(
-                                            "title" to title.trim(),
-                                            "start" to startMs,
-                                            "end" to endMs,
-                                            "allDay" to allDay,
-                                            "location" to location.trim(),
-                                            "description" to description.trim(),
-                                            "rrule" to rrule,
-                                            "reminderMinutes" to reminders,
-                                        ),
-                                    ).asMap()
-                                    onSaved(if (res["queued"] == true) "已暂存日程，联网后自动同步" else "已保存到栖历")
-                                } else {
-                                    model.api.call(
-                                        "calendarCreate",
-                                        mapOf(
-                                            "title" to title.trim(),
-                                            "start" to startMs,
-                                            "end" to endMs,
-                                            "allDay" to allDay,
-                                            "location" to location.trim(),
-                                        ),
-                                    )
-                                    onSaved("")
-                                }
-                                close()
-                            } catch (e: Exception) {
-                                error = e.message.orEmpty()
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("保存") }
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
 }
 
 @Composable
-internal fun QiliSettingsDialog(
+internal fun CalendarManagePage(
     model: HingeModel,
-    sources: List<CalendarSourceDescriptor> = emptyList(),
-    onChanged: () -> Unit = {},
-    onFilterChanged: (Map<String, Any?>) -> Unit = {},
-    close: () -> Unit,
+    back: () -> Unit,
 ) {
     val context = LocalContext.current
+    val sources = model.calendarSources
     var status by remember { mutableStateOf<Map<String, Any?>>(emptyMap()) }
     var server by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
@@ -551,7 +574,7 @@ internal fun QiliSettingsDialog(
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    var section by remember { mutableIntStateOf(0) } // 0=来源, 1=同步与备份, 2=订阅与设备
+    var section by remember { mutableIntStateOf(0) } // 0=来源, 1=同步/账号, 2=管理
 
     // One-shot web-admin state (web password is never persisted).
     var webPassword by remember { mutableStateOf("") }
@@ -562,6 +585,18 @@ internal fun QiliSettingsDialog(
     var googleError by remember { mutableStateOf("") }
     var devices by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var pendingExportCollection by remember { mutableStateOf("personal") }
+
+    fun cleanError(e: Exception, fallback: String): String =
+        e.message?.trim().takeUnless { it.isNullOrEmpty() || it.equals("null", ignoreCase = true) } ?: fallback
+
+    fun applyWebState(data: Map<String, Any?>) {
+        val g = data["google"].asMap()
+        googleConnected = g["connected"] == true
+        googleLastSync = g.number("lastSyncMs")
+        googleError = g.text("error").trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+        devices = data["devices"].asRows()
+        webLoaded = true
+    }
 
     LaunchedEffect(Unit) {
         val loaded = runCatching { model.api.call("qiliStatus").asMap() }.getOrDefault(emptyMap())
@@ -581,9 +616,9 @@ internal fun QiliSettingsDialog(
                 val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 val res = model.api.call("qiliImportIcs", mapOf("ics" to text)).asMap()
                 notice = "导入完成：新增 ${res.number("added")} · 跳过 ${res.number("skipped")} · 失败 ${res.number("failed")}"
-                onChanged()
+                model.calendarRevision++
             } catch (e: Exception) {
-                error = e.message.orEmpty()
+                error = cleanError(e, "导入失败")
             } finally {
                 busy = false
             }
@@ -599,7 +634,7 @@ internal fun QiliSettingsDialog(
                 context.contentResolver.openOutputStream(uri)?.use { it.write(ics.toByteArray(Charsets.UTF_8)) }
                 notice = "已导出 .ics 备份"
             } catch (e: Exception) {
-                error = e.message.orEmpty()
+                error = cleanError(e, "导出失败")
             } finally {
                 busy = false
             }
@@ -609,29 +644,109 @@ internal fun QiliSettingsDialog(
     val connected = status["enabled"] == true
     val pendingCount = status.number("pendingCount").toInt()
     val hiddenIds = (status["hiddenSourceIds"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet().orEmpty()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val dupNames = remember(sources) { sources.groupingBy { it.displayName }.eachCount() }
     val seenNameIndex = mutableMapOf<String, Int>()
     val tabLabels = if (connected) listOf("来源", "同步", "管理") else listOf("来源", "账号")
+    if (section >= tabLabels.size) section = tabLabels.lastIndex
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!busy) close() },
-        sheetState = sheetState,
-    ) {
-        Column(
-            Modifier.fillMaxWidth().hingeWindowTapFeedback().navigationBarsPadding().imePadding().padding(bottom = 16.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 8.dp, end = 24.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(enabled = !busy, onClick = close) { HIcon("Symbols.arrow_back_rounded", "返回") }
-                Spacer(Modifier.width(4.dp))
-                Text("日历管理", style = MaterialTheme.typography.titleLarge)
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.surface,
+        topBar = {
+            TopAppBar(
+                expandedHeight = 56.dp,
+                title = { Text("日历管理", style = MaterialTheme.typography.titleLarge) },
+                navigationIcon = {
+                    IconButton(enabled = !busy, onClick = back) { HIcon("Symbols.arrow_back_rounded", "返回上一页") }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+            )
+        },
+        bottomBar = {
+            Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    if (notice.isNotEmpty()) {
+                        Text(
+                            notice,
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+                        )
+                    }
+                    if (error.isNotEmpty()) {
+                        Text(
+                            error,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+                        )
+                    }
+                    if (busy) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (connected) {
+                            HingeOutlinedButton(
+                                modifier = Modifier.weight(1f),
+                                enabled = !busy,
+                                onClick = {
+                                    model.run {
+                                        model.api.call("qiliLogout")
+                                        model.calendarRevision++
+                                        back()
+                                    }
+                                },
+                            ) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
+                        } else {
+                            HingeOutlinedButton(modifier = Modifier.weight(1f), enabled = !busy, onClick = back) { Text("取消") }
+                        }
+                        HingeFilledButton(
+                            modifier = Modifier.weight(1f),
+                            enabled = !busy && (connected || (server.isNotBlank() && username.isNotBlank() && password.isNotEmpty())),
+                            onClick = {
+                                busy = true; error = ""; notice = ""
+                                model.run {
+                                    try {
+                                        if (!connected) {
+                                            model.api.call(
+                                                "qiliLogin",
+                                                mapOf(
+                                                    "server" to server.trim(),
+                                                    "username" to username.trim(),
+                                                    "password" to password,
+                                                    "includePersonal" to true,
+                                                    "includeGoogle" to true,
+                                                ),
+                                            )
+                                        } else {
+                                            model.api.call(
+                                                "qiliUpdateOptions",
+                                                mapOf("includePersonal" to includePersonal, "includeGoogle" to includeGoogle),
+                                            )
+                                        }
+                                        model.calendarRevision++
+                                        back()
+                                    } catch (e: Exception) {
+                                        error = cleanError(e, if (connected) "保存失败" else "登录失败")
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                        ) { Text(if (connected) "保存" else "登录") }
+                    }
+                }
             }
-
+        },
+    ) { innerPadding ->
+        Column(
+            Modifier.fillMaxSize()
+                .padding(innerPadding),
+        ) {
             SingleChoiceSegmentedButtonRow(
-                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
             ) {
                 tabLabels.forEachIndexed { idx, label ->
                     SegmentedButton(
@@ -643,8 +758,9 @@ internal fun QiliSettingsDialog(
             }
 
             Column(
-                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (section) {
@@ -652,48 +768,59 @@ internal fun QiliSettingsDialog(
                         if (sources.isEmpty()) {
                             Text("当前没有可筛选的日历来源。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
-                            sources.forEach { src ->
-                                val visible = src.sourceId !in hiddenIds
-                                val dotColor = src.color?.takeIf { it != 0L }?.let { Color(it.toInt() or 0xFF000000.toInt()) }
-                                    ?: MaterialTheme.colorScheme.primary
-                                val idx = (seenNameIndex[src.displayName] ?: 0) + 1
-                                seenNameIndex[src.displayName] = idx
-                                val label = if ((dupNames[src.displayName] ?: 1) > 1) "${src.displayName} $idx" else src.displayName
-                                Row(
-                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !busy) {
-                                        model.run {
-                                            val next = model.api.call(
-                                                "qiliSetSourceHidden",
-                                                mapOf("sourceId" to src.sourceId, "hidden" to visible),
-                                            ).asMap()
-                                            status = next
-                                            onFilterChanged(next)
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                    sources.forEachIndexed { rowIdx, src ->
+                                        val visible = src.sourceId !in hiddenIds
+                                        val dotColor = src.color?.takeIf { it != 0L }?.let { Color(it.toInt() or 0xFF000000.toInt()) }
+                                            ?: MaterialTheme.colorScheme.primary
+                                        val idx = (seenNameIndex[src.displayName] ?: 0) + 1
+                                        seenNameIndex[src.displayName] = idx
+                                        val label = if ((dupNames[src.displayName] ?: 1) > 1) "${src.displayName} $idx" else src.displayName
+                                        Row(
+                                            Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(enabled = !busy) {
+                                                model.run {
+                                                    val next = model.api.call(
+                                                        "qiliSetSourceHidden",
+                                                        mapOf("sourceId" to src.sourceId, "hidden" to visible),
+                                                    ).asMap()
+                                                    status = next
+                                                    model.calendarRevision++
+                                                }
+                                            },
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(Modifier.size(10.dp).background(dotColor, CircleShape))
+                                            Spacer(Modifier.width(12.dp))
+                                            Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            Text("${src.eventCount}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Spacer(Modifier.width(12.dp))
+                                            Switch(checked = visible, onCheckedChange = null, enabled = !busy)
                                         }
-                                    },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(Modifier.size(10.dp).background(dotColor, CircleShape))
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Text("${src.eventCount}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Spacer(Modifier.width(12.dp))
-                                    Switch(checked = visible, onCheckedChange = null, enabled = !busy)
+                                        if (rowIdx < sources.lastIndex) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                     1 -> {
                         if (!connected) {
-                            HingeTextField(server, { server = it }, label = { Text("栖历服务器地址") }, placeholder = { Text("https://qili.example.com") }, maxLines = 1, enabled = !busy)
-                            HingeTextField(username, { username = it }, label = { Text("用户名") }, maxLines = 1, enabled = !busy)
-                            HingeTextField(password, { password = it }, label = { Text("密码") }, placeholder = { Text("网页密码或设备密码") }, maxLines = 1, enabled = !busy, visualTransformation = PasswordVisualTransformation())
+                            HingeTextField(server, { server = it }, Modifier.fillMaxWidth(), label = { Text("栖历服务器地址") }, placeholder = { Text("https://qili.example.com") }, maxLines = 1, enabled = !busy)
+                            HingeTextField(username, { username = it }, Modifier.fillMaxWidth(), label = { Text("用户名") }, maxLines = 1, enabled = !busy)
+                            HingeTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("密码") }, placeholder = { Text("网页密码或设备密码") }, maxLines = 1, enabled = !busy, visualTransformation = PasswordVisualTransformation())
                         } else {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainer,
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(status.text("username"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         val host = status.text("server").removePrefix("https://").trimEnd('/')
@@ -706,26 +833,35 @@ internal fun QiliSettingsDialog(
                                         Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     IconButton(enabled = !busy, onClick = {
-                                        onChanged()
-                                        notice = "正在同步…"
+                                        model.calendarRevision++
+                                        notice = "已触发同步"
                                     }) { HIcon("Symbols.sync_rounded", "立即同步", size = 22.dp) }
                                 }
                             }
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(enabled = !busy) { includePersonal = !includePersonal },
-                                verticalAlignment = Alignment.CenterVertically,
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("个人日历", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                                Switch(checked = includePersonal, onCheckedChange = null, enabled = !busy)
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(enabled = !busy) { includePersonal = !includePersonal },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("个人日历", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                                        Switch(checked = includePersonal, onCheckedChange = null, enabled = !busy)
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Row(
+                                        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(enabled = !busy) { includeGoogle = !includeGoogle },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("Google 订阅", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                                        Switch(checked = includeGoogle, onCheckedChange = null, enabled = !busy)
+                                    }
+                                }
                             }
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(enabled = !busy) { includeGoogle = !includeGoogle },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("Google 订阅", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                                Switch(checked = includeGoogle, onCheckedChange = null, enabled = !busy)
-                            }
-                            HorizontalDivider()
+                            Spacer(Modifier.height(4.dp))
                             Text("导入与备份", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 HingeOutlinedButton(
@@ -761,6 +897,7 @@ internal fun QiliSettingsDialog(
                             )
                             HingeTextField(
                                 webPassword, { webPassword = it },
+                                Modifier.fillMaxWidth(),
                                 label = { Text("栖历网页密码") },
                                 maxLines = 1, enabled = !busy,
                                 visualTransformation = PasswordVisualTransformation(),
@@ -773,14 +910,9 @@ internal fun QiliSettingsDialog(
                                     model.run {
                                         try {
                                             val data = model.api.call("qiliWebState", mapOf("password" to webPassword)).asMap()
-                                            val g = data["google"].asMap()
-                                            googleConnected = g["connected"] == true
-                                            googleLastSync = g.number("lastSyncMs")
-                                            googleError = g.text("error")
-                                            devices = data["devices"].asRows()
-                                            webLoaded = true
+                                            applyWebState(data)
                                         } catch (e: Exception) {
-                                            error = e.message.orEmpty()
+                                            error = cleanError(e, "读取管理状态失败，请检查网页密码")
                                         } finally {
                                             busy = false
                                         }
@@ -789,18 +921,35 @@ internal fun QiliSettingsDialog(
                             ) { Text("验证并读取") }
                         } else {
                             Text("Google 日历订阅", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (googleConnected) {
-                                val syncLabel = if (googleLastSync > 0L) {
-                                    "已订阅 · 上次同步 ${java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.CHINA).format(Date(googleLastSync))}"
-                                } else "已订阅"
-                                Text(syncLabel, style = MaterialTheme.typography.bodyMedium)
-                                if (googleError.isNotBlank()) Text(googleError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            } else {
-                                Text("未设置订阅", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (googleConnected) {
+                                        val syncLabel = if (googleLastSync > 0L) {
+                                            "已订阅 · 上次同步 ${java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.CHINA).format(Date(googleLastSync))}"
+                                        } else "已订阅"
+                                        Text(syncLabel, style = MaterialTheme.typography.bodyLarge)
+                                        Text(
+                                            "订阅网址已加密保存于栖历服务端，不会回传原网址。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (googleError.isNotBlank()) {
+                                            Text(googleError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                        }
+                                    } else {
+                                        Text("未设置订阅", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
                             }
                             HingeTextField(
                                 googleFeedUrl, { googleFeedUrl = it },
-                                label = { Text("Google iCal 网址（/basic.ics）") },
+                                Modifier.fillMaxWidth(),
+                                label = { Text(if (googleConnected) "更换订阅网址（/basic.ics）" else "Google iCal 网址（/basic.ics）") },
+                                placeholder = if (googleConnected) ({ Text("粘贴新的 Google iCal 网址以覆盖") }) else null,
                                 maxLines = 1, enabled = !busy,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -812,11 +961,16 @@ internal fun QiliSettingsDialog(
                                         model.run {
                                             try {
                                                 model.api.call("qiliGoogleAction", mapOf("password" to webPassword, "action" to "google", "url" to googleFeedUrl.trim()))
-                                                googleConnected = true
                                                 googleFeedUrl = ""
+                                                val refreshed = model.api.call("qiliWebState", mapOf("password" to webPassword)).asMap()
+                                                applyWebState(refreshed)
                                                 notice = "已保存并同步 Google 订阅"
-                                                onChanged()
-                                            } catch (e: Exception) { error = e.message.orEmpty() } finally { busy = false }
+                                                model.calendarRevision++
+                                            } catch (e: Exception) {
+                                                error = cleanError(e, "保存订阅失败")
+                                            } finally {
+                                                busy = false
+                                            }
                                         }
                                     },
                                 ) { Text("保存订阅", maxLines = 1) }
@@ -829,9 +983,15 @@ internal fun QiliSettingsDialog(
                                             model.run {
                                                 try {
                                                     model.api.call("qiliGoogleAction", mapOf("password" to webPassword, "action" to "refresh"))
+                                                    val refreshed = model.api.call("qiliWebState", mapOf("password" to webPassword)).asMap()
+                                                    applyWebState(refreshed)
                                                     notice = "已刷新 Google 订阅"
-                                                    onChanged()
-                                                } catch (e: Exception) { error = e.message.orEmpty() } finally { busy = false }
+                                                    model.calendarRevision++
+                                                } catch (e: Exception) {
+                                                    error = cleanError(e, "刷新订阅失败")
+                                                } finally {
+                                                    busy = false
+                                                }
                                             }
                                         },
                                     ) { Text("刷新", maxLines = 1) }
@@ -843,103 +1003,65 @@ internal fun QiliSettingsDialog(
                                             model.run {
                                                 try {
                                                     model.api.call("qiliGoogleAction", mapOf("password" to webPassword, "action" to "disconnect"))
-                                                    googleConnected = false
+                                                    val refreshed = model.api.call("qiliWebState", mapOf("password" to webPassword)).asMap()
+                                                    applyWebState(refreshed)
                                                     notice = "已取消订阅"
-                                                    onChanged()
-                                                } catch (e: Exception) { error = e.message.orEmpty() } finally { busy = false }
+                                                    model.calendarRevision++
+                                                } catch (e: Exception) {
+                                                    error = cleanError(e, "取消订阅失败")
+                                                } finally {
+                                                    busy = false
+                                                }
                                             }
                                         },
                                     ) { Text("取消", color = MaterialTheme.colorScheme.error, maxLines = 1) }
                                 }
                             }
-                            HorizontalDivider()
+                            Spacer(Modifier.height(4.dp))
                             Text("已授权设备", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (devices.isEmpty()) {
                                 Text("暂无设备密码记录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             } else {
-                                devices.forEach { d ->
-                                    val id = d.text("id")
-                                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(d.text("name"), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            val ts = d.number("createdMs")
-                                            if (ts > 0L) Text(java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA).format(Date(ts)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        TextButton(enabled = !busy, onClick = {
-                                            busy = true; error = ""; notice = ""
-                                            model.run {
-                                                try {
-                                                    model.api.call("qiliRevokeDevice", mapOf("password" to webPassword, "deviceId" to id))
-                                                    devices = devices.filterNot { it.text("id") == id }
-                                                    notice = "已撤销设备"
-                                                } catch (e: Exception) { error = e.message.orEmpty() } finally { busy = false }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                        devices.forEachIndexed { idx, d ->
+                                            val id = d.text("id")
+                                            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(d.text("name"), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    val ts = d.number("createdMs")
+                                                    if (ts > 0L) Text(java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA).format(Date(ts)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                TextButton(enabled = !busy, onClick = {
+                                                    busy = true; error = ""; notice = ""
+                                                    model.run {
+                                                        try {
+                                                            model.api.call("qiliRevokeDevice", mapOf("password" to webPassword, "deviceId" to id))
+                                                            devices = devices.filterNot { it.text("id") == id }
+                                                            notice = "已撤销设备"
+                                                        } catch (e: Exception) {
+                                                            error = cleanError(e, "撤销设备失败")
+                                                        } finally {
+                                                            busy = false
+                                                        }
+                                                    }
+                                                }) { Text("撤销", color = MaterialTheme.colorScheme.error) }
                                             }
-                                        }) { Text("撤销", color = MaterialTheme.colorScheme.error) }
+                                            if (idx < devices.lastIndex) {
+                                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-                if (notice.isNotEmpty()) Text(notice, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                if (busy) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-
-            // Symmetrical 2-button footer (kept clean across all tabs).
-            Row(
-                Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (connected) {
-                    HingeOutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        enabled = !busy,
-                        onClick = {
-                            model.run {
-                                model.api.call("qiliLogout")
-                                onChanged()
-                                close()
-                            }
-                        },
-                    ) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
-                } else {
-                    HingeOutlinedButton(modifier = Modifier.weight(1f), enabled = !busy, onClick = close) { Text("取消") }
-                }
-                HingeFilledButton(
-                    modifier = Modifier.weight(1f),
-                    enabled = !busy && (connected || (server.isNotBlank() && username.isNotBlank() && password.isNotEmpty())),
-                    onClick = {
-                        busy = true; error = ""
-                        model.run {
-                            try {
-                                if (!connected) {
-                                    model.api.call(
-                                        "qiliLogin",
-                                        mapOf(
-                                            "server" to server.trim(),
-                                            "username" to username.trim(),
-                                            "password" to password,
-                                            "includePersonal" to true,
-                                            "includeGoogle" to true,
-                                        ),
-                                    )
-                                } else {
-                                    model.api.call(
-                                        "qiliUpdateOptions",
-                                        mapOf("includePersonal" to includePersonal, "includeGoogle" to includeGoogle),
-                                    )
-                                }
-                                onChanged()
-                                close()
-                            } catch (e: Exception) {
-                                error = e.message.orEmpty()
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text(if (connected) "保存" else "登录") }
+                Spacer(Modifier.height(12.dp))
             }
         }
     }

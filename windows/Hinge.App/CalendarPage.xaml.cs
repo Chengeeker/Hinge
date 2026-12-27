@@ -378,7 +378,8 @@ public sealed partial class CalendarPage : Page
         _buildingGrid = true;
         try
         {
-            MonthTitle.Text = $"{_displayMonth:yyyy年M月}";
+            YearTitleText.Text = $"{_displayMonth.Year}年";
+            MonthTitleText.Text = $"{_displayMonth.Month}月";
             BuildWeekdayHeaders();
 
             MonthCellsGrid.Children.Clear();
@@ -1119,6 +1120,97 @@ public sealed partial class CalendarPage : Page
     {
         _displayMonth = _displayMonth.AddMonths(1);
         BuildCalendarGrid();
+    }
+
+    private void YearPickerButton_Click(object sender, RoutedEventArgs e)
+    {
+        var flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom };
+        var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6, Width = 240 };
+        for (var c = 0; c < 3; c++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        const int startYear = 1970;
+        const int endYear = 2100;
+        var rowCount = (endYear - startYear + 1 + 2) / 3;
+        for (var r = 0; r < rowCount; r++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        for (var y = startYear; y <= endYear; y++)
+        {
+            var year = y;
+            var idx = y - startYear;
+            var active = year == _displayMonth.Year;
+            var btn = new HandCursorButton
+            {
+                Content = $"{year}年",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                Padding = new Thickness(4, 8, 4, 8),
+                CornerRadius = new CornerRadius(10),
+                Style = (Style)Application.Current.Resources[active ? "HingeM3FilledButtonStyle" : "HingeM3TonalButtonStyle"],
+            };
+            btn.Click += (_, _) =>
+            {
+                _displayMonth = new DateTime(year, _displayMonth.Month, 1);
+                flyout.Hide();
+                BuildCalendarGrid();
+            };
+            Grid.SetRow(btn, idx / 3);
+            Grid.SetColumn(btn, idx % 3);
+            grid.Children.Add(btn);
+        }
+
+        var scroller = new ScrollViewer
+        {
+            Content = grid,
+            MaxHeight = 260,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+        scroller.Loaded += (_, _) =>
+        {
+            var row = Math.Max(0, (_displayMonth.Year - startYear) / 3 - 2);
+            scroller.ChangeView(null, row * 44, null, disableAnimation: true);
+        };
+        flyout.Content = scroller;
+        flyout.ShowAt(YearPickerButton);
+    }
+
+    private void MonthPickerButton_Click(object sender, RoutedEventArgs e)
+    {
+        var flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom };
+        var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6, Width = 228 };
+        for (var c = 0; c < 3; c++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var r = 0; r < 4; r++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        for (var m = 1; m <= 12; m++)
+        {
+            var month = m;
+            var active = month == _displayMonth.Month;
+            var btn = new HandCursorButton
+            {
+                Content = $"{month}月",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                Padding = new Thickness(4, 10, 4, 10),
+                CornerRadius = new CornerRadius(10),
+                Style = (Style)Application.Current.Resources[active ? "HingeM3FilledButtonStyle" : "HingeM3TonalButtonStyle"],
+            };
+            btn.Click += (_, _) =>
+            {
+                _displayMonth = new DateTime(_displayMonth.Year, month, 1);
+                flyout.Hide();
+                BuildCalendarGrid();
+            };
+            Grid.SetRow(btn, (m - 1) / 3);
+            Grid.SetColumn(btn, (m - 1) % 3);
+            grid.Children.Add(btn);
+        }
+
+        flyout.Content = grid;
+        flyout.ShowAt(MonthPickerButton);
     }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)

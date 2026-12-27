@@ -6,6 +6,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -51,7 +55,7 @@ import kotlin.math.roundToInt
     }
 }
 
-@Composable fun OriginalCalendar(model:HingeModel) {
+@Composable fun OriginalCalendar(model:HingeModel, onOpenManage: () -> Unit = {}) {
     var phoneRows by remember { mutableStateOf<List<Map<String,Any?>>>(emptyList()) }
     var qiliRows by remember { mutableStateOf<List<Map<String,Any?>>>(emptyList()) }
     var qiliStatus by remember { mutableStateOf<Map<String,Any?>>(emptyMap()) }
@@ -61,7 +65,8 @@ import kotlin.math.roundToInt
     var month by remember { mutableStateOf(YearMonth.now()) }
     var loading by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf("") }
-    var showQiliDialog by remember { mutableStateOf(false) }
+    var showYearPicker by remember { mutableStateOf(false) }
+    var showMonthPicker by remember { mutableStateOf(false) }
     var showEditor by remember { mutableStateOf(false) }
     var editingEvent by remember { mutableStateOf<UnifiedCalendarEvent?>(null) }
     var inspectedEvent by remember { mutableStateOf<UnifiedCalendarEvent?>(null) }
@@ -80,7 +85,7 @@ import kotlin.math.roundToInt
         if (cachedPhone.isNotEmpty() && phoneRows.isEmpty()) phoneRows = cachedPhone
     }
 
-    LaunchedEffect(revision, model.foreground) {
+    LaunchedEffect(revision, model.calendarRevision, model.foreground) {
         loading = true
         failure = ""
         val errs = mutableListOf<String>()
@@ -138,6 +143,9 @@ import kotlin.math.roundToInt
     val mergedResult = remember(qiliRows, phoneRows, hiddenSourceIds) {
         val combined = (qiliRows + phoneRows).map(UnifiedCalendarEvent::fromMap)
         CalendarEventDeduplicator.merge(combined, hiddenSourceIds)
+    }
+    LaunchedEffect(mergedResult.sources) {
+        model.calendarSources = mergedResult.sources
     }
     val filteredEvents = remember(mergedResult, searchQuery) {
         val q = searchQuery.trim()
@@ -255,7 +263,7 @@ import kotlin.math.roundToInt
                 if (qiliEnabled || allowed == true) {
                     IconButton(onClick = { editingEvent = null; showEditor = true }) { HIcon("Symbols.add_rounded", "新建日程") }
                 }
-                IconButton(onClick = { showQiliDialog = true }) { HIcon("Symbols.tune_rounded", "日历管理") }
+                IconButton(onClick = onOpenManage) { HIcon("Symbols.tune_rounded", "日历管理") }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -302,7 +310,32 @@ import kotlin.math.roundToInt
                 OriginalCard {
                     Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("${month.year}年${month.monthValue}月", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showYearPicker = true }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                ) {
+                                    Text("${month.year}年", style = MaterialTheme.typography.titleLarge)
+                                    HIcon("Symbols.arrow_drop_down_rounded", "选择年份", size = 18.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showMonthPicker = true }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                ) {
+                                    Text("${month.monthValue}月", style = MaterialTheme.typography.titleLarge)
+                                    HIcon("Symbols.arrow_drop_down_rounded", "选择月份", size = 18.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                             IconButton(onClick = { month = month.minusMonths(1) }) { HIcon("Symbols.chevron_left_rounded", "上个月") }
                             IconButton(onClick = { selected = LocalDate.now(); month = YearMonth.from(selected) }) { HIcon("Symbols.today_rounded", "回到今天") }
                             IconButton(onClick = { month = month.plusMonths(1) }) { HIcon("Symbols.chevron_right_rounded", "下个月") }
@@ -372,18 +405,81 @@ import kotlin.math.roundToInt
             close = { inspectedEvent = null },
         )
     }
-    if (showQiliDialog) {
-        QiliSettingsDialog(
-            model = model,
-            sources = mergedResult.sources,
-            onChanged = {
-                model.run {
-                    qiliStatus = model.api.call("qiliStatus").asMap()
-                    revision++
+    if (showYearPicker) {
+        val years = remember { (1970..2100).toList() }
+        val targetIndex = (month.year - 1970 - 6).coerceIn(0, years.lastIndex)
+        val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = targetIndex)
+        HingeAlertDialog(
+            onDismissRequest = { showYearPicker = false },
+            title = { Text("选择年份") },
+            text = {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    state = gridState,
+                    modifier = Modifier.fillMaxWidth().height(260.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(years) { y ->
+                        val active = y == month.year
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(12.dp)).clickable {
+                                month = YearMonth.of(y, month.monthValue)
+                                showYearPicker = false
+                            },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    "${y}年",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (active) FontWeight.W600 else FontWeight.W400,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
                 }
             },
-            onFilterChanged = { updatedStatus -> qiliStatus = updatedStatus },
-        ) { showQiliDialog = false }
+            confirmButton = { TextButton(onClick = { showYearPicker = false }) { Text("关闭") } },
+        )
+    }
+    if (showMonthPicker) {
+        HingeAlertDialog(
+            onDismissRequest = { showMonthPicker = false },
+            title = { Text("${month.year}年 · 选择月份") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    repeat(4) { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            repeat(3) { col ->
+                                val m = row * 3 + col + 1
+                                val active = m == month.monthValue
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp)).clickable {
+                                        month = YearMonth.of(month.year, m)
+                                        showMonthPicker = false
+                                    },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            "${m}月",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (active) FontWeight.W600 else FontWeight.W400,
+                                            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showMonthPicker = false }) { Text("关闭") } },
+        )
     }
     if (showEditor) {
         CalendarEventEditorSheet(

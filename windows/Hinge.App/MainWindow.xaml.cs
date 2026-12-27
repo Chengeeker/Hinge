@@ -1383,6 +1383,16 @@ public sealed partial class MainWindow : Window
         page.CleanDeviceHistory.Click += CleanDeviceHistory_Click;
         page.WirelessAdbHost.Text = ReadUserSetting(WirelessAdbHostSettingName) as string ?? string.Empty;
         page.WirelessAdbConnectPort.Text = ReadUserSetting(WirelessAdbConnectPortSettingName) as string ?? string.Empty;
+        page.WirelessAdbHost.LostFocus += (_, _) =>
+        {
+            if (page.WirelessAdbHost.Text.Trim() is { Length: > 0 } editedHost)
+                SaveWirelessAdbEndpoint(editedHost, page.WirelessAdbConnectPort.Text.Trim());
+        };
+        page.WirelessAdbConnectPort.LostFocus += (_, _) =>
+        {
+            if (page.WirelessAdbConnectPort.Text.Trim() is { Length: > 0 } editedPort)
+                SaveWirelessAdbEndpoint(page.WirelessAdbHost.Text.Trim(), editedPort);
+        };
         RefreshScopedWirelessAdbSettings();
         page.SetWirelessAdbStatus(_wirelessAdbConnectionStatus);
         page.SetWirelessAdbClipboardStatus(_wirelessAdbClipboardStatus);
@@ -1649,9 +1659,9 @@ public sealed partial class MainWindow : Window
                 page.WirelessAdbHost.Text = host;
             }
             page.WirelessAdbConnectPort.Text = port;
+            SaveWirelessAdbEndpoint(host, port);
             if (FindTrustedAndroidDeviceId(host) is { } hingeDeviceId)
             {
-                if (port.Length > 0) RememberDeviceAdbEndpoint(host, port);
                 if (_deviceWorkspace.IsSelected(hingeDeviceId) &&
                     page.WirelessAdbClipboardSync.IsOn &&
                     !AdbProcessGate.Shared.SessionEnding)
@@ -1661,6 +1671,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
+            SaveWirelessAdbEndpoint(pairing.Host, string.Empty);
             page.SetWirelessAdbPairResult(result.Message);
         }
         if (_wirelessAdbConnectionManager is { } manager) manager.NotifyNetworkChanged();
@@ -1680,11 +1691,16 @@ public sealed partial class MainWindow : Window
         try
         {
             SetWirelessAdbConnectionStatus("正在连接或重新建立无线 ADB 连接…");
-            await WirelessAdbClient.ConnectAsync(host, port, CancellationToken.None,
+            var connectedEndpoint = await WirelessAdbClient.ConnectAsync(host, port, CancellationToken.None,
                 GetWirelessAdbTrustedHosts(), WirelessAdbClient.LoadHingeDeviceId(), reconnectExisting: true);
-            page.WirelessAdbHost.Text = ReadUserSetting(WirelessAdbHostSettingName) as string ?? host;
-            page.WirelessAdbConnectPort.Text = ReadUserSetting(WirelessAdbConnectPortSettingName) as string ?? port;
-            SaveWirelessAdbEndpoint(page.WirelessAdbHost.Text, page.WirelessAdbConnectPort.Text);
+            if (WirelessAdbClient.TryParseEndpoint(connectedEndpoint, out var resolvedHost, out var resolvedPort))
+            {
+                host = resolvedHost;
+                port = resolvedPort.ToString();
+            }
+            page.WirelessAdbHost.Text = host;
+            page.WirelessAdbConnectPort.Text = port;
+            SaveWirelessAdbEndpoint(host, port);
             SetWirelessAdbConnectionStatus("无线 ADB 已连接；主机密钥由 Android Platform-Tools 保存。");
             StartWirelessAdbConnectionManager();
             _wirelessAdbConnectionManager?.NotifyNetworkChanged();

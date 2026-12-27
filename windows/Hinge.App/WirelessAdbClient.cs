@@ -725,7 +725,7 @@ internal static partial class WirelessAdbClient
         catch (ArgumentException) { return null; }
     }
 
-    private static bool TryParseEndpoint(string value, out string host, out int port)
+    internal static bool TryParseEndpoint(string value, out string host, out int port)
     {
         host = string.Empty;
         port = 0;

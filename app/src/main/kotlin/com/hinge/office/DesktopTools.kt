@@ -25,7 +25,7 @@ class DesktopOptions {
     var opacity by mutableFloatStateOf(.55f);var presetPicker by mutableStateOf(false);var gamePreferences by mutableStateOf(false)
     var gameHaptics by mutableStateOf(true)
     var naturalScroll by mutableStateOf(true)
-    var dragVisual by mutableStateOf(DesktopDragVisual.Idle)
+    internal var dragVisual by mutableStateOf(DesktopDragVisual.Idle)
     var systemPending by mutableStateOf(false)
     var streamProfile by mutableStateOf("host")
     var streamAudio by mutableStateOf(false)

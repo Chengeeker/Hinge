@@ -337,7 +337,7 @@ private class GestureSurface(context:android.content.Context,private val remote:
     var onDragVisualChanged:(DesktopDragVisual)->Unit={}
     private val touchpad=TouchpadGesture({x,y->remote.input(Wire.input(1,x=x,y=y))},{remote.input(Wire.input(6,wheel=it))},{remote.input(Wire.input(4,it))},{remote.key(-1,it)})
     private var pendingArmRunnable:Runnable?=null
-    private val desktopController=DesktopGestureController(object:DesktopGestureCallbacks{
+    private val desktopController: DesktopGestureController = DesktopGestureController(object:DesktopGestureCallbacks{
         override fun moveRelative(dx:Int,dy:Int){remote.input(Wire.input(1,flags=4,x=dx,y=dy))}
         override fun moveAbsolute(screenX:Float,screenY:Float)=absolute(screenX,screenY)
         override fun click(button:Int){remote.input(Wire.input(4,button))}

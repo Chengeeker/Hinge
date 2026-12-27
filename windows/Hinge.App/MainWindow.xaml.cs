@@ -2576,7 +2576,7 @@ public sealed partial class MainWindow : Window
                 Style = (Style)Application.Current.Resources["HingeM3BodyVariantStyle"]
             });
             var row1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            var copyBundleBtn = new Button { Content = "复制手机导入包", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+            var copyBundleBtn = new Button { Content = "复制手机导入包", Style = (Style)Application.Current.Resources["HingeM3FilledButtonStyle"] };
             copyBundleBtn.Click += (_, _) => CopyText(setupBundle, "已复制手机导入包（含临时部署 Token）。请在手机端粘贴导入后及时清空剪贴板。");
             var copyEndpointBtn = new Button { Content = "复制地址" };
             copyEndpointBtn.Click += (_, _) => CopyText(deployed.Endpoint, "已复制 Relay 服务地址。");

@@ -651,66 +651,336 @@ import kotlin.math.roundToInt
     }
 }
 
-@Composable fun OriginalPhotos(model:HingeModel) {
-    var albums by remember{mutableStateOf<List<Map<String,Any?>>>(emptyList())}
-    var photos by remember{mutableStateOf<List<Map<String,Any?>>>(emptyList())}
-    var album by remember{mutableStateOf<Map<String,Any?>?>(null)}
-    var allowed by remember{mutableStateOf<Boolean?>(null)}
-    var total by remember{mutableIntStateOf(0)};var revision by remember{mutableIntStateOf(0)}
-    var loading by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")}
-    var preview by remember{mutableStateOf<Map<String,Any?>?>(null)}
-    val scroll=rememberScrollState()
-    var generation by remember{mutableIntStateOf(0)}
-    suspend fun load(reset:Boolean){
-        if(loading&&!reset)return
-        val request=++generation;val target=album
-        loading=true;error=""
-        if(reset){photos=emptyList();total=0}
-        try{
-            val permission=model.api.call("hasPhotosPermission")==true
-            if(request!=generation)return
-            allowed=permission
-            if(permission){
-                if(target==null){val result=model.api.call("photoAlbums").asRows();if(request==generation)albums=result}
-                else{val page=model.api.call("photosPage",mapOf("albumId" to target.text("id"),"offset" to if(reset)0 else photos.size,"limit" to 100)).asMap();if(request==generation){photos=((if(reset)emptyList()else photos)+page["items"].asRows()).distinctBy{it.text("uri")};total=page.number("total").toInt()}}
-            }
-        }catch(e:CancellationException){throw e}catch(e:Exception){if(request==generation)error=e.message.orEmpty()}finally{if(request==generation)loading=false}
+@Composable fun OriginalPhotos(
+    model: HingeModel,
+    album: Map<String, Any?>? = null,
+    searchQuery: String = "",
+    onAlbumChange: (Map<String, Any?>?) -> Unit = {},
+    onCloseSearch: () -> Unit = {},
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var albums by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
+    var photos by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
+    var allowed by remember { mutableStateOf<Boolean?>(null) }
+    var total by remember { mutableIntStateOf(0) }
+    var revision by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var galleryIndex by remember { mutableStateOf<Int?>(null) }
+    var galleryOriginIndex by remember { mutableIntStateOf(-1) }
+    var pendingDelete by remember { mutableStateOf<Map<String, Any?>?>(null) }
+    val scroll = rememberScrollState()
+    var generation by remember { mutableIntStateOf(0) }
+    val favoritesPrefs = remember(context) { context.getSharedPreferences("hinge_photo_favorites", android.content.Context.MODE_PRIVATE) }
+    var favoriteUris by remember(favoritesPrefs) {
+        mutableStateOf(favoritesPrefs.getStringSet("uris", emptySet()).orEmpty().toSet())
     }
-    LaunchedEffect(album,revision,model.foreground){scroll.scrollTo(0);load(true)}
-    LaunchedEffect(album){snapshotFlow{album!=null&&photos.size<total&&!loading&&scroll.maxValue-scroll.value<900}.distinctUntilChanged().collect{if(it)load(false)}}
-    BackHandler(album!=null){album=null}
+    val origins = remember { mutableStateMapOf<Int, dev.chengeeker.lucent.review.GalleryOrigin>() }
+
+    val deleteLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            galleryIndex = null
+            revision++
+        }
+    }
+
+    suspend fun load(reset: Boolean) {
+        if (loading && !reset) return
+        val request = ++generation
+        val target = album
+        val q = searchQuery.trim()
+        loading = true
+        error = ""
+        if (reset) {
+            photos = emptyList()
+            total = 0
+            origins.clear()
+        }
+        try {
+            val permission = model.api.call("hasPhotosPermission") == true
+            if (request != generation) return
+            allowed = permission
+            if (permission) {
+                if (target == null) {
+                    val result = model.api.call("photoAlbums").asRows()
+                    if (request == generation) albums = result
+                } else {
+                    val args = mutableMapOf<String, Any?>(
+                        "albumId" to target.text("id"),
+                        "offset" to if (reset) 0 else photos.size,
+                        "limit" to 100,
+                    )
+                    if (q.isNotEmpty()) args["query"] = q
+                    val page = model.api.call("photosPage", args).asMap()
+                    if (request == generation) {
+                        photos = ((if (reset) emptyList() else photos) + page["items"].asRows()).distinctBy { it.text("uri") }
+                        total = page.number("total").toInt()
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (request == generation) error = e.message.orEmpty()
+        } finally {
+            if (request == generation) loading = false
+        }
+    }
+
+    LaunchedEffect(album, searchQuery, revision, model.foreground) {
+        if (album == null || searchQuery.isNotEmpty()) scroll.scrollTo(0)
+        load(true)
+    }
+    LaunchedEffect(album, searchQuery) {
+        snapshotFlow { album != null && photos.size < total && !loading && scroll.maxValue - scroll.value < 900 }
+            .distinctUntilChanged().collect { if (it) load(false) }
+    }
+    BackHandler(enabled = galleryIndex == null && (searchQuery.isNotEmpty() || album != null)) {
+        if (searchQuery.isNotEmpty()) onCloseSearch() else onAlbumChange(null)
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val available=minOf(maxWidth.value-32,1180f)
-        val density=androidx.compose.ui.platform.LocalDensity.current
-        val safeBottom=with(density){WindowInsets.navigationBars.getBottom(this).toDp()}
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(start=((maxWidth.value-available)/2).dp,end=((maxWidth.value-available)/2).dp,top=8.dp,bottom=if(model.settings["floatingCapsuleNavigation"]==true)136.dp+safeBottom else 32.dp)) {
-            Row(verticalAlignment=Alignment.CenterVertically){if(album!=null)IconButton(onClick={album=null}){HIcon("Symbols.arrow_back_rounded","返回相册集")};Column(Modifier.weight(1f)){OriginalSection(album?.text("name")?:"相册集",if(album==null)"先选择相册，再查看其中的图片；不会默认铺开全部照片" else "共 ${album!!.number("count")} 张图片")}}
-            Spacer(Modifier.height(12.dp))
-            if(allowed==false)PermissionCard(model,"Symbols.photo_library_rounded","需要照片读取权限","只读取图片列表和缩略图，不会上传照片。","requestPhotosPermission"){revision++}
-            if(error.isNotEmpty())OriginalError("读取相册失败",error)
-            if(allowed!=false){
-                val data=if(album==null)albums else photos
-                if(data.isEmpty()&&!loading)OriginalEmpty(if(album==null)"Symbols.photo_library_rounded" else "Symbols.photo_rounded",if(album==null)"暂无相册集" else "相册为空",if(album==null)"手机媒体库中没有可读取的图片或相册。" else "这个相册中暂时没有可读取的图片。")
-                else if(album==null){
-                    val columns=ceil(available/(280+12)).toInt().coerceAtLeast(1)
-                    albums.chunked(columns).forEach{group->Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                        group.forEach{entry->Surface(Modifier.weight(1f).height(250.dp).clickable{album=entry},shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer){Column{
-                            PhotoImage(model,entry.text("coverUri"),Modifier.fillMaxWidth().weight(1f),albumCover=true);Row(Modifier.padding(start=14.dp,top=10.dp,end=14.dp,bottom=12.dp),verticalAlignment=Alignment.CenterVertically){Text(entry.text("name"),Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium);Spacer(Modifier.width(8.dp));Text("${entry.number("count")} 张")}
-                        }}};repeat(columns-group.size){Spacer(Modifier.weight(1f))}
-                    };Spacer(Modifier.height(12.dp))}
-                }else{
-                    val count=if(available<520)2 else (available/240).roundToInt().coerceIn(2,5)
-                    val width=(available-12*(count-1))/count;val heights=FloatArray(count);val columns=List(count){mutableListOf<Map<String,Any?>>()} 
-                    fun ratio(row:Map<String,Any?>)=if(row.number("width")>0&&row.number("height")>0)(row.number("width").toFloat()/row.number("height")).coerceIn(.72f,1.55f) else 1.15f
-                    photos.forEach{row->val target=heights.indices.minBy{heights[it]};columns[target].add(row);heights[target]+=width/ratio(row)+70}
-                    Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){columns.forEach{column->Column(Modifier.weight(1f)){column.forEach{row->
-                        Surface(Modifier.fillMaxWidth().clickable{preview=row},shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer){Column{PhotoImage(model,row.text("uri"),Modifier.fillMaxWidth().height((width/ratio(row)).dp));Text(row.text("name"),Modifier.padding(start=12.dp,top=8.dp,end=12.dp,bottom=10.dp),maxLines=1,overflow=TextOverflow.Ellipsis)}}
-                    }}}}
+        val available = minOf(maxWidth.value - 32, 1180f).coerceAtLeast(160f)
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val safeBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(scroll).padding(
+                start = ((maxWidth.value - available) / 2).dp,
+                end = ((maxWidth.value - available) / 2).dp,
+                top = 8.dp,
+                bottom = if (model.settings["floatingCapsuleNavigation"] == true && album == null) 136.dp + safeBottom else 24.dp + safeBottom,
+            ),
+        ) {
+            if (allowed == false) PermissionCard(model, "Symbols.photo_library_rounded", "需要照片读取权限", "只读取图片，不会上传。", "requestPhotosPermission") { revision++ }
+            if (error.isNotEmpty()) OriginalError("读取相册失败", error)
+            if (allowed != false) {
+                val data = if (album == null) albums else photos
+                if (data.isEmpty() && !loading) {
+                    OriginalEmpty(
+                        if (album == null) "Symbols.photo_library_rounded" else "Symbols.photo_rounded",
+                        if (album == null) "暂无相册" else if (searchQuery.isNotBlank()) "未找到匹配图片" else "相册为空",
+                        "",
+                    )
+                } else if (album == null) {
+                    val columns = ceil(available / (280 + 12)).toInt().coerceAtLeast(1)
+                    albums.chunked(columns).forEach { group ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            group.forEach { entry ->
+                                Surface(
+                                    Modifier.weight(1f).height(236.dp).clickable { onAlbumChange(entry) },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                ) {
+                                    Column {
+                                        coil.compose.AsyncImage(
+                                            model = entry.text("coverUri"),
+                                            contentDescription = entry.text("name"),
+                                            modifier = Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                            contentScale = ContentScale.Crop,
+                                        )
+                                        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(entry.text("name"), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("${entry.number("count")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                            repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+                } else {
+                    // Clean masonry photo grid matching Lucent Player: pure rounded images, NO filenames!
+                    val spacing = 6f
+                    val count = if (available < 520) 2 else (available / 190).roundToInt().coerceIn(2, 5)
+                    val width = (available - spacing * (count - 1)) / count
+                    val heights = FloatArray(count)
+                    val columns = List(count) { mutableListOf<Pair<Int, Map<String, Any?>>>() }
+                    fun ratio(row: Map<String, Any?>) = if (row.number("width") > 0 && row.number("height") > 0) {
+                        (row.number("width").toFloat() / row.number("height")).coerceIn(.62f, 1.65f)
+                    } else 1f
+                    photos.forEachIndexed { index, row ->
+                        val target = heights.indices.minBy { heights[it] }
+                        columns[target].add(index to row)
+                        heights[target] += width / ratio(row) + spacing
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(spacing.dp)) {
+                        columns.forEach { column ->
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.dp)) {
+                                column.forEach { (index, row) ->
+                                    val uri = row.text("uri")
+                                    val origin = remember(uri) { dev.chengeeker.lucent.review.GalleryOrigin(corner = 10.dp) }
+                                    DisposableEffect(index, origin) {
+                                        origins[index] = origin
+                                        onDispose { if (origins[index] === origin) origins.remove(index) }
+                                    }
+                                    val request = remember(context, uri) {
+                                        coil.request.ImageRequest.Builder(context)
+                                            .data(uri)
+                                            .allowHardware(false)
+                                            .crossfade(true)
+                                            .build()
+                                    }
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height((width / ratio(row)).dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                            .onGloballyPositioned { coords -> origin.coordinates = coords }
+                                            .clickable {
+                                                galleryOriginIndex = index
+                                                galleryIndex = index
+                                            },
+                                    ) {
+                                        coil.compose.AsyncImage(
+                                            model = request,
+                                            contentDescription = row.text("name"),
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop,
+                                            onSuccess = { state ->
+                                                (state.result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { bmp ->
+                                                    origin.bitmap = bmp
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (loading) HingeLinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
             }
         }
     }
-    preview?.let{photo->PhotoPreview(model,photo){preview=null}}
+
+    // 1:1 Lucent Player photo viewer (ReviewGallery + GalleryQuickActions + GalleryPhotoMenu + HingePhotoProperties).
+    val currentGalleryIndex = galleryIndex
+    if (currentGalleryIndex != null && photos.isNotEmpty()) {
+        val mediaList = remember(photos) {
+            photos.map { row ->
+                val uri = row.text("uri")
+                val name = row.text("name")
+                val w = row.number("width").toInt()
+                val h = row.number("height").toInt()
+                dev.chengeeker.lucent.review.GalleryMedia(
+                    url = uri,
+                    preview = uri,
+                    width = w,
+                    height = h,
+                    long = w > 0 && h.toFloat() / w > 2f,
+                    gif = name.endsWith(".gif", ignoreCase = true),
+                    description = name,
+                    sourceVersion = row.number("dateModified").toString(),
+                )
+            }
+        }
+        val lucentStyle = remember(model.settings["useLiquidGlass"]) {
+            dev.chengeeker.lucent.LucentStyle(
+                glass = model.settings["useLiquidGlass"] == true,
+                translucent = false,
+                motion = true,
+                haptics = true,
+            )
+        }
+        CompositionLocalProvider(
+            dev.chengeeker.lucent.LocalLucentStyle provides lucentStyle,
+            dev.chengeeker.lucent.review.LocalReviewHapticsEnabled provides { true },
+        ) {
+            dev.chengeeker.lucent.review.ReviewGallery(
+                media = mediaList,
+                start = currentGalleryIndex.coerceIn(mediaList.indices),
+                sources = origins,
+                onClose = { galleryIndex = null },
+                photoMenu = { photo ->
+                    val uri = photo.url
+                    listOf(
+                        dev.chengeeker.lucent.review.GalleryPhotoMenuItem("通过 Hinge 发送") {
+                            model.phone.prepare(listOf(android.net.Uri.parse(uri)), external = false)
+                            galleryIndex = null
+                        },
+                        dev.chengeeker.lucent.review.GalleryPhotoMenuItem("用其他应用打开") {
+                            runCatching {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                    setDataAndType(android.net.Uri.parse(uri), "image/*")
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(intent)
+                            }
+                        },
+                    )
+                },
+                photoDetails = { photo, listState ->
+                    val row = remember(photo.url, photos) { photos.firstOrNull { it.text("uri") == photo.url } }
+                    if (row != null) {
+                        HingePhotoProperties(row, album?.text("name").orEmpty(), Modifier.fillMaxSize(), listState = listState)
+                    }
+                },
+                photoActions = { photo ->
+                    val row = photos.firstOrNull { it.text("uri") == photo.url }
+                    if (row != null) {
+                        val uri = row.text("uri")
+                        val fav = uri in favoriteUris
+                        dev.chengeeker.lucent.review.GalleryPhotoActions(
+                            favorite = fav,
+                            share = {
+                                runCatching {
+                                    val parsed = android.net.Uri.parse(uri)
+                                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = row.text("mimeType").ifBlank { "image/*" }
+                                        putExtra(android.content.Intent.EXTRA_STREAM, parsed)
+                                        clipData = android.content.ClipData.newUri(context.contentResolver, row.text("name"), parsed)
+                                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(android.content.Intent.createChooser(send, null))
+                                }
+                            },
+                            toggleFavorite = {
+                                val next = if (fav) favoriteUris - uri else favoriteUris + uri
+                                favoriteUris = next
+                                favoritesPrefs.edit().putStringSet("uris", next).apply()
+                            },
+                            delete = {
+                                pendingDelete = row
+                            },
+                        )
+                    } else null
+                },
+            )
+        }
+    }
+
+    pendingDelete?.let { target ->
+        val uri = android.net.Uri.parse(target.text("uri"))
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            LaunchedEffect(target) {
+                runCatching {
+                    val sender = android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
+                    deleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build())
+                }
+                pendingDelete = null
+            }
+        } else {
+            HingeAlertDialog(
+                onDismissRequest = { pendingDelete = null },
+                title = { Text("删除照片？") },
+                text = { Text(target.text("name")) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        runCatching { context.contentResolver.delete(uri, null, null) }
+                        pendingDelete = null
+                        galleryIndex = null
+                        revision++
+                    }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } },
+            )
+        }
+    }
 }
 
 @Composable fun PhotoPreview(model:HingeModel,photo:Map<String,Any?>,dismiss:()->Unit){

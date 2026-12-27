@@ -309,7 +309,7 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     }
     val noteSummary = remember(notes) {
         notes?.let { all ->
-            if (all.isEmpty()) "随手记录想法，整理清单"
+            if (all.isEmpty()) null
             else buildList {
                 add("${all.size} 篇笔记")
                 val books = all.notebooks().size
@@ -325,12 +325,12 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
             val overdue = openTasks.count { it.dueDate()?.isBefore(today) == true }
             val due = openTasks.count { it.dueDate() == today }
             when {
-                all.isEmpty() -> "安排日期，拆分步骤"
-                openTasks.isEmpty() -> "${all.size} 项待办都已完成"
+                all.isEmpty() -> null
+                openTasks.isEmpty() -> "${all.size} 项已完成"
                 else -> buildList {
                     if (overdue > 0) add("逾期 $overdue")
                     if (due > 0) add("今天 $due")
-                    add("共 ${openTasks.size} 项未完成")
+                    add("${openTasks.size} 项未完成")
                 }.joinToString(" · ")
             }
         }
@@ -344,9 +344,9 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         }
         Spacer(Modifier.height(16.dp))
         OriginalCard {
-            listOf(Triple("日历", if (qiliConnected) "$events 项日程 · 已接入栖历" else "$events 项手机日程", "calendar_month"),
-                Triple("相册", "$albums 个相册集，按最新照片显示封面", "photo_library"),
-                Triple("通知历史", "收集手机应用通知，支持按时间和应用筛选", "notifications")
+            listOf(Triple("日历", if (events > 0) "$events 条日程" else null, "calendar_month"),
+                Triple("相册", if (albums > 0) "$albums 个相册" else null, "photo_library"),
+                Triple("通知历史", null, "notifications")
             ).forEach { (title, subtitle, icon) ->
                 OriginalRow(title, subtitle, "Symbols.${icon}_rounded", action = { open(title) },
                     titleStyle = MaterialTheme.typography.bodyLarge, endPadding = 16.dp)

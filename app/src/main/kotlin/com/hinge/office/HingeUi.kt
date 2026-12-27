@@ -25,6 +25,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -117,6 +119,9 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     var layer by remember { mutableIntStateOf(0) }
     var tabDirection by remember { mutableIntStateOf(1) }
     var noteAction by remember { mutableIntStateOf(0) }
+    var photoAlbum by remember { mutableStateOf<Map<String, Any?>?>(null) }
+    var photoSearchOpen by remember { mutableStateOf(false) }
+    var photoSearchQuery by remember { mutableStateOf("") }
     val noteList = rememberSaveable(saver = WorkspaceListState.Saver) { WorkspaceListState() }
     val taskList = rememberSaveable(saver = WorkspaceListState.Saver) { WorkspaceListState() }
     val workspace = remember(model, noteList, taskList) { WorkspaceSession(model, noteList, taskList) }
@@ -328,7 +333,20 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                     "笔记", "待办" -> OriginalNotes(model, target.page == "待办", noteAction, workspace,
                                         floating, active = target.page == basePage)
                                     "日历" -> OriginalCalendar(model)
-                                    "相册" -> OriginalPhotos(model)
+                                    "相册" -> OriginalPhotos(
+                                        model = model,
+                                        album = photoAlbum,
+                                        searchQuery = photoSearchQuery,
+                                        onAlbumChange = { next ->
+                                            photoAlbum = next
+                                            photoSearchOpen = false
+                                            photoSearchQuery = ""
+                                        },
+                                        onCloseSearch = {
+                                            photoSearchOpen = false
+                                            photoSearchQuery = ""
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -350,12 +368,71 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
         Box(if (workspace.editing != null) detail.clearAndSetSemantics {} else detail) {
             HingeRouteOverlay(routeTransition, rtl, reducedMotion) { route, active ->
                 if (route in embeddedPages) {
+                    val activeAlbumName = if (route == "相册") photoAlbum?.text("name").orEmpty() else ""
+                    val handleBack: () -> Unit = {
+                        when {
+                            route == "相册" && photoSearchOpen -> {
+                                photoSearchOpen = false
+                                photoSearchQuery = ""
+                            }
+                            route == "相册" && photoAlbum != null -> {
+                                photoAlbum = null
+                                photoSearchOpen = false
+                                photoSearchQuery = ""
+                            }
+                            else -> dismiss(route)
+                        }
+                    }
                     Scaffold(topBar = {
-                        HingePageBar(route, { dismiss(route) }) {
-                            if (route == "笔记" || route == "待办") {
-                                IconButton(onClick = { noteAction++ }) { HIcon("Symbols.add_rounded", "新建$route") }
-                            } else if (route == "已连接的机型" || route == "连接设备") {
-                                IconButton(onClick = { model.refreshDiscovery() }) { HIcon("Symbols.refresh_rounded", "刷新设备发现") }
+                        if (route == "相册" && photoAlbum != null && photoSearchOpen) {
+                            TopAppBar(
+                                expandedHeight = 56.dp,
+                                navigationIcon = {
+                                    IconButton(onClick = {
+                                        photoSearchOpen = false
+                                        photoSearchQuery = ""
+                                    }) { HIcon("Symbols.arrow_back_rounded", "关闭搜索") }
+                                },
+                                title = {
+                                    val focus = remember { FocusRequester() }
+                                    LaunchedEffect(Unit) { focus.requestFocus() }
+                                    androidx.compose.foundation.text.BasicTextField(
+                                        value = photoSearchQuery,
+                                        onValueChange = { photoSearchQuery = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.titleMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                                        decorationBox = { inner ->
+                                            Box(contentAlignment = Alignment.CenterStart) {
+                                                if (photoSearchQuery.isEmpty()) {
+                                                    Text("搜索文件名", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                inner()
+                                            }
+                                        },
+                                    )
+                                },
+                                actions = {
+                                    if (photoSearchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { photoSearchQuery = "" }) { HIcon("Symbols.close_rounded", "清空") }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                },
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    scrolledContainerColor = MaterialTheme.colorScheme.surface,
+                                ),
+                            )
+                        } else {
+                            HingePageBar(if (activeAlbumName.isNotEmpty()) activeAlbumName else route, handleBack) {
+                                if (route == "笔记" || route == "待办") {
+                                    IconButton(onClick = { noteAction++ }) { HIcon("Symbols.add_rounded", "新建$route") }
+                                } else if (route == "已连接的机型" || route == "连接设备") {
+                                    IconButton(onClick = { model.refreshDiscovery() }) { HIcon("Symbols.refresh_rounded", "刷新设备发现") }
+                                } else if (route == "相册" && photoAlbum != null) {
+                                    IconButton(onClick = { photoSearchOpen = true }) { HIcon("Symbols.search_rounded", "搜索文件名") }
+                                }
                             }
                         }
                     }) { padding ->
@@ -365,7 +442,20 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
                                 "笔记", "待办" -> OriginalNotes(model, route == "待办", noteAction, workspace,
                                     floating = false, active = route in visibleRoutes)
                                 "日历" -> OriginalCalendar(model)
-                                "相册" -> OriginalPhotos(model)
+                                "相册" -> OriginalPhotos(
+                                    model = model,
+                                    album = photoAlbum,
+                                    searchQuery = photoSearchQuery,
+                                    onAlbumChange = { next ->
+                                        photoAlbum = next
+                                        photoSearchOpen = false
+                                        photoSearchQuery = ""
+                                    },
+                                    onCloseSearch = {
+                                        photoSearchOpen = false
+                                        photoSearchQuery = ""
+                                    },
+                                )
                             }
                         }
                     }

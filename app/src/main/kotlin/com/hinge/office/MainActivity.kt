@@ -3114,6 +3114,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
 
         val albumId = call.argument<String>("albumId")?.trim().orEmpty()
+        val query = call.argument<String>("query")?.trim().orEmpty()
         val offset = call.argument<Int>("offset")?.coerceAtLeast(0) ?: 0
         val limit = call.argument<Int>("limit")?.coerceIn(1, 200) ?: 200
         contentExecutor.execute {
@@ -3124,16 +3125,24 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     MediaStore.Images.Media._ID,
                     MediaStore.Images.Media.DISPLAY_NAME,
                     MediaStore.Images.Media.DATE_TAKEN,
+                    MediaStore.Images.Media.DATE_MODIFIED,
+                    MediaStore.Images.Media.MIME_TYPE,
                     MediaStore.Images.Media.WIDTH,
                     MediaStore.Images.Media.HEIGHT,
                     MediaStore.Images.Media.SIZE,
                 )
-                val selection = if (albumId.isEmpty()) {
-                    null
-                } else {
-                    "${MediaStore.Images.Media.BUCKET_ID} = ?"
+                val clauses = mutableListOf<String>()
+                val argsList = mutableListOf<String>()
+                if (albumId.isNotEmpty()) {
+                    clauses.add("${MediaStore.Images.Media.BUCKET_ID} = ?")
+                    argsList.add(albumId)
                 }
-                val selectionArgs = if (albumId.isEmpty()) null else arrayOf(albumId)
+                if (query.isNotEmpty()) {
+                    clauses.add("${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?")
+                    argsList.add("%$query%")
+                }
+                val selection = if (clauses.isEmpty()) null else clauses.joinToString(" AND ")
+                val selectionArgs = if (argsList.isEmpty()) null else argsList.toTypedArray()
                 val cursor = contentResolver.query(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     projection,
@@ -3145,6 +3154,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     val idIndex = it.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
                     val nameIndex = it.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
                     val dateIndex = it.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+                    val modIndex = it.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+                    val mimeIndex = it.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
                     val widthIndex = it.getColumnIndex(MediaStore.Images.Media.WIDTH)
                     val heightIndex = it.getColumnIndex(MediaStore.Images.Media.HEIGHT)
                     val sizeIndex = it.getColumnIndex(MediaStore.Images.Media.SIZE)
@@ -3161,6 +3172,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                 "name" to if (nameIndex >= 0) it.getString(nameIndex).orEmpty() else "图片 $id",
                                 "uri" to uri.toString(),
                                 "takenAt" to if (dateIndex >= 0) it.getLong(dateIndex) else 0L,
+                                "dateModified" to if (modIndex >= 0 && !it.isNull(modIndex)) it.getLong(modIndex) else 0L,
+                                "mimeType" to if (mimeIndex >= 0) it.getString(mimeIndex).orEmpty() else "",
                                 "width" to if (widthIndex >= 0) it.getInt(widthIndex) else 0,
                                 "height" to if (heightIndex >= 0) it.getInt(heightIndex) else 0,
                                 "sizeBytes" to if (sizeIndex >= 0 && !it.isNull(sizeIndex)) it.getLong(sizeIndex) else 0L,

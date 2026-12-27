@@ -173,7 +173,7 @@ internal static class QiliSettingsDialog
             try
             {
                 var picker = new FileOpenPicker { FileTypeFilter = { ".ics", ".ical" } };
-                var hwnd = (Application.Current as App)?.MainWindow?.WindowHandle ?? IntPtr.Zero;
+                var hwnd = (Application.Current as App)?.MainWindow is { } win ? WindowNative.GetWindowHandle(win) : IntPtr.Zero;
                 InitializeWithWindow.Initialize(picker, hwnd);
                 var file = await picker.PickSingleFileAsync();
                 if (file == null) return;
@@ -192,7 +192,7 @@ internal static class QiliSettingsDialog
             try
             {
                 var picker = new FileSavePicker { SuggestedFileName = defaultName, FileTypeChoices = { { "iCalendar", new[] { ".ics" } } } };
-                var hwnd = (Application.Current as App)?.MainWindow?.WindowHandle ?? IntPtr.Zero;
+                var hwnd = (Application.Current as App)?.MainWindow is { } win ? WindowNative.GetWindowHandle(win) : IntPtr.Zero;
                 InitializeWithWindow.Initialize(picker, hwnd);
                 var file = await picker.PickSaveFileAsync();
                 if (file == null) return;

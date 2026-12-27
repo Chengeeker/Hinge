@@ -139,7 +139,7 @@ internal sealed class WorkspaceNoteContent
                 if (name.Length == 0) name = "note";
                 foreach (var c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
                 var picker = new FileSavePicker { SuggestedFileName = name, FileTypeChoices = { { "Markdown", new[] { ".md" } } } };
-                var hwnd = (Application.Current as App)?.MainWindow?.WindowHandle ?? IntPtr.Zero;
+                var hwnd = (Application.Current as App)?.MainWindow is { } win ? WindowNative.GetWindowHandle(win) : IntPtr.Zero;
                 InitializeWithWindow.Initialize(picker, hwnd);
                 var file = await picker.PickSaveFileAsync();
                 if (file == null) return;

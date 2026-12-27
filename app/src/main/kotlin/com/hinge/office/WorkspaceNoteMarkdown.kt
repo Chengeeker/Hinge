@@ -15,7 +15,7 @@ internal data class NoteTemplate(
 internal val workspaceNoteTemplates: List<NoteTemplate> = listOf(
     NoteTemplate(
         id = "checklist",
-        label = "清单",
+        label = "待办模板",
         title = "待办清单",
         body = "## 待完成\n- [ ] 第一项\n- [ ] 第二项\n- [ ] 第三项\n\n## 备注\n",
     ),

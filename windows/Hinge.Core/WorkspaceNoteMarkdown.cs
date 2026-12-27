@@ -40,7 +40,7 @@ public static partial class WorkspaceNoteMarkdown
 {
     public static IReadOnlyList<NoteTemplate> Templates =>
     [
-        new("checklist", "清单", "待办清单", "## 待完成\n- [ ] 第一项\n- [ ] 第二项\n- [ ] 第三项\n\n## 备注\n"),
+        new("checklist", "待办模板", "待办清单", "## 待完成\n- [ ] 第一项\n- [ ] 第二项\n- [ ] 第三项\n\n## 备注\n"),
         new("meeting", "会议纪要", "会议纪要", $"> 时间：{DateTime.Now:yyyy-MM-dd HH:mm}\n> 参会人：\n\n## 议题\n1. \n\n## 结论\n- \n\n## 行动项\n- [ ] \n"),
         new("daily", "每日复盘", "每日复盘", "## 今日重点\n- [ ] \n\n## 完成与收获\n- \n\n## 明日计划\n- [ ] \n\n#复盘\n"),
         new("reading", "读书笔记", "读书笔记", "> 作者 / 来源：\n\n## 核心观点\n- \n\n## 精彩摘录\n> \n\n## 思考\n\n#阅读\n"),

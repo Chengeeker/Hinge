@@ -631,7 +631,7 @@ internal sealed class WebDavBrowserView : UserControl, IDisposable
         var text = new TextBox { Header = "文件夹名称" };
         var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "新建文件夹", Content = text,
             PrimaryButtonText = "创建", CloseButtonText = "取消" };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await MainWindow.ShowM3ContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
         await _client!.CreateDirectoryAsync(_directory!, text.Text.Trim(), _lifetime.Token);
         await NavigateAsync(_directory);
     }

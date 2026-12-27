@@ -145,7 +145,7 @@ public sealed partial class WebDavSettingsPage : Page
                 var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "确认信任所有证书？",
                     Content = "这会跳过服务器身份验证，存在中间人攻击风险。仅对这个 WebDAV 地址生效。",
                     PrimaryButtonText = "确认启用", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+                if (await MainWindow.ShowM3ContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
             }
             profile = profile with { ProtectedPassword = await WebDavSettingsStore.ProtectAsync(Password.Password) };
             WebDavSettingsStore.Upsert(profile);
@@ -178,7 +178,7 @@ public sealed partial class WebDavSettingsPage : Page
             var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "删除 WebDAV 配置？",
                 Content = $"只删除本机的“{profile.DisplayName}”配置，不删除服务器文件。",
                 PrimaryButtonText = "删除配置", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await MainWindow.ShowM3ContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
             WebDavSettingsStore.Remove(profile.Id);
             ShowAddressList();
         }

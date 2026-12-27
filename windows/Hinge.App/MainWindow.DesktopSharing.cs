@@ -432,6 +432,8 @@ public sealed partial class MainWindow
                     PrimaryButtonText = "身份码一致，允许", CloseButtonText = "拒绝",
                     DefaultButton = ContentDialogButton.Close, XamlRoot = ((FrameworkElement)Content).XamlRoot,
                 };
+                ApplyM3ContentDialogStyle(dialog);
+                dialog.DefaultButton = ContentDialogButton.None;
                 using var registration = cancellationToken.Register(() => DispatcherQueue.TryEnqueue(dialog.Hide));
                 cancellationToken.ThrowIfCancellationRequested();
                 var result = await dialog.ShowAsync();

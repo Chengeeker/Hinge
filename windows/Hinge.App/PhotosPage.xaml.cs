@@ -659,7 +659,7 @@ public sealed partial class PhotosPage : Page
             CloseButtonText = "关闭",
             XamlRoot = RootGrid.XamlRoot
         };
-        await dialog.ShowAsync();
+        await MainWindow.ShowM3ContentDialogAsync(dialog);
     }
 
     private void ConfigureAlbumDrop(GridViewItem item, RemotePhotoAlbum album)

@@ -9268,24 +9268,8 @@ public sealed partial class MainWindow : Window
     private SessionConnection? GetFileConnection(RemoteFileEntry entry) =>
         string.IsNullOrWhiteSpace(entry.SourceDeviceId) ? GetConnectedConnection() : _sessionManager.ConnectionForDevice(entry.SourceDeviceId);
 
-    internal static async Task<ContentDialogResult> ShowM3ContentDialogAsync(ContentDialog dialog)
-    {
-        ApplyM3ContentDialogStyle(dialog);
-        var primaryByKeyboard = false;
-        if (dialog.DefaultButton == ContentDialogButton.Primary)
-        {
-            dialog.DefaultButton = ContentDialogButton.None;
-            dialog.KeyDown += (_, args) =>
-            {
-                if (args.Key != Windows.System.VirtualKey.Enter || args.Handled || !dialog.IsPrimaryButtonEnabled) return;
-                args.Handled = true;
-                primaryByKeyboard = true;
-                dialog.Hide();
-            };
-        }
-        var result = await ShowContentDialogAsync(dialog);
-        return primaryByKeyboard ? ContentDialogResult.Primary : result;
-    }
+    internal static async Task<ContentDialogResult> ShowM3ContentDialogAsync(ContentDialog dialog) =>
+        await ShowContentDialogAsync(dialog);
 
     internal static void ApplyM3ContentDialogStyle(ContentDialog dialog)
     {
@@ -9300,7 +9284,10 @@ public sealed partial class MainWindow : Window
         dialog.BorderThickness = new Thickness(1);
         dialog.CornerRadius = ThemeBrushes.CornerRadius;
         dialog.PrimaryButtonStyle ??= (Style)resources["HingeM3FilledButtonStyle"];
-        dialog.CloseButtonStyle = (Style)resources["HingeM3TextButtonStyle"];
+        dialog.SecondaryButtonStyle ??= (Style)resources["HingeM3TonalButtonStyle"];
+        dialog.CloseButtonStyle ??= (Style)resources["HingeM3TextButtonStyle"];
+        dialog.Resources["AccentButtonStyle"] = resources["HingeM3FilledButtonStyle"];
+        dialog.Resources["DefaultButtonStyle"] = resources["HingeM3TextButtonStyle"];
         dialog.TitleTemplate = (DataTemplate)resources["HingeM3DialogTitleTemplate"];
         if (dialog.Content is string)
             dialog.ContentTemplate = (DataTemplate)resources["HingeM3DialogMessageTemplate"];

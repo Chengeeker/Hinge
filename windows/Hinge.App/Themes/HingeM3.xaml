@@ -136,6 +136,21 @@
             <StaticResource x:Key="ComboBoxDropDownForeground" ResourceKey="HingeM3OnSurfaceBrush" />
             <StaticResource x:Key="ContentDialogBackground" ResourceKey="HingeM3SurfaceContainerLowBrush" />
             <StaticResource x:Key="ContentDialogTopOverlay" ResourceKey="HingeM3SurfaceContainerLowBrush" />
+            <StaticResource x:Key="ContentDialogButtonBackground" ResourceKey="HingeM3SurfaceContainerHighBrush" />
+            <StaticResource x:Key="ContentDialogButtonForeground" ResourceKey="HingeM3OnSurfaceBrush" />
+            <StaticResource x:Key="AccentFillColorDefaultBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentFillColorSecondaryBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentFillColorTertiaryBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="TextOnAccentFillColorPrimaryBrush" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBackground" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForeground" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrushPointerOver" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrushPressed" ResourceKey="HingeM3PrimaryBrush" />
             <StaticResource x:Key="TextControlBackground" ResourceKey="HingeM3SurfaceContainerHighBrush" />
             <StaticResource x:Key="ComboBoxBackground" ResourceKey="HingeM3SurfaceContainerHighBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="HingeM3PrimaryBrush" />
@@ -278,6 +293,21 @@
             <StaticResource x:Key="ComboBoxDropDownForeground" ResourceKey="HingeM3OnSurfaceBrush" />
             <StaticResource x:Key="ContentDialogBackground" ResourceKey="HingeM3SurfaceContainerLowBrush" />
             <StaticResource x:Key="ContentDialogTopOverlay" ResourceKey="HingeM3SurfaceContainerLowBrush" />
+            <StaticResource x:Key="ContentDialogButtonBackground" ResourceKey="HingeM3SurfaceContainerHighBrush" />
+            <StaticResource x:Key="ContentDialogButtonForeground" ResourceKey="HingeM3OnSurfaceBrush" />
+            <StaticResource x:Key="AccentFillColorDefaultBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentFillColorSecondaryBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentFillColorTertiaryBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="TextOnAccentFillColorPrimaryBrush" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBackground" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForeground" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrushPointerOver" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrushPressed" ResourceKey="HingeM3PrimaryBrush" />
             <StaticResource x:Key="TextControlBackground" ResourceKey="HingeM3SurfaceContainerHighBrush" />
             <StaticResource x:Key="ComboBoxBackground" ResourceKey="HingeM3SurfaceContainerHighBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="HingeM3PrimaryBrush" />
@@ -383,6 +413,21 @@
             <StaticResource x:Key="ComboBoxDropDownForeground" ResourceKey="HingeM3OnSurfaceBrush" />
             <StaticResource x:Key="ContentDialogBackground" ResourceKey="HingeM3SurfaceContainerLowBrush" />
             <StaticResource x:Key="ContentDialogTopOverlay" ResourceKey="HingeM3SurfaceContainerLowBrush" />
+            <StaticResource x:Key="ContentDialogButtonBackground" ResourceKey="HingeM3SurfaceContainerHighBrush" />
+            <StaticResource x:Key="ContentDialogButtonForeground" ResourceKey="HingeM3OnSurfaceBrush" />
+            <StaticResource x:Key="AccentFillColorDefaultBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentFillColorSecondaryBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentFillColorTertiaryBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="TextOnAccentFillColorPrimaryBrush" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBackground" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForeground" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="HingeM3OnPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrush" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrushPointerOver" ResourceKey="HingeM3PrimaryBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrushPressed" ResourceKey="HingeM3PrimaryBrush" />
             <StaticResource x:Key="TextControlBackground" ResourceKey="HingeM3SurfaceContainerHighBrush" />
             <StaticResource x:Key="ComboBoxBackground" ResourceKey="HingeM3SurfaceContainerHighBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="HingeM3PrimaryBrush" />
@@ -515,6 +560,7 @@
         <Setter Property="FontSize" Value="14" />
         <Setter Property="FontWeight" Value="Medium" />
     </Style>
+    <Style x:Key="AccentButtonStyle" TargetType="Button" BasedOn="{StaticResource HingeM3FilledButtonStyle}" />
     <Style x:Key="HingeM3DestructiveButtonStyle" TargetType="Button" BasedOn="{StaticResource HingeM3FilledButtonStyle}">
         <Setter Property="Background" Value="{ThemeResource HingeM3ErrorBrush}" />
         <Setter Property="Foreground" Value="{ThemeResource HingeM3OnErrorBrush}" />

@@ -61,6 +61,12 @@ internal static class ThemeBrushes
     private static readonly (string Key, string Role)[] ControlBrushAliases =
     [
         ("ContentDialogBackground", "SurfaceContainerLow"), ("ContentDialogTopOverlay", "SurfaceContainerLow"),
+        ("ContentDialogButtonBackground", "SurfaceContainerHigh"), ("ContentDialogButtonForeground", "OnSurface"),
+        ("AccentFillColorDefaultBrush", "Primary"), ("AccentFillColorSecondaryBrush", "Primary"), ("AccentFillColorTertiaryBrush", "Primary"),
+        ("TextOnAccentFillColorPrimaryBrush", "OnPrimary"),
+        ("AccentButtonBackground", "Primary"), ("AccentButtonBackgroundPointerOver", "Primary"), ("AccentButtonBackgroundPressed", "Primary"),
+        ("AccentButtonForeground", "OnPrimary"), ("AccentButtonForegroundPointerOver", "OnPrimary"), ("AccentButtonForegroundPressed", "OnPrimary"),
+        ("AccentButtonBorderBrush", "Primary"), ("AccentButtonBorderBrushPointerOver", "Primary"), ("AccentButtonBorderBrushPressed", "Primary"),
         ("TextControlBackgroundFocused", "SurfaceContainerHigh"), ("TextControlBackgroundPointerOver", "SurfaceContainerHigh"),
         ("TextControlBorderBrushFocused", "Primary"), ("TextControlBorderBrushPointerOver", "Outline"),
         ("ComboBoxDropDownBackground", "SurfaceContainerLow"), ("ComboBoxDropDownForeground", "OnSurface"),

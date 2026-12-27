@@ -39,12 +39,12 @@ internal object CalendarSourceKinds {
     fun displayLabel(kind: String?, calendarName: String?): String {
         val name = calendarName?.trim().orEmpty()
         return when (kind) {
-            QILI_PERSONAL -> if (name.isEmpty()) "栖历 · 个人" else "栖历 · $name"
-            QILI_GOOGLE -> if (name.isEmpty()) "栖历 · Google" else "栖历 · $name"
-            PHONE_QILI_LOCAL -> if (name.isEmpty()) "手机 · 栖历副本" else "手机 · $name"
-            PHONE_QILI_DAV -> if (name.isEmpty()) "手机 · 栖历订阅" else "手机 · $name"
-            PHONE_GOOGLE -> if (name.isEmpty()) "手机 · Google" else "手机 · $name"
-            else -> if (name.isEmpty()) "手机日历" else "手机 · $name"
+            QILI_PERSONAL -> if (name.isEmpty() || name == "个人日历") "栖历" else name
+            QILI_GOOGLE -> if (name.isEmpty() || name == "Google 订阅") "Google" else name
+            PHONE_QILI_LOCAL -> "栖历副本"
+            PHONE_QILI_DAV -> "栖历订阅"
+            PHONE_GOOGLE -> if (name.isEmpty() || name.equals("Google", ignoreCase = true)) "Google" else name
+            else -> name.ifEmpty { "本地日历" }
         }
     }
 

@@ -76,7 +76,7 @@
                             AutomationProperties.Name="创建新日程">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <SymbolIcon Symbol="Add" VerticalAlignment="Center" />
-                                <TextBlock Text="新建日程" VerticalAlignment="Center" />
+                                <TextBlock Text="新建" VerticalAlignment="Center" />
                             </StackPanel>
                         </local:HandCursorButton>
                         <local:HandCursorButton
@@ -87,29 +87,22 @@
                             AutomationProperties.Name="跳转到日期">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <SymbolIcon Symbol="Calendar" VerticalAlignment="Center" />
-                                <TextBlock Text="跳转日期" VerticalAlignment="Center" />
+                                <TextBlock Text="跳转" VerticalAlignment="Center" />
                             </StackPanel>
                         </local:HandCursorButton>
                         <local:HandCursorButton
                             x:Name="SourcesButton" AutomationProperties.AutomationId="CalendarPage.SourcesButton"
                             Style="{StaticResource HingeM3TextButtonStyle}"
                             Click="SourcesButton_Click"
-                            ToolTipService.ToolTip="配置栖历账号与日程来源"
-                            AutomationProperties.Name="来源与栖历">
+                            ToolTipService.ToolTip="来源筛选与栖历账号"
+                            AutomationProperties.Name="来源">
                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                <SymbolIcon Symbol="Sync" VerticalAlignment="Center" />
-                                <TextBlock Text="来源与栖历" VerticalAlignment="Center" />
+                                <SymbolIcon Symbol="Filter" VerticalAlignment="Center" />
+                                <TextBlock Text="来源" VerticalAlignment="Center" />
                             </StackPanel>
                         </local:HandCursorButton>
                     </local:HingeWrapPanel>
                 </local:HingeWrapPanel>
-
-                <local:HingeWrapPanel
-                    x:Name="SourceFilterPanel"
-                    Spacing="8"
-                    LineSpacing="6"
-                    JustifyLastLine="False"
-                    Visibility="Collapsed" />
 
                 <Border Style="{StaticResource HingeCardStyle}" Padding="0">
                     <Grid x:Name="CalendarGrid" Padding="0">
@@ -117,6 +110,14 @@
                             <RowDefinition Height="Auto" MinHeight="40" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
+                        <ProgressBar
+                            x:Name="LoadingBar"
+                            Grid.Row="0"
+                            Height="2"
+                            IsIndeterminate="True"
+                            VerticalAlignment="Top"
+                            Visibility="Collapsed"
+                            Background="Transparent" />
                         <Grid x:Name="WeekdayHeaderGrid" Grid.Row="0" />
                         <Grid x:Name="MonthCellsGrid" Grid.Row="1" MinHeight="448" />
                     </Grid>
@@ -132,6 +133,8 @@
                             x:Name="EventsList"
                             AutomationProperties.AutomationId="CalendarPage.EventsList"
                             ItemContainerStyle="{StaticResource HingeM3ListViewItemStyle}"
+                            IsItemClickEnabled="True"
+                            ItemClick="EventsList_ItemClick"
                             SelectionMode="None" />
                     </StackPanel>
                 </Border>

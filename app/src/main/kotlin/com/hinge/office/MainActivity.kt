@@ -551,7 +551,21 @@ class MainActivity : androidx.activity.ComponentActivity() {
             }
             "qiliLogout" -> {
                 QiliStore.disconnect(this)
+                CalendarCache.clearQili(this)
                 result.success(readQiliStatus())
+            }
+            "qiliCachedEvents" -> {
+                val state = QiliStore.load(this)
+                val cache = CalendarCache.load(this)
+                val owner = CalendarCache.ownerKey(state)
+                val qiliRows = if (state.isConfigured && cache.qiliOwnerKey == owner) cache.qiliRows else emptyList()
+                result.success(
+                    mapOf(
+                        "qiliRows" to qiliRows,
+                        "phoneRows" to cache.phoneRows,
+                        "updatedAtMs" to cache.updatedAtMs,
+                    ),
+                )
             }
             "qiliEvents" -> readQiliEvents(result)
             "qiliCreateEvent" -> qiliCreateEvent(call, result)
@@ -2222,6 +2236,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         contentExecutor.execute {
             try {
                 val events = queryCalendarEvents()
+                CalendarCache.savePhone(this, events)
                 runOnUiThread { result.success(events) }
             } catch (error: Exception) {
                 runOnUiThread {
@@ -2832,6 +2847,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         "allDay" to e.allDay,
                     )
                 }
+                CalendarCache.saveQili(this, CalendarCache.ownerKey(state), rows)
                 runOnUiThread { result.success(rows) }
             } catch (error: Exception) {
                 runOnUiThread {

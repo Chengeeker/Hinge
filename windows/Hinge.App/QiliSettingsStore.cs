@@ -84,6 +84,7 @@ internal static class QiliSettingsStore
     public static void Disconnect()
     {
         var current = Load();
+        CalendarCacheStore.ClearQili();
         Save(new QiliSettingsState
         {
             Enabled = false,

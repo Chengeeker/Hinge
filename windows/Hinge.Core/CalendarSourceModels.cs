@@ -35,12 +35,12 @@ public static class CalendarSourceKinds
         var name = string.IsNullOrWhiteSpace(calendarName) ? string.Empty : calendarName.Trim();
         return kind switch
         {
-            QiliPersonal => string.IsNullOrEmpty(name) ? "栖历 · 个人" : $"栖历 · {name}",
-            QiliGoogle => string.IsNullOrEmpty(name) ? "栖历 · Google" : $"栖历 · {name}",
-            PhoneQiliLocal => string.IsNullOrEmpty(name) ? "手机 · 栖历副本" : $"手机 · {name}",
-            PhoneQiliDav => string.IsNullOrEmpty(name) ? "手机 · 栖历订阅" : $"手机 · {name}",
-            PhoneGoogle => string.IsNullOrEmpty(name) ? "手机 · Google" : $"手机 · {name}",
-            _ => string.IsNullOrEmpty(name) ? "手机日历" : $"手机 · {name}",
+            QiliPersonal => name is "" or "个人日历" ? "栖历" : name,
+            QiliGoogle => name is "" or "Google 订阅" ? "Google" : name,
+            PhoneQiliLocal => "栖历副本",
+            PhoneQiliDav => "栖历订阅",
+            PhoneGoogle => string.IsNullOrEmpty(name) || name.Equals("Google", StringComparison.OrdinalIgnoreCase) ? "Google" : name,
+            _ => string.IsNullOrEmpty(name) ? "本地日历" : name,
         };
     }
 

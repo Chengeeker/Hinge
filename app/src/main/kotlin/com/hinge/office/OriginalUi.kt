@@ -290,13 +290,22 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     var qiliConnected by remember { mutableStateOf(false) }
     var albums by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
-        albums = runCatching { model.api.call("photoAlbums").asRows().size }.getOrDefault(0)
         val status = runCatching { model.api.call("qiliStatus").asMap() }.getOrDefault(emptyMap())
         qiliConnected = status["enabled"] == true
-        val phone = runCatching { model.api.call("calendarEvents").asRows() }.getOrDefault(emptyList())
-        val qili = if (qiliConnected) runCatching { model.api.call("qiliEvents").asRows() }.getOrDefault(emptyList()) else emptyList()
+        val cached = runCatching { model.api.call("qiliCachedEvents").asMap() }.getOrDefault(emptyMap())
+        val cachedQili = cached["qiliRows"].asRows()
+        val cachedPhone = cached["phoneRows"].asRows()
         val hidden = (status["hiddenSourceIds"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet().orEmpty()
-        events = CalendarEventDeduplicator.merge((qili + phone).map(UnifiedCalendarEvent::fromMap), hidden).events.size
+        if (cachedQili.isNotEmpty() || cachedPhone.isNotEmpty()) {
+            events = CalendarEventDeduplicator.merge((cachedQili + cachedPhone).map(UnifiedCalendarEvent::fromMap), hidden).events.size
+        }
+        albums = runCatching { model.api.call("photoAlbums").asRows().size }.getOrDefault(0)
+        if (cachedPhone.isEmpty()) {
+            val phone = runCatching { model.api.call("calendarEvents").asRows() }.getOrDefault(emptyList())
+            if (phone.isNotEmpty() || cachedQili.isNotEmpty()) {
+                events = CalendarEventDeduplicator.merge((cachedQili + phone).map(UnifiedCalendarEvent::fromMap), hidden).events.size
+            }
+        }
     }
     val noteSummary = remember(notes) {
         notes?.let { all ->

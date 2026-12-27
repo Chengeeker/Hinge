@@ -25,6 +25,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -61,6 +63,18 @@ import kotlin.math.roundToInt
     var failure by remember { mutableStateOf("") }
     var showQiliDialog by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var inspectedEvent by remember { mutableStateOf<UnifiedCalendarEvent?>(null) }
+
+    // Hydrate last-known cached events instantly before network/provider refresh runs.
+    LaunchedEffect(Unit) {
+        val status = runCatching { model.api.call("qiliStatus").asMap() }.getOrDefault(emptyMap())
+        qiliStatus = status
+        val cached = runCatching { model.api.call("qiliCachedEvents").asMap() }.getOrDefault(emptyMap())
+        val cachedQili = cached["qiliRows"].asRows()
+        val cachedPhone = cached["phoneRows"].asRows()
+        if (cachedQili.isNotEmpty() && qiliRows.isEmpty()) qiliRows = cachedQili
+        if (cachedPhone.isNotEmpty() && phoneRows.isEmpty()) phoneRows = cachedPhone
+    }
 
     LaunchedEffect(revision, model.foreground) {
         loading = true
@@ -70,22 +84,36 @@ import kotlin.math.roundToInt
             val status = runCatching { model.api.call("qiliStatus").asMap() }.getOrDefault(emptyMap())
             qiliStatus = status
             val qiliEnabled = status["enabled"] == true
-            if (qiliEnabled) {
-                try { qiliRows = model.api.call("qiliEvents").asRows() }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) { qiliRows = emptyList(); errs.add("栖历：${e.message.orEmpty()}（已保留手机回退）") }
-            } else {
-                qiliRows = emptyList()
-            }
-
             val hasPerm = model.api.call("hasCalendarPermission") == true
             allowed = hasPerm
-            if (hasPerm) {
-                try { phoneRows = model.api.call("calendarEvents").asRows() }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) { phoneRows = emptyList(); errs.add("手机：${e.message.orEmpty()}") }
-            } else {
-                phoneRows = emptyList()
+
+            coroutineScope {
+                val qiliDeferred = if (qiliEnabled) async {
+                    try {
+                        qiliRows = model.api.call("qiliEvents").asRows()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        errs.add("栖历：${e.message.orEmpty()}")
+                    }
+                } else {
+                    qiliRows = emptyList()
+                    null
+                }
+                val phoneDeferred = if (hasPerm) async {
+                    try {
+                        phoneRows = model.api.call("calendarEvents").asRows()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        errs.add("手机：${e.message.orEmpty()}")
+                    }
+                } else {
+                    phoneRows = emptyList()
+                    null
+                }
+                qiliDeferred?.await()
+                phoneDeferred?.await()
             }
             failure = errs.joinToString("\n")
         } catch (e: CancellationException) {
@@ -123,65 +151,39 @@ import kotlin.math.roundToInt
     }
 
     OriginalPage(model.settings["floatingCapsuleNavigation"] == true) {
+        // Clean compact header: summary on the left, subtle icon actions on the right. No filter strip!
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f)) {
-                val summary = buildList {
-                    if (mergedResult.events.isNotEmpty()) add("共 ${mergedResult.events.size} 条日程")
-                    else if (!loading) add("暂无日程")
-                    if (mergedResult.exactMergedCount > 0) add("已合并 ${mergedResult.exactMergedCount} 条重复")
-                    if (mergedResult.nearMatchCount > 0) add("${mergedResult.nearMatchCount} 条疑似重复")
-                }.joinToString(" · ")
-                Text(if (summary.isEmpty()) "按日期查看栖历与手机日程" else summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            TextButton(onClick = { showQiliDialog = true }) { Text(if (qiliEnabled) "来源与栖历" else "连接栖历") }
+            val summary = buildList {
+                if (mergedResult.events.isNotEmpty()) add("${mergedResult.events.size} 条日程")
+                else if (!loading) add("暂无日程")
+                if (hiddenSourceIds.isNotEmpty()) add("已筛选")
+                if (mergedResult.nearMatchCount > 0) add("${mergedResult.nearMatchCount} 条疑似重复")
+            }.joinToString(" · ")
+            Text(
+                if (summary.isEmpty()) "正在读取日程" else summary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (qiliEnabled || allowed == true) {
                 IconButton(onClick = { showCreateDialog = true }) { HIcon("Symbols.add_rounded", "新建日程") }
             }
             IconButton(onClick = { revision++ }) { HIcon("Symbols.refresh_rounded", "刷新") }
+            IconButton(onClick = { showQiliDialog = true }) { HIcon("Symbols.tune_rounded", "来源与栖历") }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
-        if (mergedResult.sources.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = hiddenSourceIds.isEmpty(),
-                    onClick = {
-                        model.run {
-                            qiliStatus = model.api.call("qiliResetHidden").asMap()
-                        }
-                    },
-                    label = { Text("全部来源") },
-                )
-                mergedResult.sources.forEach { src ->
-                    val visible = src.sourceId !in hiddenSourceIds
-                    val label = if (src.mergedAwayCount > 0 && visible) {
-                        "${src.displayName} ${src.eventCount - src.mergedAwayCount}/${src.eventCount}"
-                    } else {
-                        "${src.displayName} ${src.eventCount}"
-                    }
-                    FilterChip(
-                        selected = visible,
-                        onClick = {
-                            model.run {
-                                qiliStatus = model.api.call("qiliSetSourceHidden", mapOf("sourceId" to src.sourceId, "hidden" to visible)).asMap()
-                            }
-                        },
-                        label = { Text(label) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-
-        if (allowed == false && !qiliEnabled) {
-            PermissionCard(model, "Symbols.calendar_month_rounded", "需要日历读取权限", "只读系统日程，不会修改手机日历；也可直接连接栖历。", "requestCalendarPermission") { revision++ }
+        if (allowed == false && !qiliEnabled && mergedResult.events.isEmpty()) {
+            PermissionCard(model, "Symbols.calendar_month_rounded", "需要日历读取权限", "只读系统日程；也可点右上角接入栖历。", "requestCalendarPermission") { revision++ }
             Spacer(Modifier.height(8.dp))
         }
         if (failure.isNotEmpty()) {
-            OriginalError("部分日历读取失败", failure)
+            OriginalError("更新未完成", failure)
             Spacer(Modifier.height(8.dp))
         }
-        if (allowed != false || qiliEnabled) {
+        if (allowed != false || qiliEnabled || mergedResult.events.isNotEmpty()) {
             OriginalCard {
                 Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -221,50 +223,52 @@ import kotlin.math.roundToInt
                             }
                         }
                     }
-                    if (loading) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (loading) HingeLinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
                 }
             }
             Spacer(Modifier.height(16.dp))
             OriginalCard {
                 Column(Modifier.padding(20.dp)) {
-                    Text("${selected.monthValue}月${selected.dayOfMonth}日的日程", style = MaterialTheme.typography.titleLarge)
+                    Text("${selected.monthValue}月${selected.dayOfMonth}日", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(10.dp))
                     val list = eventsByDate[selected].orEmpty()
-                    if (list.isEmpty()) Text("这一天没有日程")
+                    if (list.isEmpty()) Text("这一天没有日程", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     list.forEach { event ->
                         val accent = event.eventColor?.takeIf { it != 0L }?.let { Color(it.toInt() or 0xFF000000.toInt()) } ?: MaterialTheme.colorScheme.primary
-                        OriginalCard(Modifier.padding(bottom = 10.dp)) {
-                            Row(Modifier.heightIn(min = 72.dp).padding(start = 16.dp, end = 20.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(40.dp).background(accent.copy(alpha = 0.16f), CircleShape), contentAlignment = Alignment.Center) {
-                                    HIcon("Symbols.event_rounded", color = accent)
-                                }
+                        OriginalCard(Modifier.padding(bottom = 10.dp).clickable { inspectedEvent = event }) {
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.width(4.dp).height(38.dp).clip(RoundedCornerShape(2.dp)).background(accent))
                                 Spacer(Modifier.width(14.dp))
-                                Column(Modifier.weight(1f)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(event.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
-                                        if (event.possibleDuplicate) {
+                                        Text(event.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        if (event.possibleDuplicate || event.conflictNote.isNotEmpty()) {
                                             Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = RoundedCornerShape(6.dp)) {
-                                                Text("疑似重复", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onTertiaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                                Text(
+                                                    if (event.conflictNote.isNotEmpty()) "有差异" else "疑似重复",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
                                             }
                                         }
                                     }
                                     val time = if (event.allDay) "全天" else {
-                                        val s = java.text.SimpleDateFormat("M月d日 HH:mm", java.util.Locale.CHINA).format(Date(event.start))
-                                        val e = if (event.end != null && event.end > event.start) " - ${java.text.SimpleDateFormat("M月d日 HH:mm", java.util.Locale.CHINA).format(Date(event.end))}" else ""
+                                        val s = java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(Date(event.start))
+                                        val e = if (event.end != null && event.end > event.start) "–${java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(Date(event.end))}" else ""
                                         s + e
                                     }
-                                    val sourceText = if (event.mergedSources.size > 1) {
-                                        "来源：${event.mergedSources.joinToString(" + ")}（已合并）"
-                                    } else {
-                                        "来源：${event.mergedSources.firstOrNull() ?: CalendarSourceKinds.displayLabel(event.sourceKind, event.calendarName)}"
-                                    }
-                                    val lines = buildList {
+                                    val subtitle = buildList {
                                         add(time)
-                                        add(if (event.readOnly) "$sourceText · 只读" else sourceText)
-                                        if (event.conflictNote.isNotEmpty()) add(event.conflictNote)
-                                        if (event.location.isNotBlank()) add(event.location)
+                                        if (event.location.isNotBlank()) add(event.location.trim())
+                                    }.joinToString(" · ")
+                                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (event.description.isNotBlank()) {
+                                        Text(event.description.trim(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    Text(lines.joinToString("\n"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -274,18 +278,61 @@ import kotlin.math.roundToInt
         }
     }
 
+    inspectedEvent?.let { event ->
+        CalendarEventDetailDialog(event) { inspectedEvent = null }
+    }
     if (showQiliDialog) {
-        QiliSettingsDialog(model, mergedResult.sources, onChanged = { revision++ }) { showQiliDialog = false }
+        QiliSettingsDialog(
+            model = model,
+            sources = mergedResult.sources,
+            onChanged = {
+                model.run {
+                    qiliStatus = model.api.call("qiliStatus").asMap()
+                    revision++
+                }
+            },
+            onFilterChanged = { updatedStatus -> qiliStatus = updatedStatus },
+        ) { showQiliDialog = false }
     }
     if (showCreateDialog) {
         CreateCalendarEventDialog(model, selected, qiliEnabled, allowed == true, onCreated = { revision++ }) { showCreateDialog = false }
     }
 }
 
+@Composable private fun CalendarEventDetailDialog(event: UnifiedCalendarEvent, close: () -> Unit) {
+    val (startDate, endDate) = event.inclusiveDates()
+    val timeText = if (event.allDay) {
+        if (startDate == endDate) "$startDate · 全天" else "$startDate – $endDate · 全天"
+    } else {
+        val fmt = java.text.SimpleDateFormat("M月d日 HH:mm", java.util.Locale.CHINA)
+        val s = fmt.format(Date(event.start))
+        val e = if (event.end != null && event.end > event.start) " – ${fmt.format(Date(event.end))}" else ""
+        s + e
+    }
+    val sourcesText = if (event.mergedSources.isNotEmpty()) event.mergedSources.joinToString("、")
+    else CalendarSourceKinds.displayLabel(event.sourceKind, event.calendarName)
+    HingeAlertDialog(
+        onDismissRequest = close,
+        title = { Text(event.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(timeText, style = MaterialTheme.typography.bodyMedium)
+                if (event.location.isNotBlank()) Text("地点：${event.location.trim()}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (event.description.isNotBlank()) Text(event.description.trim(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("来源：$sourcesText${if (event.readOnly) "（只读）" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f))
+                if (event.possibleDuplicate) Text("提示：存在同名且时间相近（≤15 分钟）的另一条日程，未自动合并。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                if (event.conflictNote.isNotEmpty()) Text("提示：${event.conflictNote}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("关闭") } },
+    )
+}
+
 @Composable internal fun QiliSettingsDialog(
     model: HingeModel,
     sources: List<CalendarSourceDescriptor> = emptyList(),
     onChanged: () -> Unit = {},
+    onFilterChanged: (Map<String, Any?>) -> Unit = {},
     close: () -> Unit,
 ) {
     var status by remember { mutableStateOf<Map<String,Any?>>(emptyMap()) }
@@ -307,13 +354,50 @@ import kotlin.math.roundToInt
     }
 
     val connected = status["enabled"] == true
-    val hiddenCount = (status["hiddenSourceIds"] as? List<*>)?.size ?: 0
+    val hiddenIds = (status["hiddenSourceIds"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet().orEmpty()
 
     HingeAlertDialog(
         onDismissRequest = { if (!busy) close() },
-        title = { Text(if (connected) "栖历与日程来源" else "连接栖历日历（CalDAV）") },
+        title = { Text("日程来源与栖历") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (sources.isNotEmpty()) {
+                    Text("显示的日程来源", style = MaterialTheme.typography.labelLarge)
+                    sources.forEach { src ->
+                        val visible = src.sourceId !in hiddenIds
+                        val detail = if (src.mergedAwayCount > 0) "${src.eventCount} 条 · 已合并 ${src.mergedAwayCount}" else "${src.eventCount} 条"
+                        val dotColor = src.color?.takeIf { it != 0L }?.let { Color(it.toInt() or 0xFF000000.toInt()) }
+                            ?: MaterialTheme.colorScheme.primary
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                                model.run {
+                                    val next = model.api.call("qiliSetSourceHidden", mapOf("sourceId" to src.sourceId, "hidden" to visible)).asMap()
+                                    status = next
+                                    onFilterChanged(next)
+                                }
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(visible, onCheckedChange = null, enabled = !busy)
+                            Spacer(Modifier.width(6.dp))
+                            Box(Modifier.size(8.dp).background(dotColor, CircleShape))
+                            Spacer(Modifier.width(8.dp))
+                            Text("${src.displayName}（$detail）", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (hiddenIds.isNotEmpty()) {
+                        TextButton(onClick = {
+                            model.run {
+                                val next = model.api.call("qiliResetHidden").asMap()
+                                status = next
+                                onFilterChanged(next)
+                            }
+                        }) { Text("全部显示") }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                }
+
+                Text("栖历账号（CalDAV）", style = MaterialTheme.typography.labelLarge)
                 if (!connected) {
                     HingeTextField(server, { server = it }, label = { Text("服务器地址") }, placeholder = { Text("https://qili.example.com") }, maxLines = 1, enabled = !busy)
                     HingeTextField(username, { username = it }, label = { Text("用户名") }, maxLines = 1, enabled = !busy)
@@ -326,36 +410,21 @@ import kotlin.math.roundToInt
                         Checkbox(includeGoogle, { includeGoogle = it }, enabled = !busy)
                         Text("同步 Google 订阅（只读）", style = MaterialTheme.typography.bodyMedium)
                     }
-                    Text("设备凭据由 Android Keystore 加密保存；与手机日历同时启用时自动去重，不申请写入手机日历权限。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Text("已连接：${status.text("username")} · ${status.text("server").removePrefix("https://").trimEnd('/')}", style = MaterialTheme.typography.bodyMedium)
+                    Text("${status.text("username")} · ${status.text("server").removePrefix("https://").trimEnd('/')}", style = MaterialTheme.typography.bodyMedium)
                     val last = status.number("lastSyncMs")
                     if (last > 0L) {
-                        Text("上次拉取：${java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.CHINA).format(Date(last))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("上次同步：${java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.CHINA).format(Date(last))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(includePersonal, { includePersonal = it }, enabled = !busy)
-                        Text("显示栖历「个人日历」（可读写）", style = MaterialTheme.typography.bodyMedium)
+                        Text("同步个人日历（可读写）", style = MaterialTheme.typography.bodyMedium)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(includeGoogle, { includeGoogle = it }, enabled = !busy)
-                        Text("显示栖历「Google 订阅」（只读）", style = MaterialTheme.typography.bodyMedium)
+                        Text("同步 Google 订阅（只读）", style = MaterialTheme.typography.bodyMedium)
                     }
-                    Text("优先级：栖历个人 > 栖历 Google > 手机本地/厂商 > 手机 Google > 手机栖历副本/订阅。同名且时间相差 ≤15 分钟但内容不同的日程仅标记“疑似重复”。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (sources.isNotEmpty()) {
-                        sources.forEach { src ->
-                            val detail = if (src.mergedAwayCount > 0) "${src.eventCount} 条（已合并 ${src.mergedAwayCount} 条）" else "${src.eventCount} 条"
-                            Text("• ${src.displayName}（P${src.priority}）— $detail", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    if (hiddenCount > 0) {
-                        TextButton(onClick = {
-                            model.run {
-                                status = model.api.call("qiliResetHidden").asMap()
-                                onChanged()
-                            }
-                        }) { Text("重置已隐藏的来源筛选（$hiddenCount）") }
-                    }
+                    Text("相同日程自动按优先级合并去重（栖历 > Google > 本地 > 副本），15 分钟内同名但内容不同的仅标记“疑似重复”。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 if (busy) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
@@ -389,7 +458,7 @@ import kotlin.math.roundToInt
                         busy = false
                     }
                 }
-            }) { Text(if (connected) "保存" else "登录并启用") }
+            }) { Text(if (connected) "保存" else "登录并保存") }
         },
         dismissButton = {
             Row {

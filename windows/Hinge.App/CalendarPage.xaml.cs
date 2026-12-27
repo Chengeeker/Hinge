@@ -29,13 +29,12 @@ public sealed partial class CalendarPage : Page
     private WorkspaceRemoteClient? _client;
     private Func<SessionConnection?>? _connectionProvider;
     private SessionConnection? _connection;
-    private List<UnifiedCalendarEvent> _rawEvents = new();
+    private List<UnifiedCalendarEvent> _qiliEvents = new();
+    private List<UnifiedCalendarEvent> _phoneEvents = new();
     private IReadOnlyList<UnifiedCalendarEvent> _events = Array.Empty<UnifiedCalendarEvent>();
     private IReadOnlyList<CalendarSourceDescriptor> _sources = Array.Empty<CalendarSourceDescriptor>();
     private Dictionary<DateTime, List<UnifiedCalendarEvent>> _eventsByDate = new();
-    private int _exactMergedCount;
     private int _nearMatchCount;
-    private bool _qiliLoadedOk;
     private DateTime _displayMonth = new(DateTime.Now.Year, DateTime.Now.Month, 1);
     private DateTime _selectedDate = DateTime.Now.Date;
     private int _loadVersion;
@@ -62,7 +61,6 @@ public sealed partial class CalendarPage : Page
         {
             BuildCalendarGrid();
             RenderSelectedDay();
-            RenderSourceFilters();
         };
         ThemeBrushes.PaletteChanged += CalendarPaletteChanged;
         QiliSettingsStore.Changed += (_, _) =>
@@ -73,8 +71,8 @@ public sealed partial class CalendarPage : Page
                 DispatcherQueue.TryEnqueue(() => _ = LoadAsync(_connectionProvider is null ? _connection : _connectionProvider()));
         };
         NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
-        BuildCalendarGrid();
-        RenderSelectedDay();
+        HydrateFromCache(QiliSettingsStore.Load(), null);
+        ApplyDeduplicationAndRender(QiliSettingsStore.Load());
     }
 
     public void Configure(WorkspaceRemoteClient client, Func<SessionConnection?> connectionProvider)
@@ -83,83 +81,78 @@ public sealed partial class CalendarPage : Page
         _connectionProvider = connectionProvider;
     }
 
+    private void HydrateFromCache(QiliSettingsState settings, SessionConnection? connection)
+    {
+        var cache = CalendarCacheStore.Load();
+        var owner = CalendarCacheStore.OwnerKey(settings);
+        if (settings.IsConfigured && string.Equals(cache.QiliOwnerKey, owner, StringComparison.Ordinal))
+            _qiliEvents = cache.QiliEvents.Select(e => e.Clone()).ToList();
+        else if (!settings.IsConfigured)
+            _qiliEvents = new List<UnifiedCalendarEvent>();
+
+        var deviceId = connection?.RemoteDeviceId ?? string.Empty;
+        if (cache.PhoneEvents.Count > 0 &&
+            (string.IsNullOrEmpty(deviceId) || string.Equals(cache.PhoneDeviceId, deviceId, StringComparison.OrdinalIgnoreCase)))
+        {
+            _phoneEvents = cache.PhoneEvents.Select(e => e.Clone()).ToList();
+        }
+    }
+
     public async Task LoadAsync(SessionConnection? connection)
     {
         _connection = connection;
         var version = ++_loadVersion;
-        _rawEvents = new List<UnifiedCalendarEvent>();
-        _events = Array.Empty<UnifiedCalendarEvent>();
-        _sources = Array.Empty<CalendarSourceDescriptor>();
-        _eventsByDate = new Dictionary<DateTime, List<UnifiedCalendarEvent>>();
-        _exactMergedCount = 0;
-        _nearMatchCount = 0;
-        _qiliLoadedOk = false;
-
         var qiliSettings = QiliSettingsStore.Load();
         var phoneReady = _client != null && connection?.IsSessionReady == true;
         var qiliConfigured = qiliSettings.IsConfigured;
 
+        // Render cached snapshot immediately — never blank the screen while refreshing.
+        HydrateFromCache(qiliSettings, connection);
+        var hasCached = _qiliEvents.Count > 0 || _phoneEvents.Count > 0;
+        if (hasCached)
+            ApplyDeduplicationAndRender(qiliSettings);
+
         if (!phoneReady && !qiliConfigured)
         {
-            CalendarSummaryText.Text = "连接 Android 手机，或点击「来源与栖历」直连栖历日历。";
-            RenderSourceFilters();
-            BuildCalendarGrid();
-            RenderSelectedDay();
+            LoadingBar.Visibility = Visibility.Collapsed;
+            if (!hasCached)
+            {
+                CalendarSummaryText.Text = "连接手机，或点击「来源」登录栖历。";
+                BuildCalendarGrid();
+                RenderSelectedDay();
+            }
             return;
         }
 
-        CalendarSummaryText.Text = qiliConfigured && phoneReady
-            ? "正在同步栖历与手机日程…"
-            : qiliConfigured ? "正在拉取栖历日程…" : "正在读取手机日程…";
+        LoadingBar.Visibility = Visibility.Visible;
+        if (!hasCached)
+            CalendarSummaryText.Text = "正在加载日程…";
 
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var rangeStart = nowMs - 365L * 24L * 60L * 60L * 1000L;
         var rangeEnd = nowMs + 730L * 24L * 60L * 60L * 1000L;
-
         var errors = new List<string>();
-        var loadedLabels = new List<string>();
-        var combined = new List<UnifiedCalendarEvent>();
+        var owner = CalendarCacheStore.OwnerKey(qiliSettings);
+        var deviceId = connection?.RemoteDeviceId ?? string.Empty;
 
-        Task<IReadOnlyList<UnifiedCalendarEvent>>? qiliTask = null;
-        Task<IReadOnlyList<RemoteCalendarEvent>>? phoneTask = null;
+        var qiliTask = qiliConfigured
+            ? RefreshQiliAsync(version, qiliSettings, owner, rangeStart, rangeEnd, errors)
+            : Task.CompletedTask;
+        var phoneTask = phoneReady
+            ? RefreshPhoneAsync(version, connection!, deviceId, errors)
+            : Task.CompletedTask;
 
-        if (qiliConfigured)
-        {
-            qiliTask = LoadQiliSafeAsync(qiliSettings, rangeStart, rangeEnd, errors);
-        }
-        if (phoneReady)
-        {
-            phoneTask = LoadPhoneSafeAsync(connection!, errors);
-        }
+        await Task.WhenAll(qiliTask, phoneTask);
+        if (version != _loadVersion) return;
 
-        if (qiliTask != null)
-        {
-            var qiliEvents = await qiliTask;
-            if (version != _loadVersion) return;
-            if (qiliEvents.Count > 0 || _qiliLoadedOk)
-            {
-                combined.AddRange(qiliEvents);
-                loadedLabels.Add("栖历");
-            }
-        }
-
-        if (phoneTask != null)
-        {
-            var phoneEvents = await phoneTask;
-            if (version != _loadVersion) return;
-            if (phoneEvents.Count > 0 || !errors.Any(e => e.StartsWith("手机", StringComparison.Ordinal)))
-            {
-                combined.AddRange(phoneEvents.Select(e => e.ToUnified()));
-                loadedLabels.Add("手机");
-            }
-        }
-
-        _rawEvents = combined;
-        ApplyDeduplicationAndRender(qiliSettings, loadedLabels, errors);
+        LoadingBar.Visibility = Visibility.Collapsed;
+        ApplyDeduplicationAndRender(QiliSettingsStore.Load(), errors);
     }
 
-    private async Task<IReadOnlyList<UnifiedCalendarEvent>> LoadQiliSafeAsync(
+    private async Task RefreshQiliAsync(
+        int version,
         QiliSettingsState settings,
+        string owner,
         long rangeStart,
         long rangeEnd,
         List<string> errors)
@@ -167,165 +160,77 @@ public sealed partial class CalendarPage : Page
         try
         {
             var account = await QiliSettingsStore.TryLoadAccountAsync();
-            if (account == null) return Array.Empty<UnifiedCalendarEvent>();
+            if (account == null) return;
             var list = await _qiliClient.LoadAllEventsAsync(
                 account,
                 settings.IncludePersonal,
                 settings.IncludeGoogle,
                 rangeStart,
                 rangeEnd);
-            _qiliLoadedOk = true;
+            if (version != _loadVersion) return;
+            _qiliEvents = list.ToList();
+            CalendarCacheStore.SaveQili(owner, _qiliEvents);
             QiliSettingsStore.UpdateSyncTime(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            return list;
+            // Paint immediately once Qili completes even if phone is still responding.
+            ApplyDeduplicationAndRender(QiliSettingsStore.Load());
         }
         catch (Exception ex)
         {
-            errors.Add($"栖历：{ex.Message}（已保留手机回退）");
-            return Array.Empty<UnifiedCalendarEvent>();
+            lock (errors) errors.Add($"栖历更新失败：{ex.Message}");
         }
     }
 
-    private async Task<IReadOnlyList<RemoteCalendarEvent>> LoadPhoneSafeAsync(
+    private async Task RefreshPhoneAsync(
+        int version,
         SessionConnection connection,
+        string deviceId,
         List<string> errors)
     {
         try
         {
-            return await _client!.LoadCalendarAsync(connection);
+            var list = await _client!.LoadCalendarAsync(connection);
+            if (version != _loadVersion) return;
+            _phoneEvents = list.Select(e => e.ToUnified()).ToList();
+            CalendarCacheStore.SavePhone(deviceId, _phoneEvents);
+            // Paint immediately once phone completes even if Qili is still fetching.
+            ApplyDeduplicationAndRender(QiliSettingsStore.Load());
         }
         catch (Exception ex)
         {
-            errors.Add($"手机：{ex.Message}");
-            return Array.Empty<RemoteCalendarEvent>();
+            lock (errors) errors.Add($"手机更新失败：{ex.Message}");
         }
     }
 
     private void ApplyDeduplicationAndRender(
         QiliSettingsState settings,
-        IReadOnlyList<string>? loadedLabels = null,
         IReadOnlyList<string>? errors = null)
     {
         var hidden = new HashSet<string>(settings.HiddenSourceIds, StringComparer.Ordinal);
-        var merged = CalendarEventDeduplicator.Merge(_rawEvents, hidden);
+        var combined = new List<UnifiedCalendarEvent>(_qiliEvents.Count + _phoneEvents.Count);
+        combined.AddRange(_qiliEvents);
+        combined.AddRange(_phoneEvents);
+
+        var merged = CalendarEventDeduplicator.Merge(combined, hidden);
         _events = merged.Events;
         _sources = merged.Sources;
-        _exactMergedCount = merged.ExactMergedCount;
         _nearMatchCount = merged.NearMatchCount;
         _eventsByDate = BuildEventsByDate(_events);
 
-        var summaryParts = new List<string>();
-        if (_events.Count == 0 && _rawEvents.Count == 0)
-            summaryParts.Add("没有可显示的日程");
+        var parts = new List<string>();
+        if (_events.Count == 0 && combined.Count == 0)
+            parts.Add("暂无日程");
         else if (_events.Count == 0)
-            summaryParts.Add("当前筛选下没有日程");
+            parts.Add("当前筛选无日程");
         else
-            summaryParts.Add($"共 {_events.Count} 条日程");
+            parts.Add($"{_events.Count} 条日程");
 
-        if (_exactMergedCount > 0)
-            summaryParts.Add($"已合并 {_exactMergedCount} 条重复");
-        if (_nearMatchCount > 0)
-            summaryParts.Add($"{_nearMatchCount} 条疑似重复待核对");
-        if (loadedLabels is { Count: > 0 })
-            summaryParts.Add(string.Join(" + ", loadedLabels));
-        if (errors is { Count: > 0 })
-            summaryParts.Add(string.Join("；", errors));
+        if (hidden.Count > 0) parts.Add("已筛选");
+        if (_nearMatchCount > 0) parts.Add($"{_nearMatchCount} 条疑似重复");
+        if (errors is { Count: > 0 }) parts.Add(string.Join("；", errors));
 
-        CalendarSummaryText.Text = string.Join(" · ", summaryParts);
-        RenderSourceFilters();
+        CalendarSummaryText.Text = string.Join(" · ", parts);
         BuildCalendarGrid();
         RenderSelectedDay();
-    }
-
-    private void RenderSourceFilters()
-    {
-        SourceFilterPanel.Children.Clear();
-        if (_sources.Count == 0)
-        {
-            SourceFilterPanel.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        SourceFilterPanel.Visibility = Visibility.Visible;
-        var settings = QiliSettingsStore.Load();
-        var hidden = new HashSet<string>(settings.HiddenSourceIds, StringComparer.Ordinal);
-
-        var allSelected = hidden.Count == 0;
-        var allButton = CreateFilterChip(
-            $"全部来源 ({_rawEvents.Count})",
-            allSelected,
-            null);
-        allButton.Click += (_, _) =>
-        {
-            QiliSettingsStore.ResetHiddenSources();
-            ApplyDeduplicationAndRender(QiliSettingsStore.Load());
-        };
-        SourceFilterPanel.Children.Add(allButton);
-
-        foreach (var source in _sources)
-        {
-            var isVisible = !hidden.Contains(source.SourceId);
-            var label = source.MergedAwayCount > 0 && isVisible
-                ? $"{source.DisplayName} ({source.EventCount - source.MergedAwayCount}/{source.EventCount})"
-                : $"{source.DisplayName} ({source.EventCount})";
-            Color? dotColor = source.Color is { } packed && packed != 0
-                ? Color.FromArgb(255, (byte)(unchecked((uint)packed) >> 16), (byte)(unchecked((uint)packed) >> 8), (byte)unchecked((uint)packed))
-                : null;
-            var chip = CreateFilterChip(label, isVisible, dotColor);
-            ToolTipService.SetToolTip(
-                chip,
-                source.ReadOnly
-                    ? $"{source.DisplayName} · 只读 · 优先级 P{source.Priority}\n点击显示或隐藏此来源"
-                    : $"{source.DisplayName} · 可读写 · 优先级 P{source.Priority}\n点击显示或隐藏此来源");
-            var sourceId = source.SourceId;
-            chip.Click += (_, _) =>
-            {
-                var currentHidden = QiliSettingsStore.Load().HiddenSourceIds.Contains(sourceId, StringComparer.Ordinal);
-                QiliSettingsStore.SetSourceHidden(sourceId, !currentHidden);
-                ApplyDeduplicationAndRender(QiliSettingsStore.Load());
-            };
-            SourceFilterPanel.Children.Add(chip);
-        }
-    }
-
-    private HandCursorButton CreateFilterChip(string text, bool active, Color? dotColor)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        if (dotColor is { } c)
-        {
-            panel.Children.Add(new Border
-            {
-                Width = 8,
-                Height = 8,
-                CornerRadius = new CornerRadius(4),
-                Background = new SolidColorBrush(active ? c : ThemeBrushes.Color(RootGrid, "HingeM3OutlineVariantBrush")),
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-        }
-        panel.Children.Add(ThemeBrushes.Text(new TextBlock
-        {
-            Text = text,
-            Foreground = active
-                ? new SolidColorBrush(ThemeBrushes.Color(RootGrid, "HingeM3OnSecondaryContainerBrush"))
-                : SecondaryTextBrush(),
-            VerticalAlignment = VerticalAlignment.Center,
-        }, "HingeM3CaptionStyle"));
-
-        return new HandCursorButton
-        {
-            Content = panel,
-            Style = (Style)Application.Current.Resources["HingeM3TextButtonStyle"],
-            Padding = new Thickness(10, 4, 10, 4),
-            MinHeight = 28,
-            CornerRadius = new CornerRadius(14),
-            Background = active
-                ? new SolidColorBrush(ThemeBrushes.Color(RootGrid, "HingeM3SecondaryContainerBrush"))
-                : new SolidColorBrush(ThemeBrushes.Color(RootGrid, "HingeM3SurfaceContainerLowBrush")),
-            BorderBrush = new SolidColorBrush(ThemeBrushes.Color(RootGrid, "HingeM3OutlineVariantBrush"))
-            {
-                Opacity = active ? 0 : 0.6,
-            },
-            BorderThickness = new Thickness(active ? 0 : 1),
-        };
     }
 
     private Dictionary<DateTime, List<UnifiedCalendarEvent>> BuildEventsByDate(
@@ -367,8 +272,6 @@ public sealed partial class CalendarPage : Page
     private static (DateTime StartDate, DateTime EndDate) GetEventDateRange(UnifiedCalendarEvent item)
     {
         var range = CalendarEventDateRange.GetInclusiveDates(item.Start, item.End, item.AllDay);
-
-        // Keep malformed providers from producing an unbounded month-view layout.
         return (range.StartDate, (range.EndDate - range.StartDate).TotalDays > 366
             ? range.StartDate.AddDays(366)
             : range.EndDate);
@@ -402,7 +305,6 @@ public sealed partial class CalendarPage : Page
     {
         BuildCalendarGrid();
         RenderSelectedDay();
-        RenderSourceFilters();
     }
 
     private void BuildCalendarGrid()
@@ -824,6 +726,10 @@ public sealed partial class CalendarPage : Page
         new Flyout { Content = content }.ShowAt(button);
     }
 
+    /// <summary>
+    /// Keep the primary agenda row focused on what the user actually reads:
+    /// title, time, location, and optional short note. Source details live in tooltip & click dialog.
+    /// </summary>
     private FrameworkElement CreateEventDetailsRow(UnifiedCalendarEvent item)
     {
         var eventColor = ResolveEventColor(item);
@@ -850,7 +756,7 @@ public sealed partial class CalendarPage : Page
             TextWrapping = TextWrapping.Wrap,
         }, "HingeM3RowTitleStyle"));
 
-        if (item.PossibleDuplicate)
+        if (item.PossibleDuplicate || !string.IsNullOrWhiteSpace(item.ConflictNote))
         {
             heading.Children.Add(new Border
             {
@@ -859,7 +765,7 @@ public sealed partial class CalendarPage : Page
                 Padding = new Thickness(6, 1, 6, 1),
                 Child = ThemeBrushes.Text(new TextBlock
                 {
-                    Text = "疑似重复",
+                    Text = !string.IsNullOrWhiteSpace(item.ConflictNote) ? "有差异" : "疑似重复",
                     Foreground = new SolidColorBrush(ThemeBrushes.Color(RootGrid, "HingeM3OnTertiaryContainerBrush")),
                 }, "HingeM3CaptionStyle"),
             });
@@ -867,32 +773,33 @@ public sealed partial class CalendarPage : Page
 
         var metadata = new List<string>();
         if (!item.AllDay) metadata.Add(FormatTime(item.Start, item.End));
-        if (!string.IsNullOrWhiteSpace(item.EventType)) metadata.Add($"类型：{item.EventType.Trim()}");
+        if (!string.IsNullOrWhiteSpace(item.Location)) metadata.Add(item.Location.Trim());
+        if (!string.IsNullOrWhiteSpace(item.EventType) && item.EventType.Trim() != "个人")
+            metadata.Add(item.EventType.Trim());
 
-        var sourceSummary = item.MergedSources.Count > 1
-            ? $"来源：{string.Join(" + ", item.MergedSources)}（已合并）"
-            : $"来源：{item.MergedSources.FirstOrDefault() ?? CalendarSourceKinds.DisplayLabel(item.SourceKind, item.CalendarName)}";
-        if (item.ReadOnly) sourceSummary += " · 只读";
-        metadata.Add(sourceSummary);
-
-        if (!string.IsNullOrWhiteSpace(item.ConflictNote)) metadata.Add(item.ConflictNote);
-        if (!string.IsNullOrWhiteSpace(item.Location)) metadata.Add($"地点：{item.Location.Trim()}");
-        if (!string.IsNullOrWhiteSpace(item.Description)) metadata.Add(item.Description.Trim());
-
-        var body = new StackPanel
+        var body = new StackPanel { Spacing = 3 };
+        body.Children.Add(heading);
+        if (metadata.Count > 0)
         {
-            Spacing = 3,
-            Children =
+            body.Children.Add(ThemeBrushes.Text(new TextBlock
             {
-                heading,
-                ThemeBrushes.Text(new TextBlock
-                {
-                    Text = string.Join(" · ", metadata),
-                    Foreground = SecondaryTextBrush(),
-                    TextWrapping = TextWrapping.Wrap,
-                }, "HingeM3SupportingStyle"),
-            },
-        };
+                Text = string.Join(" · ", metadata),
+                Foreground = SecondaryTextBrush(),
+                TextWrapping = TextWrapping.Wrap,
+            }, "HingeM3SupportingStyle"));
+        }
+        if (!string.IsNullOrWhiteSpace(item.Description))
+        {
+            body.Children.Add(ThemeBrushes.Text(new TextBlock
+            {
+                Text = item.Description.Trim(),
+                Foreground = SecondaryTextBrush(),
+                MaxLines = 2,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = TextWrapping.Wrap,
+            }, "HingeM3CaptionStyle"));
+        }
+
         var row = new Grid { ColumnSpacing = 12 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -906,13 +813,15 @@ public sealed partial class CalendarPage : Page
         Grid.SetColumn(body, 1);
         row.Children.Add(body);
 
-        return new Border
+        var wrapper = new Border
         {
             BorderBrush = CalendarGridBorderBrush(),
             BorderThickness = new Thickness(0, 0, 0, 0.5),
-            Padding = new Thickness(8, 9, 8, 9),
+            Padding = new Thickness(8, 10, 8, 10),
             Child = row,
         };
+        ToolTipService.SetToolTip(wrapper, EventTooltip(item));
+        return wrapper;
     }
 
     private void RenderSelectedDay()
@@ -938,6 +847,7 @@ public sealed partial class CalendarPage : Page
         {
             var row = new ListViewItem
             {
+                Tag = item,
                 Content = CreateEventDetailsRow(item),
                 Padding = new Thickness(0),
                 Background = TransparentBrush(),
@@ -945,6 +855,57 @@ public sealed partial class CalendarPage : Page
             AutomationProperties.SetName(row, EventTooltip(item));
             EventsList.Items.Add(row);
         }
+    }
+
+    private async void EventsList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not UnifiedCalendarEvent direct)
+        {
+            var item = EventsList.Items
+                .OfType<ListViewItem>()
+                .FirstOrDefault(lvi => ReferenceEquals(lvi.Content, e.ClickedItem))?.Tag as UnifiedCalendarEvent;
+            if (item == null) return;
+            await ShowEventDetailsDialogAsync(item);
+            return;
+        }
+        await ShowEventDetailsDialogAsync(direct);
+    }
+
+    private async Task ShowEventDetailsDialogAsync(UnifiedCalendarEvent item)
+    {
+        var panel = new StackPanel { Spacing = 8, MinWidth = 320, MaxWidth = 440 };
+        var (startDate, endDate) = GetEventDateRange(item);
+        var timeLine = item.AllDay
+            ? startDate == endDate ? $"{startDate:yyyy年M月d日} · 全天" : $"{startDate:yyyy年M月d日} – {endDate:yyyy年M月d日} · 全天"
+            : $"{startDate:yyyy年M月d日} · {FormatTime(item.Start, item.End)}";
+
+        panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = timeLine, TextWrapping = TextWrapping.Wrap }, "HingeM3RowTitleStyle"));
+        if (!string.IsNullOrWhiteSpace(item.Location))
+            panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = $"地点：{item.Location.Trim()}", TextWrapping = TextWrapping.Wrap }, "HingeM3SupportingStyle"));
+        if (!string.IsNullOrWhiteSpace(item.Description))
+            panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = item.Description.Trim(), TextWrapping = TextWrapping.Wrap }, "HingeM3SupportingStyle"));
+
+        var sourceLabels = item.MergedSources.Count > 0
+            ? string.Join("、", item.MergedSources)
+            : CalendarSourceKinds.DisplayLabel(item.SourceKind, item.CalendarName);
+        var footer = $"来源：{sourceLabels}" + (item.ReadOnly ? "（只读）" : string.Empty);
+        if (!string.IsNullOrWhiteSpace(item.EventType)) footer += $" · {item.EventType.Trim()}";
+        panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = footer, TextWrapping = TextWrapping.Wrap, Foreground = MutedTextBrush() }, "HingeM3CaptionStyle"));
+
+        if (item.PossibleDuplicate)
+            panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = "提示：存在同名且时间相近（≤15 分钟）的另一条日程，未自动合并。", TextWrapping = TextWrapping.Wrap }, "HingeM3CaptionStyle"));
+        if (!string.IsNullOrWhiteSpace(item.ConflictNote))
+            panel.Children.Add(ThemeBrushes.Text(new TextBlock { Text = $"提示：{item.ConflictNote}", TextWrapping = TextWrapping.Wrap }, "HingeM3CaptionStyle"));
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = RootGrid.XamlRoot,
+            Title = EventTitle(item),
+            Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        await MainWindow.ShowM3ContentDialogAsync(dialog);
     }
 
     private static string EventTitle(UnifiedCalendarEvent item) =>
@@ -970,14 +931,13 @@ public sealed partial class CalendarPage : Page
             EventTitle(item),
             item.AllDay ? "全天" : FormatTime(item.Start, item.End),
         };
-        if (!string.IsNullOrWhiteSpace(item.EventType)) details.Add($"类型：{item.EventType.Trim()}");
+        if (!string.IsNullOrWhiteSpace(item.Location)) details.Add(item.Location.Trim());
         var sourceLabel = item.MergedSources.Count > 1
-            ? $"{string.Join(" + ", item.MergedSources)}（已合并）"
+            ? string.Join("、", item.MergedSources)
             : item.MergedSources.FirstOrDefault() ?? CalendarSourceKinds.DisplayLabel(item.SourceKind, item.CalendarName);
         details.Add($"来源：{sourceLabel}");
-        if (item.PossibleDuplicate) details.Add("提示：与另一来源同名且时间相近（疑似重复）");
+        if (item.PossibleDuplicate) details.Add("疑似重复");
         if (!string.IsNullOrWhiteSpace(item.ConflictNote)) details.Add(item.ConflictNote);
-        if (!string.IsNullOrWhiteSpace(item.Location)) details.Add($"地点：{item.Location.Trim()}");
         return string.Join("\n", details);
     }
 
@@ -1069,7 +1029,7 @@ public sealed partial class CalendarPage : Page
     {
         var changed = await QiliSettingsDialog.ShowAsync(RootGrid.XamlRoot, _sources);
         if (changed)
-            await LoadAsync(_connectionProvider is null ? _connection : _connectionProvider());
+            ApplyDeduplicationAndRender(QiliSettingsStore.Load());
     }
 
     private void TodayButton_Click(object sender, RoutedEventArgs e)
@@ -1119,7 +1079,7 @@ public sealed partial class CalendarPage : Page
 
             if (!qiliConfigured && !phoneReady)
             {
-                await ShowMessageAsync("无法创建日程", "请先连接 Android 手机，或在「来源与栖历」中登录栖历。", false);
+                await ShowMessageAsync("无法创建日程", "请先连接 Android 手机，或在「来源」中登录栖历。", false);
                 return;
             }
 
@@ -1144,7 +1104,7 @@ public sealed partial class CalendarPage : Page
             };
             var descriptionBox = new TextBox
             {
-                Header = "备注（可选，保存到栖历时生效）",
+                Header = "备注（可选）",
                 PlaceholderText = "输入备注",
                 AcceptsReturn = true,
                 MinHeight = 64,
@@ -1174,7 +1134,7 @@ public sealed partial class CalendarPage : Page
 
             var saveToQiliCheck = new HandCursorCheckBox
             {
-                Content = "直接保存到「栖历 · 个人日历」",
+                Content = "直接保存到栖历",
                 IsChecked = qiliConfigured,
                 IsEnabled = qiliConfigured && phoneReady,
                 Visibility = qiliConfigured ? Visibility.Visible : Visibility.Collapsed,
@@ -1192,7 +1152,7 @@ public sealed partial class CalendarPage : Page
                 XamlRoot = RootGrid.XamlRoot,
                 Title = "创建新日程",
                 Content = new ScrollViewer { Content = content, MaxHeight = 520 },
-                PrimaryButtonText = qiliConfigured ? "保存日程" : "在手机日历中创建",
+                PrimaryButtonText = qiliConfigured ? "保存" : "在手机日历中创建",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary,
             };
@@ -1239,11 +1199,10 @@ public sealed partial class CalendarPage : Page
                         descriptionBox.Text.Trim());
                     await _qiliClient.PutEventAsync(account, null, null, uid, ics);
                     await LoadAsync(connection);
-                    CalendarSummaryText.Text = $"已保存到栖历 · 个人日历：{title}";
                 }
                 catch (Exception exception)
                 {
-                    CalendarSummaryText.Text = $"保存到栖历失败：{exception.Message}";
+                    CalendarSummaryText.Text = $"保存失败：{exception.Message}";
                 }
                 return;
             }
@@ -1272,7 +1231,7 @@ public sealed partial class CalendarPage : Page
                     allDay,
                     locationBox.Text.Trim());
                 CalendarSummaryText.Text = opened
-                    ? "已在手机日历中打开新建日程页面，保存后点击刷新即可同步。"
+                    ? "已在手机日历中打开新建页面。"
                     : "手机没有可用的日历应用。";
             }
             catch (Exception exception)
@@ -1314,41 +1273,26 @@ public sealed partial class CalendarPage : Page
     }
 
     private Brush PrimaryTextBrush() => ThemeBrushes.Primary(RootGrid);
-
     private Brush SecondaryTextBrush() => ThemeBrushes.Secondary(RootGrid);
-
     private Brush MutedTextBrush() => ThemeBrushes.Muted(RootGrid);
-
     private Brush AccentBrush() => ThemeBrushes.Accent(RootGrid);
-
     private Brush AccentOnBrush() => ThemeBrushes.OnAccent(RootGrid);
-
     private Brush CalendarGridBorderBrush() => new SolidColorBrush(
         ThemeBrushes.Color(RootGrid, "HingeM3OutlineVariantBrush")) { Opacity = 0.22 };
-
     private Brush MutedCellBrush() => ThemeBrushes.MutedSurface(RootGrid);
-
     private static Brush TransparentBrush() => new SolidColorBrush(Colors.Transparent);
 
     private void ConfigureDayButtonVisuals(Button button, Border dayIndicator, bool emphasized)
     {
         var normalBackground = TransparentBrush();
-        var pointerOverBackground = new SolidColorBrush(ThemeBrushes.Color(RootGrid, "HingeM3OnSurfaceBrush"))
-        {
-            Opacity = 0.06,
-        };
-        var pressedBackground = new SolidColorBrush(ThemeBrushes.Color(RootGrid, "HingeM3PrimaryBrush"))
-        {
-            Opacity = 0.12,
-        };
+        var pointerOverBackground = new SolidColorBrush(ThemeBrushes.Color(RootGrid, "HingeM3OnSurfaceBrush")) { Opacity = 0.06 };
+        var pressedBackground = new SolidColorBrush(ThemeBrushes.Color(RootGrid, "HingeM3PrimaryBrush")) { Opacity = 0.12 };
         var foreground = PrimaryTextBrush();
         var focusBorder = AccentBrush();
         button.UseSystemFocusVisuals = true;
         button.FocusVisualPrimaryBrush = focusBorder;
-        button.FocusVisualSecondaryBrush = new SolidColorBrush(
-            ThemeBrushes.Color(RootGrid, "HingeM3SurfaceBrush"));
+        button.FocusVisualSecondaryBrush = new SolidColorBrush(ThemeBrushes.Color(RootGrid, "HingeM3SurfaceBrush"));
 
-        // Every pointer state uses the same date marker; events cannot move its center.
         if (!emphasized)
         {
             button.PointerEntered += (_, _) => dayIndicator.Background = pointerOverBackground;

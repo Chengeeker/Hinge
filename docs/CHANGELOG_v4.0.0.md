@@ -55,9 +55,20 @@ Android 和 Windows 本次统一升级为 **4.0.0**（Android 构建号 **275**�
 - Android 仅提供 ARM64 安装包，沿用原包名与原签名，可直接覆盖升级，不要先卸载。
 - Windows 提供 x64 安装版与便携版。需要资源管理器右键菜单时推荐使用安装版；使用便携版请完整解压到独立目录后运行 `Hinge.exe`。
 
-## 下载与校验
+## 下载
 
-- 本版构建与附件校验值将在正式发布 `v4.0.0` Tag 并上传产物后补充。
-- `Hinge-4.0.0-Android-arm64.apk`
-- `Hinge-4.0.0-Windows-x64-Setup.exe`
-- `Hinge-4.0.0-Windows-x64-Portable.zip`
+| 平台 | 下载 | 使用方式 |
+| --- | --- | --- |
+| Android 4.0.0（275） | [arm64-v8a](https://github.com/Chengeeker/Hinge/releases/download/v4.0.0/Hinge-4.0.0-Android-arm64.apk) | 覆盖安装 |
+| Windows 4.0.0 | [x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v4.0.0/Hinge-4.0.0-Windows-x64-Setup.exe) | 使用安装器升级 |
+| Windows 4.0.0 | [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v4.0.0/Hinge-4.0.0-Windows-x64-Portable.zip) | 完整解压到独立目录，运行 Hinge.exe |
+
+构建记录：[Android ARM64（52218101252）](https://github.com/Chengeeker/Hinge/actions/runs/52218101252) · [Windows x64（52218101294）](https://github.com/Chengeeker/Hinge/actions/runs/52218101294)
+
+## 文件校验
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `Hinge-4.0.0-Android-arm64.apk` | `7d4ce91d758caf79d173b4069f9f85a826a6427101c73bbd435016dca3320267` |
+| `Hinge-4.0.0-Windows-x64-Setup.exe` | `d9bb137c5b35dda5261f1a402a32f3ceea44a72cb86797dfed6bc700f67d2d37` |
+| `Hinge-4.0.0-Windows-x64-Portable.zip` | `d9bc7de4c0d373fb64feebe9e0ec3ae8a54548bc85eb0d4678024ef56f62a803` |

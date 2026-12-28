@@ -84,6 +84,13 @@ class WakeOnLanTest {
         assertThrows(IllegalArgumentException::class.java) { WakeOnLan.selectLink(emptyList(), target.address) }
     }
 
+    @Test fun dualWifiSameBroadcastSubnetDoesNotFailAsAmbiguous() {
+        val first = PhoneLink(ipv4("192.168.10.49"), 24)
+        val second = PhoneLink(ipv4("192.168.10.88"), 24)
+        val selected = WakeOnLan.selectLink(listOf(first, second), target.address)
+        assertEquals(ipv4("192.168.10.255"), selected.destinations.first())
+    }
+
     @Test fun deviceBindingAndForgetDoNotAffectAnotherComputerOrCreateTrust() {
         val first = mapOf("deviceId" to "Alpha", "name" to "PC", "trustState" to "trusted")
         val second = first + mapOf("deviceId" to "Beta", "platform" to "windows")

@@ -71,23 +71,45 @@ internal object WakeOnLan {
         }
     }
 
-    fun selectLink(links: List<PhoneLink>, address: String): PhoneLink {
+    fun selectLink(links: List<PhoneLink>, address: String, preferredNetwork: android.net.Network? = null): PhoneLink {
         val ip = requireNotNull(parseAddress(address)) { "请输入电脑的局域网 IPv4 地址" }
         val matches = links.filter { it.accepts(ip) }
         require(matches.isNotEmpty() && links.none { it.local == ip }) {
             "请连接电脑所在的 Wi-Fi 或有线网络，并检查电脑的局域网地址"
         }
-        return requireNotNull(matches.singleOrNull()) { "多个局域网与电脑地址匹配，请先断开多余的网络" }
+        matches.singleOrNull()?.let { return it }
+        if (preferredNetwork != null) {
+            val preferred = matches.filter { it.network == preferredNetwork }
+            preferred.singleOrNull()?.let { return it }
+            if (preferred.isNotEmpty() && preferred.map { it.destinations.first() }.distinct().size == 1) {
+                return preferred.first()
+            }
+        }
+        // Dual-Wi-Fi / Dual-STA (e.g. ColorOS 2.4G + 5G) or duplicate link entries can expose
+        // multiple interfaces on the exact same broadcast subnet without any ambiguity.
+        if (matches.map { it.destinations.first() }.distinct().size == 1) {
+            return matches.first()
+        }
+        throw IllegalArgumentException("多个局域网与电脑地址匹配，请先断开多余的网络")
     }
 
     @Suppress("DEPRECATION")
-    private fun links(context: Context): List<PhoneLink> {
+    private fun links(context: Context): Pair<List<PhoneLink>, android.net.Network?> {
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        return buildList {
+        val active = manager.activeNetwork?.takeIf { network ->
+            val caps = manager.getNetworkCapabilities(network) ?: return@takeIf false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_WIFI_P2P) &&
+                (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+        }
+        val list = buildList {
             for (network in manager.allNetworks) {
                 val caps = manager.getNetworkCapabilities(network) ?: continue
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_WIFI_P2P) ||
                     !(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                         caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) continue
                 val properties = manager.getLinkProperties(network) ?: continue
@@ -98,14 +120,16 @@ internal object WakeOnLan {
                     }
                 }
             }
-        }
+        }.distinctBy { Triple(it.network, it.local, it.prefix) }
+        return list to active
     }
 
     /** The computer IP only selects a local subnet. It is never a UDP destination. */
     fun send(context: Context, target: WakeTarget) {
         val data = magicPacket(target.mac)
         try {
-            val link = selectLink(links(context), target.address)
+            val (candidates, preferred) = links(context)
+            val link = selectLink(candidates, target.address, preferred)
             DatagramSocket(InetSocketAddress(link.local, 0)).use { socket ->
                 checkNotNull(link.network).bindSocket(socket)
                 socket.broadcast = true

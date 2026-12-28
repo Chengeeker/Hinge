@@ -30,6 +30,8 @@ public sealed partial class PhotosPage : Page
     private readonly HashSet<ScrollViewer> _photoScrollViewers = new();
     private readonly List<RemotePhotoAlbum> _albums = new();
     private readonly List<RemotePhotoItem> _loadedPhotos = new();
+    private string _searchQuery = string.Empty;
+    private bool _clearingSearch;
     private int _loadVersion;
     private int _photoLoadGeneration;
     private int _photoOffset;
@@ -195,6 +197,7 @@ public sealed partial class PhotosPage : Page
         ExitPhotoSelectionMode();
         _currentAlbum = null;
         _timelineMode = false;
+        ResetSearch("搜索相册集");
         if (PhotoViewModeOptions.SelectedIndex != 0) PhotoViewModeOptions.SelectedIndex = 0;
         AlbumsGrid.Items.Clear();
         PhotosGrid.Items.Clear();
@@ -296,10 +299,68 @@ public sealed partial class PhotosPage : Page
         }
     }
 
+    private void ResetSearch(string placeholder)
+    {
+        _searchQuery = string.Empty;
+        _clearingSearch = true;
+        try
+        {
+            SearchBox.Text = string.Empty;
+            SearchBox.PlaceholderText = placeholder;
+        }
+        finally
+        {
+            _clearingSearch = false;
+        }
+    }
+
+    private async void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        if (_clearingSearch) return;
+        _searchQuery = (sender.Text ?? string.Empty).Trim();
+        await ApplySearchFilterAsync();
+    }
+
+    private async void SearchBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    {
+        if (_clearingSearch) return;
+        _searchQuery = (args.QueryText ?? sender.Text ?? string.Empty).Trim();
+        await ApplySearchFilterAsync();
+    }
+
+    private async Task ApplySearchFilterAsync()
+    {
+        if (_currentAlbum != null || _timelineMode)
+        {
+            await RenderPhotoTilesAsync(_loadVersion);
+        }
+        else
+        {
+            RenderAlbumTiles(_loadVersion);
+        }
+    }
+
     private void RenderAlbumTiles(int version)
     {
         AlbumsGrid.Items.Clear();
-        foreach (var album in SortAlbums(_albums))
+        var filtered = string.IsNullOrWhiteSpace(_searchQuery)
+            ? _albums
+            : _albums.Where(a => a.Name.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (_albums.Count > 0 && filtered.Count == 0)
+        {
+            AlbumsGrid.Items.Add(new HandCursorGridViewItem
+            {
+                IsHitTestVisible = false,
+                Content = ThemeBrushes.Text(new TextBlock
+                {
+                    Text = "未找到匹配的相册集。",
+                    Padding = new Thickness(16, 24, 16, 24),
+                    Foreground = ThemeBrushes.Secondary(this)
+                })
+            });
+            return;
+        }
+        foreach (var album in SortAlbums(filtered))
         {
             var (tile, image) = BuildAlbumTile(album);
             var item = new HandCursorGridViewItem { Tag = album, Content = tile };
@@ -356,6 +417,7 @@ public sealed partial class PhotosPage : Page
         var connection = (_connectionProvider is null ? _connection : _connectionProvider());
         _connection = connection;
         _timelineMode = true;
+        ResetSearch("搜索全部图片");
         _currentAlbum = null;
         int version = ++_loadVersion;
         ExitPhotoSelectionMode();
@@ -398,6 +460,7 @@ public sealed partial class PhotosPage : Page
         int version = ++_loadVersion;
         ExitPhotoSelectionMode();
         _currentAlbum = album;
+        ResetSearch("搜索当前相册");
         AlbumsGrid.Visibility = Visibility.Collapsed;
         PhotosGrid.Visibility = Visibility.Visible;
         SelectPhotosButton.Visibility = Visibility.Visible;
@@ -1154,7 +1217,24 @@ public sealed partial class PhotosPage : Page
                 .ToHashSet(StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         PhotosGrid.Items.Clear();
-        await AddPhotoTilesAsync(SortPhotos(_loadedPhotos).ToList(), version);
+        var filtered = string.IsNullOrWhiteSpace(_searchQuery)
+            ? _loadedPhotos
+            : _loadedPhotos.Where(p => p.Name.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (_loadedPhotos.Count > 0 && filtered.Count == 0)
+        {
+            PhotosGrid.Items.Add(new HandCursorGridViewItem
+            {
+                IsHitTestVisible = false,
+                Content = ThemeBrushes.Text(new TextBlock
+                {
+                    Text = "未找到匹配的图片。",
+                    Padding = new Thickness(16, 24, 16, 24),
+                    Foreground = ThemeBrushes.Secondary(this)
+                })
+            });
+            return;
+        }
+        await AddPhotoTilesAsync(SortPhotos(filtered).ToList(), version);
 
         if (IsPhotoSelectionMode && selectedKeys.Count > 0)
         {

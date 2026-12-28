@@ -21,6 +21,17 @@
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <local:HandCursorButton x:Name="SelectPhotosButton" AutomationProperties.AutomationId="PhotosPage.SelectPhotosButton" Content="选择" Visibility="Collapsed" VerticalAlignment="Center" />
+                        <AutoSuggestBox
+                            x:Name="SearchBox"
+                            AutomationProperties.AutomationId="PhotosPage.SearchBox"
+                            AutomationProperties.Name="搜索相册或图片"
+                            PlaceholderText="搜索相册集"
+                            QueryIcon="Find"
+                            MinWidth="180"
+                            MaxWidth="240"
+                            VerticalAlignment="Center"
+                            TextChanged="SearchBox_TextChanged"
+                            QuerySubmitted="SearchBox_QuerySubmitted" />
                         <ComboBox x:Name="PhotoViewModeOptions" AutomationProperties.Name="照片视图" AutomationProperties.AutomationId="PhotosPage.PhotoViewModeOptions" SelectedIndex="0" SelectedValuePath="Tag" MinWidth="120" VerticalAlignment="Center" Style="{StaticResource HingeM3DesktopFilterStyle}">
                             <ComboBoxItem Content="相册集" Tag="albums" />
                             <ComboBoxItem Content="时光轴" Tag="timeline" />

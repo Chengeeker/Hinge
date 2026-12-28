@@ -1,5 +1,15 @@
 # Changelog
 
+## [Hinge 4.0.0 · Android 和 Windows](docs/CHANGELOG_v4.0.0.md) · 2026-12-28
+
+- Android 和 Windows 版本号统一升级为 **4.0.0**（Android 构建号 **275**）。
+- 完整内置栖历（CalDAV）日历能力：支持登录、去重、本地缓存、增删改查、重复/提醒、离线队列、`.ics` 导入导出、独立「日历管理」页面与双端年月快捷切换，修复 Android 读取无错误订阅状态返回 `null` 的问题。
+- 强化双端 Markdown 笔记编辑器：补齐多级标题、行内格式、续行、缩进、撤销/重做、代码块复制、表格、标签筛选、排序、`.md` 导出与可勾选富文本预览。
+- 集成统一 Cloud Relay 3.x：支持一键部署/原地升级 Cloudflare Worker、Web 面板单次票据跳转、一次性邀请授权与已保存令牌查看/复制。
+- Android 首页电脑卡片支持点击左侧缩略图直达「电脑桌面」、点击右侧进入「电脑详情」，对齐 UU 远程手势；全屏 1:1 复用 Lucent Player 图片播放器并修复空白处误震动。
+- Windows 补齐相册根目录「搜索全部图片」与相册内搜索、统一全应用 `40px` 按钮高度与 M3 弹窗样式，并移除设置页冗余的「日历与栖历」入口。
+- 许可证切换为 MITNC-1.0。[查看自 3.14.1 起的完整更新日志](docs/CHANGELOG_v4.0.0.md)
+
 ## [Hinge 3.14.1 · Android 和 Windows](docs/CHANGELOG_v3.14.1.md) · 2026-12-20
 
 - Android 修复了点「下载更新」或「查看发行页」时可能无法打开浏览器的问题。遇到提示时可直接[下载 APK](https://github.com/Chengeeker/Hinge/releases/download/v3.14.1/Hinge-3.14.1-Android-arm64.apk) 覆盖升级。

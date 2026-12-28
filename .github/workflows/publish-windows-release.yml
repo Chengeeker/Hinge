@@ -1,0 +1,45 @@
+name: Publish release assets (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v4.0.0)'
+        required: true
+        type: string
+      version:
+        description: 'Version number (e.g. 4.0.0)'
+        required: true
+        type: string
+      run_id:
+        description: 'Windows CI run ID providing hinge-windows-x64'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  attach-windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download Windows bundle from CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh run download "${{ inputs.run_id }}" --repo "${{ github.repository }}" -n hinge-windows-x64 -D dist
+          mv dist/Hinge-Setup.exe "dist/Hinge-${{ inputs.version }}-Windows-x64-Setup.exe"
+          mv dist/Hinge-Windows.zip "dist/Hinge-${{ inputs.version }}-Windows-x64-Portable.zip"
+          ls -lh dist/
+          sha256sum "dist/Hinge-${{ inputs.version }}-Windows-x64-Setup.exe" "dist/Hinge-${{ inputs.version }}-Windows-x64-Portable.zip" | tee dist/checksums.txt
+      - name: Upload Windows assets to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.tag }}" \
+            "dist/Hinge-${{ inputs.version }}-Windows-x64-Setup.exe" \
+            "dist/Hinge-${{ inputs.version }}-Windows-x64-Portable.zip" \
+            --repo "${{ github.repository }}" --clobber

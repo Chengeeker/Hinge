@@ -215,22 +215,25 @@ internal fun ComputerHomeCard(
     nearby: Boolean,
     relayOnline: Boolean = false,
     deviceIdHint: String? = null,
+    onPreviewClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val (statusText, statusColor) = peerStatusVisual(connected, connecting, checking, nearby, relayOnline)
     val wallpaper = rememberPcWallpaper(model, deviceId, connectionId)
     Surface(
-        onClick = onClick,
         modifier = Modifier.fillMaxWidth().height(104.dp),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            ComputerHeroBanner(wallpaper = wallpaper, modifier = Modifier.weight(0.42f).fillMaxHeight()) {
+            ComputerHeroBanner(
+                wallpaper = wallpaper,
+                modifier = Modifier.weight(0.42f).fillMaxHeight().clickable(onClick = onPreviewClick ?: onClick),
+            ) {
                 StatusPill(statusText, statusColor, Modifier.align(Alignment.TopStart).padding(8.dp))
             }
             Row(
-                Modifier.weight(0.58f).fillMaxHeight().padding(start = 16.dp, end = 12.dp),
+                Modifier.weight(0.58f).fillMaxHeight().clickable(onClick = onClick).padding(start = 16.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {

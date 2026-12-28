@@ -213,7 +213,8 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
                 val connecting = sameDeviceId(model.connectingDevice, id)
                 val relayOnline = !connected && !nearby && model.deviceReachability(id) == DeviceReachability.RELAY_ONLINE
                 val duplicate = connectedDeviceLabel(peer, known) != peer.text("name")
-                val connId = ready.firstOrNull { sameDeviceId(it.text("deviceId"), id) }?.text("connectionId").orEmpty()
+                val readyPeer = ready.firstOrNull { sameDeviceId(it.text("deviceId"), id) }
+                val connId = readyPeer?.text("connectionId").orEmpty()
                 ComputerHomeCard(
                     model = model,
                     deviceId = id,
@@ -225,8 +226,39 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
                     nearby = nearby,
                     relayOnline = relayOnline,
                     deviceIdHint = if (duplicate) "ID ${id.take(8)}" else null,
+                    onPreviewClick = {
+                        when {
+                            readyPeer != null -> {
+                                model.selectedPeer = readyPeer
+                                open("电脑桌面")
+                            }
+                            relayOnline && DesktopRelayStore.configured(model.activity, id) -> {
+                                val route = runCatching { TunnelRoute.relay(model.activity, id) }.getOrNull()
+                                if (route != null) {
+                                    model.selectedPeer = peer + mapOf(
+                                        "remoteAddress" to route.host,
+                                        "tunnel" to route,
+                                        "connectionId" to "tunnel-${java.util.UUID.randomUUID()}",
+                                    )
+                                    model.desktop = emptyMap()
+                                    open("电脑桌面")
+                                } else {
+                                    model.selectedPeer = peer
+                                    open("电脑详情")
+                                }
+                            }
+                            nearby -> {
+                                model.connectPeer(peer)
+                                model.message = "正在连接电脑，连上后再次点击进入桌面"
+                            }
+                            else -> {
+                                model.selectedPeer = peer
+                                open("电脑详情")
+                            }
+                        }
+                    },
                 ) {
-                    model.selectedPeer = ready.firstOrNull { sameDeviceId(it.text("deviceId"), id) } ?: peer
+                    model.selectedPeer = readyPeer ?: peer
                     open("电脑详情")
                 }
             }

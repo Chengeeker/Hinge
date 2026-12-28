@@ -64,7 +64,7 @@ internal static class QiliSettingsDialog
             PrimaryButtonText = "登录",
             SecondaryButtonText = sourceChecks.Count > 0 ? "保存筛选" : null,
             CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
+            DefaultButton = ContentDialogButton.None,
         };
 
         var saved = false;
@@ -354,7 +354,7 @@ internal static class QiliSettingsDialog
             PrimaryButtonText = "保存",
             SecondaryButtonText = "退出登录",
             CloseButtonText = "关闭",
-            DefaultButton = ContentDialogButton.Primary,
+            DefaultButton = ContentDialogButton.None,
         };
 
         var result = await MainWindow.ShowM3ContentDialogAsync(dialog);

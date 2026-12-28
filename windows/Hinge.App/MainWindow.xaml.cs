@@ -9916,6 +9916,9 @@ public sealed partial class MainWindow : Window
         dialog.BorderBrush = ThemeBrushes.Border(dialog);
         dialog.BorderThickness = new Thickness(1);
         dialog.CornerRadius = ThemeBrushes.CornerRadius;
+        // WinUI swaps Primary/Secondary/Close to built-in 32px AccentButtonStyle/DefaultButtonStyle
+        // whenever DefaultButton is set, overriding custom HingeM3 button heights and radii.
+        dialog.DefaultButton = ContentDialogButton.None;
         dialog.PrimaryButtonStyle ??= (Style)resources["HingeM3FilledButtonStyle"];
         dialog.SecondaryButtonStyle ??= (Style)resources["HingeM3TonalButtonStyle"];
         dialog.CloseButtonStyle ??= (Style)resources["HingeM3TextButtonStyle"];

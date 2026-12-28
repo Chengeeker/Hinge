@@ -33,10 +33,10 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
                             <local:HandCursorButton
                                 x:Name="FindByIpButton" AutomationProperties.AutomationId="HomePage.FindByIpButton"
-                                Content="按 IP 查找" Style="{StaticResource HingeM3TextButtonStyle}" MinHeight="36" />
+                                Content="按 IP 查找" Style="{StaticResource HingeM3TextButtonStyle}" />
                             <local:HandCursorButton
                                 x:Name="RefreshButton" AutomationProperties.AutomationId="HomePage.RefreshButton"
-                                Content="重新搜索" Style="{StaticResource HingeM3TextButtonStyle}" MinHeight="36" />
+                                Content="重新搜索" Style="{StaticResource HingeM3TextButtonStyle}" />
                         </StackPanel>
                         <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="DeviceCountText"
                                    Text="正在搜索附近设备" TextWrapping="Wrap" Style="{StaticResource HingeCaptionStyle}" />

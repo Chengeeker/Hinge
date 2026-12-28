@@ -35,6 +35,7 @@ Android 和 Windows 本次统一升级为 **4.0.0**（Android 构建号 **275**�
 - 点击首页电脑卡片**左侧缩略图 / 在线状态区域**可直接进入「电脑桌面」（已连接或公网中继就绪时直达，附近可连时自动连接）；点击**右侧名称与箭头**仍进入「电脑详情」。
 - 对齐 UU 远程的 Android 远程桌面触控手势与拖拽表现，修复直接触控拖拽启动时的重复移动与游戏模式横屏问题。
 - 重组 Android 设置项：新增「远程开机」快捷磁贴，移除旧版待命磁贴及对应冗余偏好。
+- 修复 Android 未开启 VPN 时因双 Wi-Fi / 重复接口（或 `WIFI_P2P`）误报「多个局域网与电脑地址匹配」导致无法远程开机的问题：过滤 `NET_CAPABILITY_WIFI_P2P`、按 `(network, local, prefix)` 去重、优先选择 `activeNetwork`，同广播子网下允许正常发送魔术包（不同前缀的重叠子网仍保留歧义保护）。
 - Windows 修复并持久化编辑/配对后的无线 ADB 地址，文件筛选分类中将安装包入口放在 QQ 下方并调整文档筛选顺序，修复删除最后一个安装包后可能卡住的问题并新增「全选」按钮。
 
 ## 相册预览与双端搜索
@@ -63,12 +64,12 @@ Android 和 Windows 本次统一升级为 **4.0.0**（Android 构建号 **275**�
 | Windows 4.0.0 | [x64 安装版](https://github.com/Chengeeker/Hinge/releases/download/v4.0.0/Hinge-4.0.0-Windows-x64-Setup.exe) | 使用安装器升级 |
 | Windows 4.0.0 | [x64 便携版](https://github.com/Chengeeker/Hinge/releases/download/v4.0.0/Hinge-4.0.0-Windows-x64-Portable.zip) | 完整解压到独立目录，运行 Hinge.exe |
 
-构建记录：[Android ARM64（52218101252）](https://github.com/Chengeeker/Hinge/actions/runs/52218101252) · [Windows x64（52218101294）](https://github.com/Chengeeker/Hinge/actions/runs/52218101294)
+构建记录：[Android ARM64（52335545896）](https://github.com/Chengeeker/Hinge/actions/runs/52335545896) · [Windows x64（52218101294）](https://github.com/Chengeeker/Hinge/actions/runs/52218101294)
 
 ## 文件校验
 
 | 文件 | SHA-256 |
 | --- | --- |
-| `Hinge-4.0.0-Android-arm64.apk` | `7d4ce91d758caf79d173b4069f9f85a826a6427101c73bbd435016dca3320267` |
+| `Hinge-4.0.0-Android-arm64.apk` | `d1607f33a8521d76f0e1cc93a2558e0558c900d46ed5d52a8c7b9c241f32bc08` |
 | `Hinge-4.0.0-Windows-x64-Setup.exe` | `d9bb137c5b35dda5261f1a402a32f3ceea44a72cb86797dfed6bc700f67d2d37` |
 | `Hinge-4.0.0-Windows-x64-Portable.zip` | `d9bc7de4c0d373fb64feebe9e0ec3ae8a54548bc85eb0d4678024ef56f62a803` |

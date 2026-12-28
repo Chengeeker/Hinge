@@ -30,6 +30,9 @@ public sealed partial class PhotosPage : Page
     private readonly HashSet<ScrollViewer> _photoScrollViewers = new();
     private readonly List<RemotePhotoAlbum> _albums = new();
     private readonly List<RemotePhotoItem> _loadedPhotos = new();
+    private readonly List<RemotePhotoItem> _allPhotosCache = new();
+    private bool _allPhotosLoading;
+    private bool _allPhotosLoadedComplete;
     private string _searchQuery = string.Empty;
     private bool _clearingSearch;
     private int _loadVersion;
@@ -197,7 +200,10 @@ public sealed partial class PhotosPage : Page
         ExitPhotoSelectionMode();
         _currentAlbum = null;
         _timelineMode = false;
-        ResetSearch("搜索相册集");
+        _allPhotosCache.Clear();
+        _allPhotosLoading = false;
+        _allPhotosLoadedComplete = false;
+        ResetSearch("搜索全部图片");
         if (PhotoViewModeOptions.SelectedIndex != 0) PhotoViewModeOptions.SelectedIndex = 0;
         AlbumsGrid.Items.Clear();
         PhotosGrid.Items.Clear();
@@ -293,6 +299,10 @@ public sealed partial class PhotosPage : Page
                 await RenderPhotoTilesAsync(_loadVersion);
             }
         }
+        else if (!string.IsNullOrWhiteSpace(_searchQuery))
+        {
+            await RenderAllPhotosSearchAsync(_loadVersion);
+        }
         else if (_albums.Count > 0)
         {
             RenderAlbumTiles(_loadVersion);
@@ -333,34 +343,107 @@ public sealed partial class PhotosPage : Page
         if (_currentAlbum != null || _timelineMode)
         {
             await RenderPhotoTilesAsync(_loadVersion);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_searchQuery))
+        {
+            AlbumsGrid.Visibility = Visibility.Visible;
+            PhotosGrid.Visibility = Visibility.Collapsed;
+            SelectPhotosButton.Visibility = Visibility.Collapsed;
+            RenderAlbumTiles(_loadVersion);
+            SetStatus("相册集已更新", $"共 {_albums.Count} 个相册集。", InfoBarSeverity.Success);
+            return;
+        }
+
+        AlbumsGrid.Visibility = Visibility.Collapsed;
+        PhotosGrid.Visibility = Visibility.Visible;
+        await RenderAllPhotosSearchAsync(_loadVersion);
+        if (!_allPhotosLoadedComplete && !_allPhotosLoading)
+        {
+            _ = LoadAllPhotosForSearchAsync(_loadVersion);
+        }
+    }
+
+    private async Task LoadAllPhotosForSearchAsync(int version)
+    {
+        if (_allPhotosLoading || _allPhotosLoadedComplete || _client == null) return;
+        var connection = _connectionProvider is null ? _connection : _connectionProvider();
+        if (connection?.IsSessionReady != true) return;
+
+        _allPhotosLoading = true;
+        try
+        {
+            var offset = _allPhotosCache.Count;
+            const int batchSize = 500;
+            while (version == _loadVersion && !string.IsNullOrWhiteSpace(_searchQuery) && _currentAlbum == null && !_timelineMode)
+            {
+                var page = await _client.LoadPhotoPageAsync(connection, null, offset, batchSize);
+                if (version != _loadVersion) return;
+                if (page.Items.Count == 0)
+                {
+                    _allPhotosLoadedComplete = true;
+                    break;
+                }
+                _allPhotosCache.AddRange(page.Items);
+                offset += page.Items.Count;
+                if (offset >= page.Total || page.Items.Count < batchSize)
+                    _allPhotosLoadedComplete = true;
+
+                if (_currentAlbum == null && !_timelineMode && !string.IsNullOrWhiteSpace(_searchQuery))
+                {
+                    await RenderAllPhotosSearchAsync(version);
+                }
+                if (_allPhotosLoadedComplete) break;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (version == _loadVersion)
+                SetStatus("搜索全部图片失败", ex.Message, InfoBarSeverity.Error);
+        }
+        finally
+        {
+            _allPhotosLoading = false;
+        }
+    }
+
+    private async Task RenderAllPhotosSearchAsync(int version)
+    {
+        var query = _searchQuery;
+        var filtered = _allPhotosCache
+            .Where(p => p.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        PhotosGrid.Items.Clear();
+        if (filtered.Count == 0)
+        {
+            PhotosGrid.Items.Add(new HandCursorGridViewItem
+            {
+                IsHitTestVisible = false,
+                Content = ThemeBrushes.Text(new TextBlock
+                {
+                    Text = _allPhotosLoadedComplete ? "未找到匹配的图片。" : "正在搜索全部图片…",
+                    Padding = new Thickness(16, 24, 16, 24),
+                    Foreground = ThemeBrushes.Secondary(this)
+                })
+            });
         }
         else
         {
-            RenderAlbumTiles(_loadVersion);
+            await AddPhotoTilesAsync(SortPhotos(filtered).ToList(), version);
         }
+        SetStatus(
+            _allPhotosLoadedComplete ? "搜索完成" : "正在搜索全部图片",
+            _allPhotosLoadedComplete
+                ? $"找到 {filtered.Count} 张匹配图片（共搜索 {_allPhotosCache.Count} 张）。"
+                : $"已找到 {filtered.Count} 张（已扫描 {_allPhotosCache.Count} 张）…",
+            InfoBarSeverity.Informational);
     }
 
     private void RenderAlbumTiles(int version)
     {
         AlbumsGrid.Items.Clear();
-        var filtered = string.IsNullOrWhiteSpace(_searchQuery)
-            ? _albums
-            : _albums.Where(a => a.Name.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (_albums.Count > 0 && filtered.Count == 0)
-        {
-            AlbumsGrid.Items.Add(new HandCursorGridViewItem
-            {
-                IsHitTestVisible = false,
-                Content = ThemeBrushes.Text(new TextBlock
-                {
-                    Text = "未找到匹配的相册集。",
-                    Padding = new Thickness(16, 24, 16, 24),
-                    Foreground = ThemeBrushes.Secondary(this)
-                })
-            });
-            return;
-        }
-        foreach (var album in SortAlbums(filtered))
+        foreach (var album in SortAlbums(_albums))
         {
             var (tile, image) = BuildAlbumTile(album);
             var item = new HandCursorGridViewItem { Tag = album, Content = tile };

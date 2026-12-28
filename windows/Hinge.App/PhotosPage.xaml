@@ -24,8 +24,8 @@
                         <AutoSuggestBox
                             x:Name="SearchBox"
                             AutomationProperties.AutomationId="PhotosPage.SearchBox"
-                            AutomationProperties.Name="搜索相册或图片"
-                            PlaceholderText="搜索相册集"
+                            AutomationProperties.Name="搜索全部图片"
+                            PlaceholderText="搜索全部图片"
                             QueryIcon="Find"
                             MinWidth="180"
                             MaxWidth="240"

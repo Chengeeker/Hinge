@@ -38,8 +38,9 @@ public class TransferManager : IDisposable
 #elif HINGE_FILE_CHUNK_SIZE_8M
     private const int FileChunkSize = 8 * 1024 * 1024;
 #else
-    // Fit HeaderSize + FileChunkMetadataSize + data into an exact 4 MiB ArrayPool bucket.
-    private const int FileChunkSize = 4 * 1024 * 1024 - ProtocolFrame.HeaderSize - ProtocolFrame.FileChunkMetadataSize;
+    // Fit HeaderSize + FileChunkMetadataSize + data into an exact 16 MiB ArrayPool bucket
+    // (avoiding the 32 MiB + 80B -> 64 MiB bucket spill while preserving first-chunk stall detection).
+    private const int FileChunkSize = 16 * 1024 * 1024 - ProtocolFrame.HeaderSize - ProtocolFrame.FileChunkMetadataSize;
 #endif
     private const int FileReadAheadDepth = 2;
     private const long MemoryTrimThresholdBytes = 16L * 1024 * 1024;

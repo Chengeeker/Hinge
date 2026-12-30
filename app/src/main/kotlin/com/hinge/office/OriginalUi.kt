@@ -389,8 +389,8 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
     }
 }
 @Composable fun OriginalSettings(model:HingeModel,open:(String)->Unit)=OriginalPage(model.settings["floatingCapsuleNavigation"]==true) {
-    @Composable fun section(title:String, content:@Composable ColumnScope.()->Unit) {
-        Text(title,Modifier.padding(start=24.dp),style=MaterialTheme.typography.titleSmall.copy(fontSize=15.sp),color=MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.height(8.dp)); HingeSettingsCard(content); Spacer(Modifier.height(32.dp))
+    @Composable fun section(title:String, content:@Composable ()->Unit) {
+        Text(title,Modifier.padding(start=24.dp),style=MaterialTheme.typography.titleSmall.copy(fontSize=15.sp),color=MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.height(8.dp)); HingeSettingsCard(content=content); Spacer(Modifier.height(32.dp))
     }
     @Composable fun row(title:String,subtitle:String?,icon:String,target:String=title,action:()->Unit={open(target)})=OriginalRow(title,subtitle,"Symbols.${icon}_rounded",40.dp,action=action,titleStyle=MaterialTheme.typography.bodyLarge,endPadding=16.dp)
     section("常规") {

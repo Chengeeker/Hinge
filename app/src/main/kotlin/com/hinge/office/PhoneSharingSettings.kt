@@ -235,7 +235,7 @@ internal fun PhoneSettingsRow(title: String, icon: String, summary: String, modi
             Text("发给 Easy Share 时，短文字会随邀请交给对方应用，请先核对设备。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        OriginalCard {
+        SegmentedSettingsSurface(color = MaterialTheme.colorScheme.surfaceContainer, outerRadius = 20.dp) {
             nearby.forEach { row ->
                 val hint = when (row.kind) {
                     RadioKind.Hinge -> "Wi-Fi 直连 · 设备码 " + row.token

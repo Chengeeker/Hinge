@@ -370,14 +370,14 @@ internal fun sectionHeadingStyle(typography: androidx.compose.material3.Typograp
         }
     }
     OriginalPage(model.settings["floatingCapsuleNavigation"] == true) {
-        OriginalCard {
+        SegmentedSettingsSurface(color = MaterialTheme.colorScheme.surfaceContainer, outerRadius = 20.dp) {
             OriginalRow("笔记", noteSummary, "Symbols.note_rounded", action = { open("笔记") },
                 titleStyle = MaterialTheme.typography.bodyLarge, endPadding = 16.dp)
             OriginalRow("待办", taskSummary, "Symbols.checklist_rounded", action = { open("待办") },
                 titleStyle = MaterialTheme.typography.bodyLarge, endPadding = 16.dp)
         }
         Spacer(Modifier.height(16.dp))
-        OriginalCard {
+        SegmentedSettingsSurface(color = MaterialTheme.colorScheme.surfaceContainer, outerRadius = 20.dp) {
             listOf(Triple("日历", if (events > 0) "$events 条日程" else null, "calendar_month"),
                 Triple("相册", if (albums > 0) "$albums 个相册" else null, "photo_library"),
                 Triple("通知历史", null, "notifications")

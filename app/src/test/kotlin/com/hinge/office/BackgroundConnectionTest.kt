@@ -788,7 +788,7 @@ class BackgroundConnectionTest {
     @Test fun receiveCoreWifiSwitchCancelsTransferRetryBackoffAndReplacesStaleSocket() {
         val oldConn = connection()
         val freshConn = connection()
-        val peerClass = Class.forName("com.hinge.office.HingeNativeConnectionBroker\$NativePeer")
+        val peerClass = Class.forName("com.hinge.office.NativePeer")
         val peer = peerClass.declaredConstructors.single { it.parameterCount == 8 }
             .apply { isAccessible = true }
             .newInstance("pc-wifi", "PC", "", "", "windows", emptyList<String>(), false, 4 * 1024 * 1024)

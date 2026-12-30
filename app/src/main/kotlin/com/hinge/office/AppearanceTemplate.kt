@@ -37,19 +37,16 @@ internal fun AppearanceTitle(title: String) {
 }
 
 @Composable
-internal fun AppearanceCard(content: @Composable ColumnScope.() -> Unit) {
+internal fun AppearanceCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
-        color = colors.settingsCardColor(colors.surface)) {
-        Column(content = content)
-    }
+    SegmentedSettingsSurface(color = colors.settingsCardColor(colors.surface), outerRadius = 24.dp, modifier = modifier, content = content)
 }
 
 @Composable
-internal fun AppearanceSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun AppearanceSection(title: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column {
         AppearanceTitle(title)
-        AppearanceCard(content)
+        AppearanceCard(modifier = modifier, content = content)
     }
 }
 
@@ -86,13 +83,11 @@ internal fun AppearanceToggle(title: String, icon: String, value: Boolean, summa
 @Composable
 internal fun AppearanceModes(mode: Int, onMode: (Int) -> Unit, pureBlack: Boolean? = null,
     onPureBlack: (Boolean) -> Unit = {}, enabled: Boolean = true) {
-    AppearanceSection("明暗模式") {
-        Column(Modifier.selectableGroup()) {
-            listOf("跟随系统", "浅色模式", "深色模式").forEachIndexed { index, title ->
-                AppearanceRow(title, Modifier.selectable(mode == index, enabled = enabled, role = Role.RadioButton,
-                    interactionSource = null, indication = null, onClick = appearanceAction { onMode(index) }).padding(vertical = 2.dp),
-                    leading = { RadioButton(mode == index, null, Modifier.size(40.dp), enabled = enabled) })
-            }
+    AppearanceSection("明暗模式", Modifier.selectableGroup()) {
+        listOf("跟随系统", "浅色模式", "深色模式").forEachIndexed { index, title ->
+            AppearanceRow(title, Modifier.selectable(mode == index, enabled = enabled, role = Role.RadioButton,
+                interactionSource = null, indication = null, onClick = appearanceAction { onMode(index) }).padding(vertical = 2.dp),
+                leading = { RadioButton(mode == index, null, Modifier.size(40.dp), enabled = enabled) })
         }
         if (pureBlack != null) AppearanceToggle("纯黑深色模式", "contrast", pureBlack, enabled = enabled, change = onPureBlack)
     }
@@ -104,34 +99,33 @@ internal fun AppearancePalette(dynamic: Boolean, onDynamic: (Boolean) -> Unit, s
     val colors = MaterialTheme.colorScheme
     val supportsDynamic = Build.VERSION.SDK_INT >= 31
     AppearanceSection("色彩方案") {
-        Spacer(Modifier.height(8.dp))
         AppearanceToggle("动态取色", "auto_awesome", dynamic && supportsDynamic, enabled = enabled && supportsDynamic, change = onDynamic)
         if (!dynamic || !supportsDynamic) {
-            Text("Material 3 预置主题色", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 10.dp),
-                fontSize = 14.sp, color = colors.onSurfaceVariant)
-            FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                names.forEachIndexed { index, title ->
-                    val checked = selected == index
-                    Box(Modifier.heightIn(min = 48.dp).selectable(checked, enabled = enabled, role = Role.RadioButton,
-                        interactionSource = null, indication = null, onClick = appearanceAction { onColor(index) }), contentAlignment = Alignment.Center) {
-                        Surface(shape = RoundedCornerShape(8.dp), color = if (checked) colors.secondaryContainer else colors.surface,
-                            border = if (checked) null else BorderStroke(1.dp, colors.outlineVariant)) {
-                            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(20.dp).background(Color(seeds[index]), CircleShape), contentAlignment = Alignment.Center) {
-                                    if (checked) {
-                                        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .38f), CircleShape))
-                                        AppearanceGlyph("check", colors.onSurfaceVariant, 18)
+            Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                Text("Material 3 预置主题色", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 10.dp),
+                    fontSize = 14.sp, color = colors.onSurfaceVariant)
+                FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    names.forEachIndexed { index, title ->
+                        val checked = selected == index
+                        Box(Modifier.heightIn(min = 48.dp).selectable(checked, enabled = enabled, role = Role.RadioButton,
+                            interactionSource = null, indication = null, onClick = appearanceAction { onColor(index) }), contentAlignment = Alignment.Center) {
+                            Surface(shape = RoundedCornerShape(8.dp), color = if (checked) colors.secondaryContainer else colors.surface,
+                                border = if (checked) null else BorderStroke(1.dp, colors.outlineVariant)) {
+                                Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(20.dp).background(Color(seeds[index]), CircleShape), contentAlignment = Alignment.Center) {
+                                        if (checked) {
+                                            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .38f), CircleShape))
+                                            AppearanceGlyph("check", colors.onSurfaceVariant, 18)
+                                        }
                                     }
+                                    Text(title, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
                                 }
-                                Text(title, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
                             }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
         }
-        Spacer(Modifier.height(8.dp))
     }
 }

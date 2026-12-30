@@ -99,8 +99,8 @@ fun hingeTypography(level: Int, scheme: ColorScheme? = null, adjustment: Int? = 
     )
 }
 @Composable
-internal fun HingeSettingsCard(content: @Composable ColumnScope.() -> Unit) =
-    OriginalCard(color = MaterialTheme.colorScheme.settingsCardColor(MaterialTheme.colorScheme.surface), content = content)
+internal fun HingeSettingsCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) =
+    SegmentedSettingsSurface(color = MaterialTheme.colorScheme.settingsCardColor(MaterialTheme.colorScheme.surface), outerRadius = 20.dp, modifier = modifier, content = content)
 
 @Composable fun OriginalCard(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surfaceContainer, content: @Composable ColumnScope.() -> Unit) = Surface(modifier.fillMaxWidth(), shape=RoundedCornerShape(20.dp),color=color) { Column(content=content) }
 @Composable fun OriginalRow(title: String, subtitle: String? = null, icon: String? = null, iconSlot: Dp = if(LocalHingeCompact.current)20.dp else 24.dp, action: (() -> Unit)? = null, trailing: @Composable (() -> Unit)? = null, titleStyle: TextStyle = MaterialTheme.typography.bodyLarge, subtitleStyle: TextStyle = MaterialTheme.typography.bodySmall, iconColor: Color = MaterialTheme.colorScheme.onSurfaceVariant, verticalInset: Dp = 0.dp, startPadding: Dp = if(LocalHingeCompact.current)12.dp else OriginalRowStartInset, endPadding: Dp = if(LocalHingeCompact.current)12.dp else 24.dp, leading: @Composable (() -> Unit)? = null, minHeight:Dp?=null, modifier: Modifier = Modifier, showActionChevron: Boolean = true, singleLineTitle: Boolean = false) {

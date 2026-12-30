@@ -724,19 +724,20 @@ public class TransferManager : IDisposable
         catch (Exception ex) { _log?.Invoke($"file_pause_failed error={ex.GetType().Name}"); }
     }
 
+    private static (string TransferId, long ChunkOffset) ReadChunkHeader(ReadOnlySpan<byte> header) =>
+        (ProtocolUuid.ReadNetworkBytes(header[..16]).ToString(),
+         BinaryPrimitives.ReadInt64BigEndian(header.Slice(20, 8)));
+
     private async Task HandleFileChunkAsync(SessionConnection conn, ReadOnlyMemory<byte> payload)
     {
         if (payload.Length < ProtocolFrame.FileChunkMetadataSize) return;
 
-        var header = payload.Span;
-        Guid transferId = ProtocolUuid.ReadNetworkBytes(header[..16]);
-        string transferIdStr = transferId.ToString();
+        var (transferIdStr, chunkOffset) = ReadChunkHeader(payload.Span);
         if (!_incomingTransfers.TryGetValue(transferIdStr, out var context) || context.Owner != conn || context.FileStream == null)
         {
             return;
         }
 
-        long chunkOffset = BinaryPrimitives.ReadInt64BigEndian(header.Slice(20, 8));
         int dataLength = payload.Length - ProtocolFrame.FileChunkMetadataSize;
 
         if (chunkOffset < 0 || chunkOffset > context.Offer.FileSize - dataLength)

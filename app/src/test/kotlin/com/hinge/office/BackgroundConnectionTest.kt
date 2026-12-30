@@ -785,6 +785,38 @@ class BackgroundConnectionTest {
         assertTrue(broker.readDiagnostics().contains("task=$interruptedId"))
     }
 
+    @Test fun receiveCoreWifiSwitchCancelsTransferRetryBackoffAndReplacesStaleSocket() {
+        val oldConn = connection()
+        val freshConn = connection()
+        val peerClass = Class.forName("com.hinge.office.HingeNativeConnectionBroker\$NativePeer")
+        val peer = peerClass.declaredConstructors.single { it.parameterCount == 8 }
+            .apply { isAccessible = true }
+            .newInstance("pc-wifi", "PC", "", "", "windows", emptyList<String>(), false, 4 * 1024 * 1024)
+        set(oldConn, "peer", peer)
+        set(freshConn, "peer", peer)
+        // Simulate old 2.4G socket created 10 seconds earlier than the fresh 5G socket.
+        val now = SystemClock.elapsedRealtimeNanos()
+        set(oldConn, "createdAt", now - 10_000_000_000L)
+        set(freshConn, "createdAt", now)
+        ReflectionHelpers.callInstanceMethod<Unit>(
+            broker, "removeDuplicateConnections",
+            ReflectionHelpers.ClassParameter.from(freshConn.javaClass, freshConn),
+            ReflectionHelpers.ClassParameter.from(String::class.java, "pc-wifi"),
+        )
+        assertTrue(get<Boolean>(oldConn, "closed"))
+        assertFalse(get<Boolean>(freshConn, "closed"))
+
+        // Verify onPhysicalNetworkAvailable(..., forceRebuild = true) clears pending taskRetryFutures.
+        val retries = get<MutableMap<String, ScheduledFuture<*>>>(broker, "taskRetryFutures")
+        val dummyScheduler = get<java.util.concurrent.ScheduledExecutorService>(broker, "scheduler")
+        val pendingRetry = dummyScheduler.schedule({}, 60L, java.util.concurrent.TimeUnit.SECONDS)
+        retries["retry-task-1"] = pendingRetry
+        val wifi = ShadowNetwork.newInstance(200)
+        broker.onPhysicalNetworkAvailable(wifi, forceRebuild = true)
+        assertTrue(pendingRetry.isCancelled)
+        assertTrue(retries.isEmpty())
+    }
+
     private fun connection(): Any {
         val type = Class.forName("com.hinge.office.HingeNativeConnectionBroker\$NativeConnection")
         val connection = type.declaredConstructors.single { it.parameterCount == 10 }

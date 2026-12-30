@@ -456,6 +456,14 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         val id = event.text("connectionId")
         when (event.text("event")) {
             "listener_changed" -> listenerRevision++
+            "network_policy_changed" -> {
+                if (event.text("reason") == "physical_network_available") {
+                    automaticAttempts.clear()
+                    requests.clear()
+                    refreshNativeConnectionStates()
+                    if (foreground) refreshDiscovery()
+                }
+            }
             "active_connections" -> {
                 val activeIds = (event["connectionIds"] as? List<*>).orEmpty().toSet()
                 connections = connections.filterKeys { it in activeIds }
@@ -498,7 +506,16 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 }
                 if (state == "connected" && merged.text("deviceId").isNotBlank() &&
                     (event.text("state") == "connected" || event.text("event") == "peer")) {
-                    if (foreground && remote?.let { it.isClosed && it.peer.text("connectionId") == id } == true) {
+                    val peerDeviceId = merged.text("deviceId")
+                    if (selectedPeer["tunnel"] == null &&
+                        sameDeviceId(selectedPeer.text("deviceId"), peerDeviceId) &&
+                        selectedPeer.text("connectionId") != id) {
+                        selectedPeer = merged
+                    }
+                    if (foreground && remote?.let {
+                        !it.viaTunnel && sameDeviceId(it.peer.text("deviceId"), peerDeviceId) &&
+                            (it.isClosed || !it.ready || it.peer.text("connectionId") != id)
+                    } == true) {
                         remoteRevision++
                     }
                     run { connections[id]?.let { saveTrusted(it) }; flushSms() }
@@ -1081,7 +1098,9 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             ) {
                 requests[key] = now
                 connectPeer(row, automatic = automatic, reverseReply = true)
-            } else if (foreground && this@HingeModel.ready.isEmpty() && connectingDevice.isEmpty() &&
+            } else if (foreground &&
+                this@HingeModel.ready.none { sameDeviceId(it.text("deviceId"), id) } &&
+                connectingDevice.isEmpty() &&
                 pairingRequest == null && !isManuallyDisconnected(id) && knownComputer &&
                 now - (automaticAttempts[key] ?: 0) >= 5_000
             ) {

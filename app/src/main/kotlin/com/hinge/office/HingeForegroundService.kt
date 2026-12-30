@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -51,6 +52,8 @@ class HingeForegroundService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile
     private var boundNetwork: Network? = null
+    @Volatile
+    private var boundLinkSignature: String = ""
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var cpuWakeLockTimed = false
     private val discoveryHandler = Handler(Looper.getMainLooper())
@@ -505,6 +508,24 @@ class HingeForegroundService : Service() {
                 }
             }
 
+            override fun onLinkPropertiesChanged(
+                network: Network,
+                linkProperties: LinkProperties,
+            ) {
+                discoveryHandler.post {
+                    if (connectivityManager !== manager || network != boundNetwork) return@post
+                    val nextSignature = linkSignature(linkProperties)
+                    val previousSignature = boundLinkSignature
+                    if (previousSignature.isNotEmpty() && nextSignature.isNotEmpty() && nextSignature != previousSignature) {
+                        boundLinkSignature = nextSignature
+                        nativeConnectionBroker.onPhysicalNetworkAvailable(network, forceRebuild = true)
+                        broadcastDiscoveryBeacon()
+                    } else if (previousSignature.isEmpty() && nextSignature.isNotEmpty()) {
+                        boundLinkSignature = nextSignature
+                    }
+                }
+            }
+
             override fun onLost(network: Network) {
                 refresh("physical_network_lost", network)
             }
@@ -540,8 +561,17 @@ class HingeForegroundService : Service() {
             connectivityManager = null
             networkCallback = null
             boundNetwork = null
+            boundLinkSignature = ""
         }
     }
+
+    private fun linkSignature(properties: LinkProperties?): String =
+        properties?.linkAddresses
+            ?.mapNotNull { it.address as? Inet4Address }
+            ?.mapNotNull { it.hostAddress }
+            ?.sorted()
+            ?.joinToString(",")
+            .orEmpty()
 
     private fun bindToPhysicalNetwork(
         manager: ConnectivityManager,
@@ -550,6 +580,7 @@ class HingeForegroundService : Service() {
         if (boundNetwork == network) return
         if (manager.getNetworkCapabilities(network)?.let(::isPhysicalLan) != true) return
         boundNetwork = network
+        boundLinkSignature = runCatching { linkSignature(manager.getLinkProperties(network)) }.getOrDefault("")
         nativeConnectionBroker.onPhysicalNetworkAvailable(network)
     }
 
@@ -562,6 +593,7 @@ class HingeForegroundService : Service() {
         if (network == null) {
             val previous = boundNetwork
             boundNetwork = null
+            boundLinkSignature = ""
             if (previous != null) {
                 nativeConnectionBroker.onPhysicalNetworkLost(previous)
             }
@@ -595,7 +627,7 @@ class HingeForegroundService : Service() {
     }
 
     private fun findPhysicalNetwork(manager: ConnectivityManager, lost: Network? = null): Network? =
-        sequenceOf(boundNetwork, manager.activeNetwork).filterNotNull().plus(manager.allNetworks.asSequence())
+        sequenceOf(manager.activeNetwork, boundNetwork).filterNotNull().plus(manager.allNetworks.asSequence())
             .distinct().firstOrNull { candidate ->
                 if (candidate == lost) return@firstOrNull false
                 val capabilities = runCatching { manager.getNetworkCapabilities(candidate) }.getOrNull()

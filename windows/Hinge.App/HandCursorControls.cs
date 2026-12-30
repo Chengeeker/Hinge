@@ -15,6 +15,7 @@ internal static class HandCursorResource
         "ProtectedCursor", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> NativeControls = new();
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UIElement, object> CursorElements = new();
+    private static readonly object Marker = new();
 
     internal static void AttachNative(Control control)
     {
@@ -53,7 +54,7 @@ internal static class HandCursorResource
     private static void Observe(Control control, Action refresh)
     {
         if (NativeControls.TryGetValue(control, out _)) return;
-        NativeControls.Add(control, new object());
+        NativeControls.Add(control, Marker);
         control.IsEnabledChanged += (_, _) =>
         {
             refresh();
@@ -127,15 +128,21 @@ internal static class HandCursorResource
                 NativeCursor!.SetValue(element, enabled ? Cursor : null);
             if (!CursorElements.TryGetValue(element, out _))
             {
-                CursorElements.Add(element, new object());
-                element.PointerEntered += (_, _) => NativeCursor!.SetValue(element,
-                    IsInDefaultCursorSelectionControl(element) ? ArrowCursor :
-                    IsEnabledInVisualTree(element) ? Cursor : null);
+                CursorElements.Add(element, Marker);
+                element.PointerEntered += CursorElement_PointerEntered;
             }
         }
 
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
             ApplyCursorTree((UIElement)VisualTreeHelper.GetChild(element, index), hand, enabled, observeDescendants);
+    }
+
+    private static void CursorElement_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not UIElement element) return;
+        NativeCursor!.SetValue(element,
+            IsInDefaultCursorSelectionControl(element) ? ArrowCursor :
+            IsEnabledInVisualTree(element) ? Cursor : null);
     }
 
     private static bool IsTextInput(UIElement element) =>

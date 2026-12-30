@@ -12,6 +12,8 @@ internal static class ThemeBrushes
     private static readonly AccessibilitySettings Accessibility = new();
     private static readonly UISettings Settings = new();
     private static readonly Dictionary<(ElementTheme Theme, string Key), SolidColorBrush> Brushes = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextBlock, TextContrastBinding> TextBindingTable = new();
+    private static readonly List<WeakReference<TextContrastBinding>> TextBindings = new();
     private static DispatcherQueue? _dispatcher;
     internal static event Action? PaletteChanged;
     internal static CornerRadius CornerRadius => (CornerRadius)Application.Current.Resources["HingeCornerRadius"];
@@ -145,6 +147,7 @@ internal static class ThemeBrushes
 
         foreach (var (key, brush) in Brushes)
             brush.Color = ReadColor(key.Theme, key.Key);
+        NotifyTextBindings();
         PaletteChanged?.Invoke();
     }
 
@@ -268,33 +271,77 @@ internal static class ThemeBrushes
     {
         foreach (var (key, brush) in Brushes)
             brush.Color = ReadColor(key.Theme, key.Key);
+        NotifyTextBindings();
         PaletteChanged?.Invoke();
     }
 
-    public static TextBlock Text(TextBlock text, string typographyStyle = "HingeM3BodyStyle")
+    private static void NotifyTextBindings()
     {
-        text.Style ??= (Style)Application.Current.Resources[typographyStyle];
-        var foreground = text.Foreground;
-        var resourceKey = Brushes.FirstOrDefault(pair => ReferenceEquals(pair.Value, foreground)).Key.Key;
-        void ApplyContrast()
+        for (var i = TextBindings.Count - 1; i >= 0; i--)
         {
-            if (resourceKey != null) foreground = Resource(text, resourceKey);
+            if (TextBindings[i].TryGetTarget(out var binding))
+                binding.Apply();
+            else
+                TextBindings.RemoveAt(i);
+        }
+    }
+
+    private sealed class TextContrastBinding
+    {
+        private readonly WeakReference<TextBlock> _target;
+        private Brush? _foreground;
+        private readonly string? _resourceKey;
+
+        public TextContrastBinding(TextBlock text, Brush? foreground, string? resourceKey)
+        {
+            _target = new WeakReference<TextBlock>(text);
+            _foreground = foreground;
+            _resourceKey = resourceKey;
+        }
+
+        public void Apply()
+        {
+            if (!_target.TryGetTarget(out var text)) return;
+            if (_resourceKey != null) _foreground = Resource(text, _resourceKey);
             var parent = VisualTreeHelper.GetParent(text);
             while (parent != null && parent is not ListViewItem && parent is not GridViewItem && parent is not Button)
                 parent = VisualTreeHelper.GetParent(parent);
             if (Accessibility.HighContrast && parent != null)
                 text.ClearValue(TextBlock.ForegroundProperty);
             else
-                text.Foreground = foreground;
+                text.Foreground = _foreground;
         }
-        void ContrastChanged() => ApplyContrast();
-        text.Loaded += (_, _) =>
+    }
+
+    public static TextBlock Text(TextBlock text, string typographyStyle = "HingeM3BodyStyle")
+    {
+        text.Style ??= (Style)Application.Current.Resources[typographyStyle];
+        if (TextBindingTable.TryGetValue(text, out var existing))
         {
-            ApplyContrast();
-            PaletteChanged += ContrastChanged;
-        };
-        text.Unloaded += (_, _) => PaletteChanged -= ContrastChanged;
-        text.ActualThemeChanged += (_, _) => ApplyContrast();
+            existing.Apply();
+            return text;
+        }
+        var foreground = text.Foreground;
+        var resourceKey = Brushes.FirstOrDefault(pair => ReferenceEquals(pair.Value, foreground)).Key.Key;
+        var binding = new TextContrastBinding(text, foreground, resourceKey);
+        TextBindingTable.Add(text, binding);
+        if (TextBindings.Count > 256)
+            TextBindings.RemoveAll(item => !item.TryGetTarget(out _));
+        TextBindings.Add(new WeakReference<TextContrastBinding>(binding));
+        text.Loaded += Text_Loaded;
+        text.ActualThemeChanged += Text_ActualThemeChanged;
         return text;
+    }
+
+    private static void Text_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is TextBlock text && TextBindingTable.TryGetValue(text, out var binding))
+            binding.Apply();
+    }
+
+    private static void Text_ActualThemeChanged(FrameworkElement sender, object args)
+    {
+        if (sender is TextBlock text && TextBindingTable.TryGetValue(text, out var binding))
+            binding.Apply();
     }
 }

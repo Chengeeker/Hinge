@@ -14,8 +14,10 @@ namespace Hinge.App;
 public sealed partial class FileManagementPage : Page
 {
     private readonly ObservableCollection<TabViewItem> _sourceTabs = new();
+    private readonly Dictionary<TabViewItem, long> _tabSelectionTokens = new();
     private readonly Dictionary<string, (WebDavProfile Profile, WebDavBrowserView View)> _webDavViews = new();
     private IReadOnlyList<PhoneDeviceTarget> _phones = Array.Empty<PhoneDeviceTarget>();
+    private string _sourceTabsFingerprint = string.Empty;
     private bool _rebuildingTabs;
     private WebDavBrowserView? _activeWebDavRemoteDrag;
     public bool IsSourceTabDragActive { get; private set; }
@@ -65,23 +67,36 @@ public sealed partial class FileManagementPage : Page
         {
             var state = WebDavSettingsStore.Load();
             var selected = (SourceTabs.SelectedItem as TabViewItem)?.Tag as string ?? "phone";
+            var removedWebDav = false;
             foreach (var id in _webDavViews.Keys.ToArray())
             {
                 if (state.Profiles.FirstOrDefault(profile => profile.Id == id) != _webDavViews[id].Profile)
                 {
                     _webDavViews[id].View.Dispose();
                     _webDavViews.Remove(id);
+                    removedWebDav = true;
                 }
             }
-            _rebuildingTabs = true;
-            var tabs = _phones.Select(phone => CreateSourceTab("phone:" + phone.DeviceId, phone.DisplayName)).ToList();
-            if (tabs.Count == 0) tabs.Add(CreateSourceTab("phone", "手机（未连接）"));
-            tabs.AddRange(state.Profiles.Select(profile => CreateSourceTab(profile.Id, profile.DisplayName)));
-            tabs = tabs.OrderBy(tab =>
+            var descriptors = _phones.Select(phone => (Id: "phone:" + phone.DeviceId, Title: phone.DisplayName)).ToList();
+            if (descriptors.Count == 0) descriptors.Add((Id: "phone", Title: "手机（未连接）"));
+            descriptors.AddRange(state.Profiles.Select(profile => (Id: profile.Id, Title: profile.DisplayName)));
+            descriptors = descriptors.OrderBy(item =>
             {
-                int index = state.TabOrder.IndexOf((string)tab.Tag);
-                return index >= 0 ? index : state.TabOrder.Count + tabs.IndexOf(tab);
+                int index = state.TabOrder.IndexOf(item.Id);
+                return index >= 0 ? index : state.TabOrder.Count + descriptors.IndexOf(item);
             }).ToList();
+            var fingerprint = string.Join("\n", descriptors.Select(d => d.Id + "\t" + d.Title));
+            if (!removedWebDav && _sourceTabs.Count == descriptors.Count && _sourceTabsFingerprint == fingerprint)
+            {
+                if (notifySelection) SelectSource();
+                return;
+            }
+            _sourceTabsFingerprint = fingerprint;
+            _rebuildingTabs = true;
+            foreach (var (oldTab, token) in _tabSelectionTokens)
+                oldTab.UnregisterPropertyChangedCallback(TabViewItem.IsSelectedProperty, token);
+            _tabSelectionTokens.Clear();
+            var tabs = descriptors.Select(item => CreateSourceTab(item.Id, item.Title)).ToList();
             _sourceTabs.Clear();
             foreach (var tab in tabs) _sourceTabs.Add(tab);
             SourceTabs.SelectedItem = tabs.FirstOrDefault(tab => (string)tab.Tag == selected) ?? tabs[0];
@@ -126,7 +141,8 @@ public sealed partial class FileManagementPage : Page
         };
         AutomationProperties.SetName(tab, title);
         ToolTipService.SetToolTip(tab, title);
-        tab.RegisterPropertyChangedCallback(TabViewItem.IsSelectedProperty, (_, _) => UpdateSelection());
+        var selectionToken = tab.RegisterPropertyChangedCallback(TabViewItem.IsSelectedProperty, (_, _) => UpdateSelection());
+        _tabSelectionTokens[tab] = selectionToken;
         tab.ActualThemeChanged += (_, _) => UpdateSelection();
         UpdateSelection();
         return tab;

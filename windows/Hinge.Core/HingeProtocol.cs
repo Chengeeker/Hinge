@@ -85,7 +85,27 @@ public class ProtocolFrame
     public Guid MessageId { get; set; } = Guid.NewGuid();
     public long Timestamp { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     public Guid SessionId { get; set; } = Guid.Empty;
-    public byte[] Payload { get; set; } = Array.Empty<byte>();
+    private byte[] _payload = Array.Empty<byte>();
+    private int? _payloadLength;
+
+    public byte[] Payload
+    {
+        get => _payload;
+        set
+        {
+            _payload = value;
+            _payloadLength = null;
+        }
+    }
+
+    public int PayloadLength
+    {
+        get => _payloadLength ?? _payload.Length;
+        init => _payloadLength = value;
+    }
+
+    public ReadOnlyMemory<byte> PayloadMemory => _payload.AsMemory(0, PayloadLength);
+    public ReadOnlySpan<byte> PayloadSpan => _payload.AsSpan(0, PayloadLength);
 
     public byte[] Serialize()
     {
@@ -224,6 +244,15 @@ public class ProtocolFrame
         byte[] payload,
         out ProtocolFrame? frame)
     {
+        return TryCreate(header, payload, payload.Length, out frame);
+    }
+
+    public static bool TryCreate(
+        ReadOnlySpan<byte> header,
+        byte[] payloadBuffer,
+        int payloadLength,
+        out ProtocolFrame? frame)
+    {
         frame = null;
         if (header.Length < HeaderSize) return false;
         if (header[0] != MagicBytes[0] || header[1] != MagicBytes[1] ||
@@ -232,8 +261,9 @@ public class ProtocolFrame
             return false;
         }
 
-        uint payloadLength = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(48, 4));
-        if (payloadLength > MaxPayloadSize || payloadLength != payload.Length)
+        uint headerPayloadLength = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(48, 4));
+        if (payloadLength < 0 || headerPayloadLength > MaxPayloadSize ||
+            headerPayloadLength != (uint)payloadLength || payloadLength > payloadBuffer.Length)
         {
             return false;
         }
@@ -245,7 +275,8 @@ public class ProtocolFrame
             MessageId = ProtocolUuid.ReadNetworkBytes(header.Slice(8, 16)),
             Timestamp = BinaryPrimitives.ReadInt64BigEndian(header.Slice(24, 8)),
             SessionId = ProtocolUuid.ReadNetworkBytes(header.Slice(32, 16)),
-            Payload = payload
+            Payload = payloadBuffer,
+            PayloadLength = payloadLength
         };
         return true;
     }

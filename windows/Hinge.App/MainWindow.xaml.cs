@@ -516,7 +516,7 @@ public sealed partial class MainWindow : Window
         _registry.DevicesChanged += OnDevicesChanged;
         _discoveryService.ConnectionRequested += OnReverseConnectionRequested;
         _sessionManager.ClientConnected += OnClientConnected;
-        _sessionManager.MessageReceived += OnMessageReceived;
+        _sessionManager.IncomingFrameHandler = OnIncomingFrameAsync;
         _transferManager.TransferProgressChanged += OnTransferProgress;
         _transferManager.FileReceivedFromDevice += OnFileReceived;
         _transferManager.TransferFailed += OnTransferFailed;
@@ -5146,7 +5146,9 @@ public sealed partial class MainWindow : Window
         });
     }
 
-    private async void OnMessageReceived(object? sender, SessionMessageEventArgs args)
+    private long _lastTransferStatusTick;
+
+    private async Task OnIncomingFrameAsync(SessionMessageEventArgs args)
     {
         try
         {
@@ -5169,8 +5171,7 @@ public sealed partial class MainWindow : Window
         catch (Exception exception)
         {
             // Network frames are raised from the socket read loop. Never allow a
-            // malformed or failed frame to escape this async-void event handler
-            // and terminate the WinUI process.
+            // malformed or failed frame to escape and terminate the WinUI process.
             DispatcherQueue.TryEnqueue(() =>
                 StatusText.Text = $"网络数据处理失败：{exception.Message}");
         }
@@ -5178,6 +5179,14 @@ public sealed partial class MainWindow : Window
 
     private void OnTransferProgress(object? sender, TransferProgress progress)
     {
+        long now = Environment.TickCount64;
+        if (progress.State == TransferState.Transferring &&
+            progress.BytesTransferred < progress.TotalBytes &&
+            now - Interlocked.Read(ref _lastTransferStatusTick) < 100)
+        {
+            return;
+        }
+        Interlocked.Exchange(ref _lastTransferStatusTick, now);
         var rate = progress.BytesPerSecond > 0
             ? $" · {FormatBytes((long)progress.BytesPerSecond)}/s"
             : string.Empty;
@@ -5427,9 +5436,15 @@ public sealed partial class MainWindow : Window
             RefreshWorkspaceSelectorAndCards();
             _nearbyDeviceRows.Clear();
             _nearbyDeviceFingerprints.Clear();
+            if (DeviceListView.Items.Count == 1 &&
+                DeviceListView.Items[0] is ListViewItem { Tag: "empty-nearby-placeholder" })
+            {
+                return;
+            }
             DeviceListView.Items.Clear();
             DeviceListView.Items.Add(new ListViewItem
             {
+                Tag = "empty-nearby-placeholder",
                 IsHitTestVisible = false,
                 Content = new StackPanel
                 {
@@ -6665,7 +6680,12 @@ public sealed partial class MainWindow : Window
         {
             HeroDeviceName.Text = _localIdentity.Name;
             HeroDeviceDetail.Text = $"本机设备 ID：{ShortId(_localIdentity.DeviceId)} · 局域网服务已启动";
-            HeroDeviceLogo.Content = BuildOfficialBrandLogo(string.Empty, string.Empty);
+            const string defaultAssetKey = "android-default.jpg";
+            if (!Equals(HeroDeviceLogo.Tag, defaultAssetKey))
+            {
+                HeroDeviceLogo.Tag = defaultAssetKey;
+                HeroDeviceLogo.Content = BuildOfficialBrandLogo(string.Empty, string.Empty);
+            }
             return;
         }
 
@@ -6680,7 +6700,12 @@ public sealed partial class MainWindow : Window
                     : "局域网已发现，尚未建立会话";
         HeroDeviceDetail.Text =
             $"手机设备 · {connectionLabel} · {string.Join(", ", device.NetworkAddresses)}";
-        HeroDeviceLogo.Content = BuildOfficialBrandLogo(device.Manufacturer, $"{device.Model} {device.Name}");
+        var heroAssetKey = ResolveBrandAsset(device.Manufacturer, $"{device.Model} {device.Name}") ?? "android-default.jpg";
+        if (!Equals(HeroDeviceLogo.Tag, heroAssetKey))
+        {
+            HeroDeviceLogo.Tag = heroAssetKey;
+            HeroDeviceLogo.Content = BuildOfficialBrandLogo(device.Manufacturer, $"{device.Model} {device.Name}");
+        }
     }
 
     private void UpdateHomeSendFileAvailability()
@@ -8640,6 +8665,7 @@ public sealed partial class MainWindow : Window
         // active wait observes this owner instead of starting a second delivery.
         if (!_pendingSendCancellations.TryAdd(pending.Id, cancellation)) return null;
         bool entered = false;
+        SessionConnection? attemptedConnection = null;
         var token = cancellation.Token;
         try
         {
@@ -8688,6 +8714,7 @@ public sealed partial class MainWindow : Window
             paths = paths.Intersect(current.FilePaths, StringComparer.OrdinalIgnoreCase).ToArray();
             if (paths.Length == 0) return null;
             var connection = FileConnection(pending.DeviceId);
+            attemptedConnection = connection;
             // Only use relay for the initial authorized action. Reconnect never changes the route.
             var result = connection != null
                 ? await SendFilesToConnectionAsync(connection, paths, pending.DestinationPath,
@@ -8749,6 +8776,13 @@ public sealed partial class MainWindow : Window
         {
             _pendingSendCancellations.TryRemove(pending.Id, out _);
             if (entered) _shellSendGate.Release();
+            if (!_allowClose && attemptedConnection != null &&
+                FileConnection(pending.DeviceId) is { } currentConnection &&
+                !ReferenceEquals(currentConnection, attemptedConnection) &&
+                _pendingFileSendStore.GetAll().Any(item => item.Id == pending.Id))
+            {
+                DispatcherQueue.TryEnqueue(() => ProcessPendingForConnection(currentConnection));
+            }
         }
     }
 

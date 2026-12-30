@@ -478,4 +478,106 @@ public class TransferTests
             if (Directory.Exists(downloadDir)) Directory.Delete(downloadDir, true);
         }
     }
+
+    [Fact]
+    public void ProtocolFrame_PooledPayloadSlice_UsesExplicitPayloadLength()
+    {
+        var raw = ProtocolFrame.SerializeFileChunk(Guid.NewGuid(), Guid.NewGuid(), 1, 0, new byte[] { 1, 2, 3, 4 });
+        var header = raw.AsSpan(0, ProtocolFrame.HeaderSize);
+        var actualPayloadLength = raw.Length - ProtocolFrame.HeaderSize;
+        var oversizedPoolBuffer = new byte[actualPayloadLength + 1024];
+        raw.AsSpan(ProtocolFrame.HeaderSize, actualPayloadLength).CopyTo(oversizedPoolBuffer);
+        Array.Fill(oversizedPoolBuffer, (byte)0xAB, actualPayloadLength, 1024);
+
+        Assert.True(ProtocolFrame.TryCreate(header, oversizedPoolBuffer, actualPayloadLength, out var frame));
+        Assert.NotNull(frame);
+        Assert.Equal(actualPayloadLength, frame!.PayloadLength);
+        Assert.Equal(actualPayloadLength, frame.PayloadMemory.Length);
+        Assert.Equal(actualPayloadLength, frame.PayloadSpan.Length);
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, frame.PayloadSpan[^4..].ToArray());
+    }
+
+    [Fact]
+    public async Task HandleFileOffer_SameDeviceNewConnection_ReplacesStaleIncomingTransferAndResumesFromOffset()
+    {
+        var directory = Directory.CreateTempSubdirectory("hinge-incoming-resume-");
+        try
+        {
+            var store = new TrustStore(Path.Combine(directory.FullName, "trust.json"));
+            using var server = new SessionManager(new DeviceIdentity { DeviceId = "computer", Name = "PC" }, store, 0);
+            using var receiver = new TransferManager(directory.FullName);
+            using var phoneOld = new SessionManager(new DeviceIdentity { DeviceId = "same-phone", Name = "Phone" }, store, 0);
+            using var phoneNew = new SessionManager(new DeviceIdentity { DeviceId = "same-phone", Name = "Phone" }, store, 0);
+            server.StartListener();
+
+            using var clientOld = await phoneOld.ConnectToPeerAsync(IPAddress.Loopback, server.ListeningPort);
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (server.ConnectionForDevice("same-phone") == null && DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+            var oldServerConn = server.ConnectionForDevice("same-phone")!;
+            Assert.NotNull(oldServerConn);
+
+            var id = Guid.NewGuid();
+            var content = Encoding.UTF8.GetBytes("hello-5g-resume");
+            var offer = new FileOfferMessage
+            {
+                TransferId = id.ToString(),
+                FileName = "resume.txt",
+                FileSize = content.Length,
+                Sha256 = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant()
+            };
+
+            Task SendFrameAsync(SessionConnection owner, MessageType type, object value) =>
+                receiver.HandleIncomingFrameAsync(owner, new ProtocolFrame { Type = type, Payload = JsonSerializer.SerializeToUtf8Bytes(value) });
+            Task SendChunkAsync(SessionConnection owner, long offset, byte[] data)
+            {
+                Assert.True(ProtocolFrame.TryParse(ProtocolFrame.SerializeFileChunk(Guid.Empty, id, 0, offset, data), out var frame));
+                return receiver.HandleIncomingFrameAsync(owner, frame!);
+            }
+
+            await SendFrameAsync(oldServerConn, MessageType.FileOffer, offer);
+            await SendChunkAsync(oldServerConn, 0, content[..5]);
+            Assert.Equal(1, receiver.ActiveTransfersCount);
+
+            // Second connection from the same DeviceId after >3s (simulated by backdating old connection).
+            var createdField = typeof(SessionConnection).GetField("<CreatedAtTicks>k__BackingField",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            createdField?.SetValue(oldServerConn, System.Diagnostics.Stopwatch.GetTimestamp() - System.Diagnostics.Stopwatch.Frequency * 10);
+
+            var accepted = new TaskCompletionSource<FileAcceptMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            phoneNew.MessageReceived += (_, ev) =>
+            {
+                if (ev.Frame.Type == MessageType.FileAccept)
+                {
+                    var msg = JsonSerializer.Deserialize<FileAcceptMessage>(ev.Frame.PayloadSpan)!;
+                    if (msg.TransferId == offer.TransferId) accepted.TrySetResult(msg);
+                }
+            };
+
+            using var clientNew = await phoneNew.ConnectToPeerAsync(IPAddress.Loopback, server.ListeningPort);
+            deadline = DateTime.UtcNow.AddSeconds(5);
+            while ((server.ConnectionForDevice("same-phone") == null ||
+                    ReferenceEquals(server.ConnectionForDevice("same-phone"), oldServerConn)) &&
+                   DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+            var newServerConn = server.ConnectionForDevice("same-phone")!;
+            Assert.NotSame(oldServerConn, newServerConn);
+
+            // Re-offer the same TransferId on the new connection; must resume from offset 5 instead of rejecting.
+            await SendFrameAsync(newServerConn, MessageType.FileOffer, offer);
+            var accept = await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(accept.Accepted);
+            Assert.Equal(5, accept.Offset);
+
+            await SendChunkAsync(newServerConn, 5, content[5..]);
+            await SendFrameAsync(newServerConn, MessageType.FileComplete, new FileCompleteMessage
+            {
+                TransferId = offer.TransferId,
+                Sha256 = offer.Sha256,
+                Success = true
+            });
+            Assert.Equal(content, File.ReadAllBytes(Path.Combine(directory.FullName, "resume.txt")));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
 }

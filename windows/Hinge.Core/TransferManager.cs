@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -37,9 +38,11 @@ public class TransferManager : IDisposable
 #elif HINGE_FILE_CHUNK_SIZE_8M
     private const int FileChunkSize = 8 * 1024 * 1024;
 #else
-    private const int FileChunkSize = 32 * 1024 * 1024;
+    // Fit HeaderSize + FileChunkMetadataSize + data into an exact 4 MiB ArrayPool bucket.
+    private const int FileChunkSize = 4 * 1024 * 1024 - ProtocolFrame.HeaderSize - ProtocolFrame.FileChunkMetadataSize;
 #endif
-    private const int FileReadAheadDepth = 3;
+    private const int FileReadAheadDepth = 2;
+    private const long MemoryTrimThresholdBytes = 16L * 1024 * 1024;
     private readonly TimeSpan _sendIdleTimeout;
     private readonly Action<string>? _log;
     private string _downloadDirectory;
@@ -47,6 +50,11 @@ public class TransferManager : IDisposable
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _cancellations = new();
     private readonly ConcurrentDictionary<string, string> _incomingDirectories = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _incomingFrameGate = new(1, 1);
+    private readonly object _trimLock = new();
+    private CancellationTokenSource? _trimCts;
+    private int _activeSends;
+    private long _pendingReclaimBytes;
+    private int _disposed;
 
     private sealed class PooledFileChunk
     {
@@ -244,6 +252,8 @@ public class TransferManager : IDisposable
 
         _cancellations[transferId] = cts;
         conn.FrameReceived += OnFrame;
+        Interlocked.Increment(ref _activeSends);
+        CancelPendingMemoryTrim();
         string phase = "offer";
         long bytesSent = 0;
 
@@ -551,6 +561,8 @@ public class TransferManager : IDisposable
 #endif
             conn.FrameReceived -= OnFrame;
             _cancellations.TryRemove(transferId, out _);
+            Interlocked.Decrement(ref _activeSends);
+            ScheduleMemoryTrimIfIdle(Math.Max(bytesSent, fileInfo.Length));
         }
     }
 
@@ -561,7 +573,7 @@ public class TransferManager : IDisposable
         {
             if (frame.Type == MessageType.TextMessage)
             {
-                string json = Encoding.UTF8.GetString(frame.Payload);
+                string json = Encoding.UTF8.GetString(frame.PayloadSpan);
                 var textMsg = JsonSerializer.Deserialize<TextTransferMessage>(json);
                 if (textMsg != null)
                 {
@@ -570,7 +582,7 @@ public class TransferManager : IDisposable
             }
             else if (frame.Type == MessageType.FileOffer)
             {
-                string json = Encoding.UTF8.GetString(frame.Payload);
+                string json = Encoding.UTF8.GetString(frame.PayloadSpan);
                 var offer = JsonSerializer.Deserialize<FileOfferMessage>(json);
                 if (offer != null)
                 {
@@ -579,11 +591,11 @@ public class TransferManager : IDisposable
             }
             else if (frame.Type == MessageType.FileChunk)
             {
-                await HandleFileChunkAsync(conn, frame.Payload);
+                await HandleFileChunkAsync(conn, frame.PayloadMemory);
             }
             else if (frame.Type == MessageType.FileComplete)
             {
-                string json = Encoding.UTF8.GetString(frame.Payload);
+                string json = Encoding.UTF8.GetString(frame.PayloadSpan);
                 var complete = JsonSerializer.Deserialize<FileCompleteMessage>(json);
                 if (complete != null)
                 {
@@ -605,8 +617,27 @@ public class TransferManager : IDisposable
     {
         if (offer.FileSize < 0 || !Guid.TryParseExact(offer.TransferId, "D", out _))
             throw new InvalidOperationException("文件信息无效。");
-        if (_incomingTransfers.ContainsKey(offer.TransferId))
-            throw new InvalidOperationException("此文件正在接收，请等待当前传输完成。");
+        if (_incomingTransfers.TryGetValue(offer.TransferId, out var existing))
+        {
+            if (!ReferenceEquals(existing.Owner, conn) &&
+                string.Equals(existing.DeviceId, conn.RemoteDeviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                // Same device reconnected on a faster link (e.g. 2.4G -> 5G Wi-Fi) before the old
+                // socket's disconnect callback finished. Flush and release the old handle while
+                // keeping the .part file so this offer resumes immediately from the saved offset.
+                _incomingTransfers.TryRemove(offer.TransferId, out _);
+                existing.OnDisconnect.Unregister();
+                try { if (existing.FileStream != null) { await existing.FileStream.FlushAsync(); await existing.FileStream.DisposeAsync(); } } catch { }
+                existing.FileStream = null;
+                try { existing.Hash?.Dispose(); } catch { }
+                existing.Hash = null;
+            }
+            else
+            {
+                throw new InvalidOperationException("此文件正在接收，请等待当前传输完成。");
+            }
+        }
+        CancelPendingMemoryTrim();
         // Sanitize filename to prevent directory traversal and invalid Windows paths.
         string safeName = SanitizeFileName(offer.FileName);
         if (string.IsNullOrWhiteSpace(safeName))
@@ -693,18 +724,19 @@ public class TransferManager : IDisposable
         catch (Exception ex) { _log?.Invoke($"file_pause_failed error={ex.GetType().Name}"); }
     }
 
-    private async Task HandleFileChunkAsync(SessionConnection conn, byte[] payload)
+    private async Task HandleFileChunkAsync(SessionConnection conn, ReadOnlyMemory<byte> payload)
     {
         if (payload.Length < ProtocolFrame.FileChunkMetadataSize) return;
 
-        Guid transferId = ProtocolUuid.ReadNetworkBytes(payload.AsSpan(0, 16));
+        var header = payload.Span;
+        Guid transferId = ProtocolUuid.ReadNetworkBytes(header[..16]);
         string transferIdStr = transferId.ToString();
         if (!_incomingTransfers.TryGetValue(transferIdStr, out var context) || context.Owner != conn || context.FileStream == null)
         {
             return;
         }
 
-        long chunkOffset = BinaryPrimitives.ReadInt64BigEndian(payload.AsSpan(20, 8));
+        long chunkOffset = BinaryPrimitives.ReadInt64BigEndian(header.Slice(20, 8));
         int dataLength = payload.Length - ProtocolFrame.FileChunkMetadataSize;
 
         if (chunkOffset < 0 || chunkOffset > context.Offer.FileSize - dataLength)
@@ -715,10 +747,11 @@ public class TransferManager : IDisposable
             context.HashIsContiguous = false;
         }
 
-        await context.FileStream.WriteAsync(payload.AsMemory(ProtocolFrame.FileChunkMetadataSize, dataLength));
+        var dataMemory = payload.Slice(ProtocolFrame.FileChunkMetadataSize, dataLength);
+        await context.FileStream.WriteAsync(dataMemory);
         if (context.Hash != null && context.HashIsContiguous)
         {
-            context.Hash.AppendData(payload.AsSpan(ProtocolFrame.FileChunkMetadataSize, dataLength));
+            context.Hash.AppendData(dataMemory.Span);
         }
         context.BytesReceived += dataLength;
 
@@ -813,6 +846,7 @@ public class TransferManager : IDisposable
         {
             // Failure to return a receipt must not invalidate an already published file.
             await SendSaveResultAsync(conn, context, published);
+            ScheduleMemoryTrimIfIdle(context.BytesReceived);
         }
     }
 
@@ -840,7 +874,7 @@ public class TransferManager : IDisposable
             try
             {
                 var offer = JsonSerializer.Deserialize<FileOfferMessage>(
-                    Encoding.UTF8.GetString(frame.Payload));
+                    Encoding.UTF8.GetString(frame.PayloadSpan));
                 if (offer != null)
                 {
                     await conn.SendJsonAsync(
@@ -859,9 +893,9 @@ public class TransferManager : IDisposable
                 // to do, but this must never escape the network callback.
             }
         }
-        else if (frame.Type == MessageType.FileChunk && frame.Payload.Length >= 16)
+        else if (frame.Type == MessageType.FileChunk && frame.PayloadLength >= 16)
         {
-            var transferId = ProtocolUuid.ReadNetworkBytes(frame.Payload.AsSpan(0, 16)).ToString();
+            var transferId = ProtocolUuid.ReadNetworkBytes(frame.PayloadSpan[..16]).ToString();
             await DiscardIncomingTransferAsync(conn, transferId, exception.Message);
         }
         else if (frame.Type == MessageType.FileComplete)
@@ -869,7 +903,7 @@ public class TransferManager : IDisposable
             try
             {
                 var complete = JsonSerializer.Deserialize<FileCompleteMessage>(
-                    Encoding.UTF8.GetString(frame.Payload));
+                    Encoding.UTF8.GetString(frame.PayloadSpan));
                 if (complete != null)
                 {
                     await DiscardIncomingTransferAsync(conn, complete.TransferId, exception.Message);
@@ -991,8 +1025,71 @@ public class TransferManager : IDisposable
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    private void CancelPendingMemoryTrim()
+    {
+        CancellationTokenSource? previous;
+        lock (_trimLock)
+        {
+            previous = _trimCts;
+            _trimCts = null;
+        }
+        if (previous != null)
+        {
+            try { previous.Cancel(); } catch { }
+            previous.Dispose();
+        }
+    }
+
+    private void ScheduleMemoryTrimIfIdle(long completedBytes)
+    {
+        if (completedBytes > 0)
+        {
+            Interlocked.Add(ref _pendingReclaimBytes, completedBytes);
+        }
+        if (Volatile.Read(ref _disposed) != 0 ||
+            Volatile.Read(ref _activeSends) > 0 ||
+            !_incomingTransfers.IsEmpty ||
+            Interlocked.Read(ref _pendingReclaimBytes) < MemoryTrimThresholdBytes)
+        {
+            return;
+        }
+
+        CancellationTokenSource cts;
+        lock (_trimLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            _trimCts?.Cancel();
+            _trimCts?.Dispose();
+            cts = new CancellationTokenSource();
+            _trimCts = cts;
+        }
+
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                if (token.IsCancellationRequested ||
+                    Volatile.Read(ref _disposed) != 0 ||
+                    Volatile.Read(ref _activeSends) > 0 ||
+                    !_incomingTransfers.IsEmpty)
+                {
+                    return;
+                }
+                Interlocked.Exchange(ref _pendingReclaimBytes, 0);
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: false, compacting: true);
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, CancellationToken.None);
+    }
+
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        CancelPendingMemoryTrim();
         foreach (var ctx in _incomingTransfers.Values)
         {
             ctx.OnDisconnect.Unregister();

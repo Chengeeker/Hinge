@@ -219,12 +219,17 @@ public sealed partial class HomePage : Page
             Margin = new Thickness(0, 3, 0, 0),
             IsHitTestVisible = false
         };
+        var statusTextBlock = ThemeBrushes.Text(new TextBlock
+        {
+            Foreground = ThemeBrushes.Secondary(this),
+            TextWrapping = TextWrapping.Wrap
+        }, "HingeM3SupportingStyle");
         var details = new StackPanel
         {
             Spacing = 3,
             Margin = new Thickness(12, 0, 8, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { title, new TextBlock(), progress }
+            Children = { title, statusTextBlock, progress }
         };
         Grid.SetColumn(details, 1);
         row.Children.Add(details);
@@ -302,15 +307,13 @@ public sealed partial class HomePage : Page
             ? $"{detail} · {record.TimeText}"
             : $"{record.DeviceName} · {detail} · {record.TimeText}";
         ToolTipService.SetToolTip(row.Title, record.FileName);
-        if (previous?.CanCancel != record.CanCancel)
-        {
-            row.Details.Children[1] = ThemeBrushes.Text(new TextBlock
-            {
-                Foreground = record.CanCancel ? ThemeBrushes.AccentText(this) : ThemeBrushes.Secondary(this),
-                TextWrapping = TextWrapping.Wrap
-            }, "HingeM3SupportingStyle");
-        }
         var statusText = (TextBlock)row.Details.Children[1];
+        if (previous is null || previous.CanCancel != record.CanCancel)
+        {
+            statusText.Foreground = record.CanCancel
+                ? ThemeBrushes.AccentText(this)
+                : ThemeBrushes.Secondary(this);
+        }
         if (statusText.Text != status) statusText.Text = status;
 
         var progressVisibility = record.State == TransferState.Transferring && record.TotalBytes > 0

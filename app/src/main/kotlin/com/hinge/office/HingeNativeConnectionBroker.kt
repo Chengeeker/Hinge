@@ -433,15 +433,18 @@ class HingeNativeConnectionBroker(
      * changes, which handles Wi-Fi roam and DHCP renewal without reviving a
      * stale socket.
      */
-    fun onPhysicalNetworkAvailable(network: Network) {
+    fun onPhysicalNetworkAvailable(network: Network, forceRebuild: Boolean = false) {
         val previous = physicalNetwork
         physicalNetworkStateKnown = true
         physicalNetworkAvailable = true
         physicalNetwork = network
-        if (previous == null || previous != network) {
-            diagnostics.log("lan_network_changed", mapOf("previous" to previous, "network" to network))
+        if (previous == null || previous != network || forceRebuild) {
+            diagnostics.log("lan_network_changed", mapOf("previous" to previous, "network" to network, "force" to forceRebuild))
             // Recreate the listener when the selected LAN changes.
             restartListener()
+            // Cancel backoff timers so queued transfers resume immediately on the new link.
+            taskRetryFutures.values.forEach { it.cancel(false) }
+            taskRetryFutures.clear()
             connections.values.toList().forEach {
                 it.close(false, "network_changed", reconnect = true)
             }
@@ -449,7 +452,7 @@ class HingeNativeConnectionBroker(
         HingeNativeConnectionEvents.emit(
             mapOf("event" to "network_policy_changed", "reason" to "physical_network_available"),
         )
-        scheduleHistoricalReconnects(500L)
+        scheduleHistoricalReconnects(150L)
         dispatchPendingTasks()
     }
 
@@ -995,6 +998,13 @@ class HingeNativeConnectionBroker(
             "socket_connected",
             mapOf<String, Any?>("device" to (deviceId.ifEmpty { "unknown" })),
         )
+        if (deviceId.isNotEmpty()) {
+            synchronized(sendLock) {
+                queuedTasks.values
+                    .filter { sameDeviceId(it.targetDeviceId, deviceId) }
+                    .forEach { task -> taskRetryFutures.remove(task.id)?.cancel(false) }
+            }
+        }
         dispatchPendingTasks()
     }
 
@@ -1052,17 +1062,18 @@ class HingeNativeConnectionBroker(
             // the old one and interrupted queued file transfers.
             val responsive = ready.filter { it.state == "connected" }
             val candidates = responsive.ifEmpty { ready }
-            val canonical = candidates.filter { it.isOutbound == preferOutbound }
-            // Keep an established preferred-direction session; when every
-            // available socket is in the fallback direction, choose the
-            // newest one so a fresh retry can replace a half-dead old TCP
-            // session. Ties are broken by connectionId, not the callback.
+            val newestCreatedAt = candidates.maxOf { it.createdAt }
+            val fresh = candidates.filter { newestCreatedAt - it.createdAt <= 3_000_000_000L }.ifEmpty { candidates }
+            val canonical = fresh.filter { it.isOutbound == preferOutbound }
+            // Keep an established preferred-direction session within the fresh
+            // cohort; when a newer socket (>3s later, e.g. after 2.4G -> 5G Wi-Fi
+            // switch) arrives, discard the stale older zombie immediately.
             val keep = if (canonical.isNotEmpty()) {
                 canonical.minWithOrNull(compareBy<NativeConnection>(
                     { it.createdAt }, { it.connectionId },
                 ))
             } else {
-                candidates.maxWithOrNull(compareBy<NativeConnection>(
+                fresh.maxWithOrNull(compareBy<NativeConnection>(
                     { it.createdAt }, { it.connectionId },
                 ))
             } ?: return@synchronized emptyList<NativeConnection>()
@@ -1803,12 +1814,16 @@ class HingeNativeConnectionBroker(
                 finishPendingTask(task, task.event("transfer_rejected") + ("error" to "源文件不可用，请重新选择"))
                 return
             }
+            val hasReplacement = connections.values.any {
+                it !== connection && it.isReady && sameDeviceId(it.peer?.deviceId, task.targetDeviceId)
+            }
+            val retryDelayMs = if (hasReplacement) 200L else 5000L
             emitTransferReceipt(task.event("transfer_failed") + ("error" to "连接中断，将自动重试"))
             taskRetryFutures.remove(task.id)?.cancel(false)
             taskRetryFutures[task.id] = scheduler.schedule({
                 taskRetryFutures.remove(task.id)
                 dispatchPendingTasks()
-            }, 5000L, TimeUnit.MILLISECONDS)
+            }, retryDelayMs, TimeUnit.MILLISECONDS)
         } finally {
             producer?.cancel(true)
             transferWaiters.remove("${connection.connectionId}:${task.id}")
@@ -2297,11 +2312,22 @@ class HingeNativeConnectionBroker(
                     return
                 }
                 try {
-                    stream.write(frame)
-                    // SocketOutputStream is not file-buffered. Avoid a
-                    // flush for each multi-megabyte file frame, but keep it
-                    // for control traffic where prompt delivery matters.
-                    if (type != HingeProtocol.fileChunk) stream.flush()
+                    if (type == HingeProtocol.fileChunk) {
+                        val sliceSize = 256 * 1024
+                        var offset = 0
+                        while (offset < frame.size) {
+                            if (closed) throw java.io.IOException("connection_closed")
+                            val count = minOf(sliceSize, frame.size - offset)
+                            stream.write(frame, offset, count)
+                            offset += count
+                        }
+                    } else {
+                        stream.write(frame)
+                        // SocketOutputStream is not file-buffered. Avoid a
+                        // flush for each multi-megabyte file frame, but keep it
+                        // for control traffic where prompt delivery matters.
+                        stream.flush()
+                    }
                 } catch (error: Exception) {
                     diagnostics.log("socket_write_failed", mapOf("reason" to error.javaClass.simpleName))
                     close(false, "socket_write_failed")

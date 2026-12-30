@@ -60,4 +60,49 @@ public sealed class SessionDuplicateRaceTests
             }
         }
     }
+
+    [Fact]
+    public async Task RemoveDuplicateConnections_NewerSocketReplacesStaleOlderSocket()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "hinge-fresh-dedup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var trust = new TrustStore(Path.Combine(root, "trust.json"));
+            using var phone = new SessionManager(new DeviceIdentity { DeviceId = "a-phone", Name = "Phone" }, trust, 0);
+            using var desktop = new SessionManager(new DeviceIdentity { DeviceId = "z-desktop", Name = "PC" }, trust, 0);
+            desktop.StartListener();
+            phone.StartListener();
+
+            // Canonical direction here is phone -> desktop (a-phone < z-desktop).
+            using var staleClient = await phone.ConnectToPeerAsync(IPAddress.Loopback, desktop.ListeningPort);
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (desktop.ConnectionForDevice("a-phone") == null && DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+            var staleServerConn = desktop.ConnectionForDevice("a-phone")!;
+            Assert.NotNull(staleServerConn);
+
+            // Backdate staleServerConn by 10 seconds to simulate an old 2.4G zombie socket.
+            var createdField = typeof(SessionConnection).GetField("<CreatedAtTicks>k__BackingField",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            createdField?.SetValue(staleServerConn, System.Diagnostics.Stopwatch.GetTimestamp() - System.Diagnostics.Stopwatch.Frequency * 10);
+
+            using var freshClient = await phone.ConnectToPeerAsync(IPAddress.Loopback, desktop.ListeningPort);
+            deadline = DateTime.UtcNow.AddSeconds(5);
+            while ((desktop.ConnectionForDevice("a-phone") == null ||
+                    ReferenceEquals(desktop.ConnectionForDevice("a-phone"), staleServerConn)) &&
+                   DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+
+            var winner = desktop.ConnectionForDevice("a-phone");
+            Assert.NotNull(winner);
+            Assert.NotSame(staleServerConn, winner);
+            Assert.Equal(SessionState.Disconnected, staleServerConn.State);
+            Assert.True(winner!.IsSessionReady);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

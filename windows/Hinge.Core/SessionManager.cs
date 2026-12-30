@@ -75,6 +75,7 @@ public class SessionConnection : IDisposable
     private string _peerPairingChallenge = string.Empty;
 
     public Guid SessionId { get; } = Guid.NewGuid();
+    internal long CreatedAtTicks { get; } = Stopwatch.GetTimestamp();
     public SessionState State { get; private set; } = SessionState.Connecting;
     public bool IsSessionReady => State is SessionState.Connected or SessionState.Suspended;
     public bool IsOutbound { get; }
@@ -90,6 +91,7 @@ public class SessionConnection : IDisposable
     internal CancellationToken DisconnectedToken => _cts.Token;
     internal string? IntendedPeerId => RemoteDeviceId ?? _expectedDeviceId;
     internal Func<SessionPeerInfo, bool, bool>? AdmitPeer { private get; set; }
+    internal Func<ProtocolFrame, Task>? IncomingFrameHandler { get; set; }
 
     public event EventHandler<ProtocolFrame>? FrameReceived;
     public event EventHandler<SessionState>? StateChanged;
@@ -338,26 +340,42 @@ public class SessionConnection : IDisposable
                     headerRead += read;
                 }
 
+                uint frameTypeRaw = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(headerBuffer.AsSpan(6, 2));
                 uint payloadLength = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(headerBuffer.AsSpan(48, 4));
                 if (payloadLength > ProtocolFrame.MaxPayloadSize) return;
 
                 int payloadLengthInt = (int)payloadLength;
-                byte[] payload = new byte[payloadLengthInt];
-                int payloadRead = 0;
-                while (payloadRead < payloadLengthInt)
+                bool usePooledBuffer = IncomingFrameHandler != null &&
+                    (MessageType)frameTypeRaw == MessageType.FileChunk &&
+                    payloadLengthInt > 0;
+                byte[] payload = usePooledBuffer
+                    ? ArrayPool<byte>.Shared.Rent(payloadLengthInt)
+                    : new byte[payloadLengthInt];
+                try
                 {
-                    int read = await _stream.ReadAsync(
-                        payload.AsMemory(payloadRead, payloadLengthInt - payloadRead), token);
-                    if (read == 0) return;
-                    payloadRead += read;
-                }
+                    int payloadRead = 0;
+                    while (payloadRead < payloadLengthInt)
+                    {
+                        int read = await _stream.ReadAsync(
+                            payload.AsMemory(payloadRead, payloadLengthInt - payloadRead), token);
+                        if (read == 0) return;
+                        payloadRead += read;
+                    }
 
-                if (ProtocolFrame.TryCreate(headerBuffer, payload, out var frame) && frame != null)
+                    if (ProtocolFrame.TryCreate(headerBuffer, payload, payloadLengthInt, out var frame) && frame != null)
+                    {
+                        if (frame.Type is MessageType.SessionInit or MessageType.SessionAck)
+                            await AcceptPeerIdentityAsync(frame.Payload, frame.Type == MessageType.SessionAck).ConfigureAwait(false);
+                        else
+                            await HandleIncomingFrameAsync(frame).ConfigureAwait(false);
+                    }
+                }
+                finally
                 {
-                    if (frame.Type is MessageType.SessionInit or MessageType.SessionAck)
-                        await AcceptPeerIdentityAsync(frame.Payload, frame.Type == MessageType.SessionAck).ConfigureAwait(false);
-                    else
-                        HandleIncomingFrame(frame);
+                    if (usePooledBuffer)
+                    {
+                        ArrayPool<byte>.Shared.Return(payload);
+                    }
                 }
             }
         }
@@ -375,7 +393,7 @@ public class SessionConnection : IDisposable
         }
     }
 
-    private void HandleIncomingFrame(ProtocolFrame frame)
+    private async Task HandleIncomingFrameAsync(ProtocolFrame frame)
     {
         Interlocked.Exchange(ref _missedHeartbeats, 0);
         if (State == SessionState.Suspended)
@@ -404,14 +422,14 @@ public class SessionConnection : IDisposable
         if (frame.Type == MessageType.CompressedControl)
         {
             if (!ProtocolCompression.TryDecompress(
-                    frame.Payload,
+                    frame.PayloadSpan.ToArray(),
                     out var innerType,
                     out var innerPayload))
             {
                 return;
             }
 
-            HandleIncomingFrame(new ProtocolFrame
+            await HandleIncomingFrameAsync(new ProtocolFrame
             {
                 Version = frame.Version,
                 Type = innerType,
@@ -419,11 +437,22 @@ public class SessionConnection : IDisposable
                 Timestamp = frame.Timestamp,
                 SessionId = frame.SessionId,
                 Payload = innerPayload
-            });
+            }).ConfigureAwait(false);
             return;
         }
 
         FrameReceived?.Invoke(this, frame);
+        if (IncomingFrameHandler is { } handler)
+        {
+            try
+            {
+                await handler(frame).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Never let a frame subscriber exception tear down the socket read loop.
+            }
+        }
     }
 
     private async Task AcceptPeerIdentityAsync(byte[] payload, bool ack)
@@ -717,6 +746,7 @@ public class SessionManager : IDisposable
 
     public event EventHandler<SessionConnection>? ClientConnected;
     public event EventHandler<SessionMessageEventArgs>? MessageReceived;
+    public Func<SessionMessageEventArgs, Task>? IncomingFrameHandler { get; set; }
 
     public IReadOnlyList<SessionConnection> ActiveConnections
     {
@@ -934,6 +964,9 @@ public class SessionManager : IDisposable
             };
             connection.FrameReceived += (_, frame) =>
                 MessageReceived?.Invoke(this, new SessionMessageEventArgs(frame, connection));
+            connection.IncomingFrameHandler = IncomingFrameHandler is { } handler
+                ? frame => handler(new SessionMessageEventArgs(frame, connection))
+                : null;
             connection.PeerIdentified += (_, _) => RemoveDuplicateConnections(connection);
             connection.StateChanged += (_, state) =>
             {
@@ -969,14 +1002,18 @@ public class SessionManager : IDisposable
             if (ready.Count <= 1) return;
 
             bool preferOutbound = string.CompareOrdinal(_localIdentity.DeviceId, remoteId) < 0;
-            // Stable winner independent of the callback: keep the oldest
-            // canonical-direction socket. If no canonical socket exists,
-            // choose the newest registration instead. The previous socket
-            // may still appear "Connected" for a heartbeat interval after
-            // the phone resets or changes pairing code; keeping that stale
-            // socket would reject the user's fresh manual connection.
-            var keep = ready.FirstOrDefault(connection => connection.IsOutbound == preferOutbound)
-                ?? ready[^1];
+            // Prefer responsive Connected sockets over Suspended ones, then prefer
+            // the freshest cohort (>3s apart) so a newly established 5G Wi-Fi socket
+            // replaces a stale 2.4G zombie even if the old socket had canonical direction.
+            var responsive = ready.Where(connection => connection.State == SessionState.Connected).ToList();
+            var candidates = responsive.Count > 0 ? responsive : ready;
+            long newestTicks = candidates.Max(connection => connection.CreatedAtTicks);
+            var fresh = candidates
+                .Where(connection => Stopwatch.GetElapsedTime(connection.CreatedAtTicks, newestTicks) <= TimeSpan.FromSeconds(3))
+                .ToList();
+            if (fresh.Count == 0) fresh = candidates;
+            var keep = fresh.FirstOrDefault(connection => connection.IsOutbound == preferOutbound)
+                ?? fresh[^1];
             duplicatesToClose = ready
                 .Where(connection => !ReferenceEquals(connection, keep))
                 .ToList();

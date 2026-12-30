@@ -46,7 +46,9 @@ import kotlin.math.*
         onDispose { model.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
     val peer = when {
-        desktopMode -> selected.takeIf { it.isNotEmpty() }
+        tunnel != null -> selected.takeIf { it.isNotEmpty() }
+        desktopMode -> readyRemotePeer(selected, model.connections.values)
+            ?: selected.takeIf { it.isNotEmpty() && model.isConnectionReady(it.text("connectionId")) }
         model.foreground -> readyRemotePeer(selected, model.connections.values)
         else -> null
     }

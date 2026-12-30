@@ -307,7 +307,25 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
     var showMenu by remember { mutableStateOf(false) }
     var showWakeForm by remember { mutableStateOf(false) }
     var editingPinned by remember { mutableStateOf(false) }
+    var pendingOpenDesktop by remember(deviceId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(deviceId, nearby, connected, connecting, checking) {
+        if (deviceId.isNotBlank() && nearby && !connected && !connecting && !checking) {
+            model.connectPeer(peer, automatic = true)
+        }
+    }
+
+    LaunchedEffect(connected, pendingOpenDesktop, connecting) {
+        if (!pendingOpenDesktop) return@LaunchedEffect
+        if (connected && session != null) {
+            pendingOpenDesktop = false
+            model.selectedPeer = session
+            open("电脑桌面")
+        } else if (!connecting && !nearby) {
+            pendingOpenDesktop = false
+        }
+    }
 
     // Load cached icons for pinned apps immediately, then fetch missing ones when connected.
     LaunchedEffect(pinnedApps, connectionId) {
@@ -346,8 +364,9 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
                 open("电脑桌面")
             }
             nearby -> {
+                pendingOpenDesktop = true
                 model.connectPeer(peer)
-                model.message = "正在连接电脑，连上后再次点击进入桌面"
+                model.message = "正在连接电脑，连上后将自动进入桌面"
             }
             relayDesktopReady -> {
                 val route = runCatching { TunnelRoute.relay(model.activity, deviceId) }.getOrNull()

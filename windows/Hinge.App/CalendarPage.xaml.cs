@@ -62,7 +62,12 @@ public sealed partial class CalendarPage : Page
             BuildCalendarGrid();
             RenderSelectedDay();
         };
-        ThemeBrushes.PaletteChanged += CalendarPaletteChanged;
+        Loaded += (_, _) =>
+        {
+            ThemeBrushes.PaletteChanged -= CalendarPaletteChanged;
+            ThemeBrushes.PaletteChanged += CalendarPaletteChanged;
+        };
+        Unloaded += (_, _) => ThemeBrushes.PaletteChanged -= CalendarPaletteChanged;
         QiliSettingsStore.Changed += (_, _) =>
         {
             if (DispatcherQueue.HasThreadAccess)

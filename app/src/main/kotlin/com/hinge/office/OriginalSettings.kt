@@ -43,15 +43,6 @@ import androidx.compose.ui.unit.sp
             }
         }
     }
-    forgetTarget?.let { target ->
-        ForgetComputerDialog(target.text("name").ifBlank { "此电脑" },
-            dismiss = { forgetTarget = null },
-            confirm = {
-                val id = target.text("deviceId")
-                forgetTarget = null
-                model.run { model.forgetComputer(id) }
-            })
-    }
 }
 private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
     val sigma=16.dp.toPx()*.57735f+.5f
@@ -300,8 +291,8 @@ internal fun isNaturalScroll(settings: Map<String, Any?>): Boolean =
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val onWindows = { model.run { model.saveSetting("remoteScrollMode", "windows") } }
-                        val onMac = { model.run { model.saveSetting("remoteScrollMode", "mac") } }
+                        val onWindows: () -> Unit = { model.run { model.saveSetting("remoteScrollMode", "windows") } }
+                        val onMac: () -> Unit = { model.run { model.saveSetting("remoteScrollMode", "mac") } }
                         if (!naturalScroll) {
                             HingeFilledButton(onClick = onWindows, modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {

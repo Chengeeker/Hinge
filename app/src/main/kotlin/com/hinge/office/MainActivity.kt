@@ -449,6 +449,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 HingeForegroundService.current?.connectionBroker()?.disconnectDevice(call.argument<String>("deviceId").orEmpty())
                 result.success(true)
             }
+            "nativeForgetDevice" -> {
+                HingeForegroundService.current?.connectionBroker()?.forgetDevice(call.argument<String>("deviceId").orEmpty())
+                result.success(true)
+            }
             "nativeSendFrame" -> nativeSendFrame(call, result)
             "nativeSendFileChunk" -> nativeSendFileChunk(call, result)
             "nativeEnqueueFile" -> nativeEnqueueFile(call, result)

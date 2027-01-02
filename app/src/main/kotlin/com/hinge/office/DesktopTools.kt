@@ -24,7 +24,7 @@ class DesktopOptions {
     var gameCamera by mutableStateOf(false);var showStats by mutableStateOf(false);var panelPage by mutableStateOf("操作")
     var opacity by mutableFloatStateOf(.55f);var presetPicker by mutableStateOf(false);var gamePreferences by mutableStateOf(false)
     var gameHaptics by mutableStateOf(true)
-    var naturalScroll by mutableStateOf(true)
+    var naturalScroll by mutableStateOf(false)
     internal var dragVisual by mutableStateOf(DesktopDragVisual.Idle)
     var systemPending by mutableStateOf(false)
     var streamProfile by mutableStateOf("host")
@@ -112,17 +112,14 @@ fun DesktopTools(
                                 if (state.mapping) toggle("游戏视角", state.gameCamera,
                                     onChange = { remote.releaseKeys(); state.gameCamera = it; state.zoomMode = false },
                                     subtitle = "滑动只转视角；操作地图或菜单时关闭", enabled = canControl)
-                                toggle("自然滚动", state.naturalScroll,
+                                toggle("Mac 自然滚动", state.naturalScroll,
                                     onChange = { enabled ->
                                         state.naturalScroll = enabled
                                         model.run {
-                                            val peerId = remote.peer.text("deviceId")
-                                            model.api.call("saveInputMode",
-                                                mapOf("peerId" to "desktopTraditionalScroll.$peerId", "direct" to !enabled),
-                                                "hinge/desktop_video")
+                                            model.saveSetting("remoteScrollMode", if (enabled) "mac" else "windows")
                                         }
                                     },
-                                    subtitle = "双指上滑时内容随手指上移（与手机触屏一致）")
+                                    subtitle = if (state.naturalScroll) "当前为 Mac 逻辑：双指上滑时内容随手指上移" else "当前为 Windows 逻辑：双指下滑时页面向下浏览")
                                 toggle("显示鼠标按键", state.mouseButtons, onChange = {
                                     remote.releaseKeys()
                                     state.mouseButtons = it

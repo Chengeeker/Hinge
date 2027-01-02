@@ -533,6 +533,33 @@ class HingeNativeConnectionBroker(
         }
     }
 
+    fun forgetDevice(deviceId: String) {
+        if (deviceId.isBlank()) return
+        val normalized = deviceId.lowercase()
+        connections.values.filter {
+            sameDeviceId(it.peer?.deviceId, deviceId) || sameDeviceId(it.expectedDeviceId, deviceId)
+        }.forEach {
+            it.close(manual = true, reason = "device_forgotten", reconnect = false)
+        }
+        val removedConfigs = peerConfigs.values.filter { sameDeviceId(it.deviceId, deviceId) }
+        removedConfigs.forEach { config ->
+            cancelReconnect(config)
+            peerConfigs.remove(config.deviceId, config)
+            reconnectAttempts.remove(config.deviceId)
+        }
+        if (removedConfigs.isNotEmpty()) savePeerConfigs()
+        confirmedCodes.keys.filter { sameDeviceId(it, deviceId) }.forEach { confirmedCodes.remove(it) }
+        synchronized(manualDisconnects) {
+            manualDisconnects.remove(normalized)
+            manualDisconnects.keys.filter { sameDeviceId(it, deviceId) }.forEach { manualDisconnects.remove(it) }
+        }
+        synchronized(reverseRequests) {
+            reverseRequests.keys.filter { sameDeviceId(it, deviceId) }.forEach { reverseRequests.remove(it) }
+        }
+        diagnostics.log("device_forgotten", mapOf("device" to deviceId))
+        emitSnapshot()
+    }
+
     fun disconnect(connectionId: String, manual: Boolean) {
         val connection = connections[connectionId] ?: return
         val deviceId = connection.peer?.deviceId.orEmpty()
@@ -1036,7 +1063,12 @@ class HingeNativeConnectionBroker(
         // only an endpoint already associated with a real device is eligible
         // for service-owned historical recovery.
         if (config != null && config.deviceId.isNotEmpty()) {
-            scheduleReconnect(config)
+            val fastRecover = !lowPowerStandby && connection.lastCloseReason in setOf(
+                "foreground_probe_timeout",
+                "heartbeat_timeout",
+            )
+            if (fastRecover) scheduleReconnect(config, 0L, resetBackoff = true)
+            else scheduleReconnect(config)
         }
     }
 
@@ -2094,6 +2126,9 @@ class HingeNativeConnectionBroker(
         private var interactiveRecoveryStartedAt = 0L
         @Volatile
         private var foregroundProbe: Any? = null
+        @Volatile
+        var lastCloseReason: String = ""
+            private set
         private val sessionId = uuidBytes(UUID.randomUUID().toString())
         private val localChallenge = randomHex(16)
         private var peerChallenge = ""
@@ -2355,6 +2390,9 @@ class HingeNativeConnectionBroker(
             authFuture?.cancel(false)
             heartbeatFuture = null
             authFuture = null
+            foregroundProbe = null
+            interactiveRecoveryStartedAt = 0L
+            lastCloseReason = reason
             runCatching { client?.close() }
             output = null
             isReady = false
@@ -2393,13 +2431,15 @@ class HingeNativeConnectionBroker(
             synchronized(this) {
                 val heartbeat = frame.type == HingeProtocol.heartbeatPing ||
                     frame.type == HingeProtocol.heartbeatPong
-                if (state == "suspended" && !closed && isReady && (!lowPowerStandby || !heartbeat)) {
+                if (!closed && isReady && (!lowPowerStandby || !heartbeat)) {
                     foregroundProbe = null
                     interactiveRecoveryStartedAt = 0L
-                    updateState("connected")
-                    HingeStandby.record(appContext, "lastReady")
-                    diagnostics.log("heartbeat_resumed")
-                    if (lowPowerStandby) onSessionActive()
+                    if (state == "suspended") {
+                        updateState("connected")
+                        HingeStandby.record(appContext, "lastReady")
+                        diagnostics.log("heartbeat_resumed")
+                        if (lowPowerStandby) onSessionActive()
+                    }
                 }
             }
             when (frame.type) {
@@ -2550,15 +2590,26 @@ class HingeNativeConnectionBroker(
 
         @Synchronized
         fun probeOnForeground(renew: Boolean = true) {
-            if (closed || !isReady || (!renew && foregroundProbe != null)) return
+            if (closed || !isReady) return
+            // Do not reset an in-flight probe timer; ensure it finishes within 5s.
+            if (foregroundProbe != null) {
+                executor.execute {
+                    if (!closed) sendFrame(HingeProtocol.heartbeatPing, ByteArray(0))
+                }
+                return
+            }
             val probe = Any()
             foregroundProbe = probe
-            interactiveRecoveryStartedAt = SystemClock.elapsedRealtime()
-            updateState("suspended")
+            val now = SystemClock.elapsedRealtime()
+            interactiveRecoveryStartedAt = now
+            val recentlyActive = state == "connected" && now - lastInboundAt < FOREGROUND_HEARTBEAT_INTERVAL_MS
+            if (!recentlyActive) {
+                updateState("suspended")
+            }
             diagnostics.log("foreground_probe_started")
             scheduler.schedule({ expireForegroundProbe(probe) }, FOREGROUND_RESUME_PROBE_MS, TimeUnit.MILLISECONDS)
             executor.execute {
-                if (foregroundProbe === probe) sendFrame(HingeProtocol.heartbeatPing, ByteArray(0))
+                if (foregroundProbe === probe && !closed) sendFrame(HingeProtocol.heartbeatPing, ByteArray(0))
             }
         }
 
@@ -2639,7 +2690,9 @@ class HingeNativeConnectionBroker(
                 close(false, "heartbeat_timeout")
                 return
             }
-            sendFrame(HingeProtocol.heartbeatPing, ByteArray(0))
+            executor.execute {
+                if (!closed) sendFrame(HingeProtocol.heartbeatPing, ByteArray(0))
+            }
             if (!closed) {
                 heartbeatFuture = scheduler.schedule(
                     { heartbeat() },

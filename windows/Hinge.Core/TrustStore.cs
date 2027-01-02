@@ -111,6 +111,50 @@ public class TrustStore
         }
     }
 
+    public IReadOnlyList<TrustedDevice> GetRemovableDevices(IEnumerable<string> protectedDeviceIds)
+    {
+        lock (_lock)
+        {
+            var keep = protectedDeviceIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return _trustedDevices.Values
+                .Where(device => device.TrustState == TrustState.Trusted && !keep.Contains(device.DeviceId))
+                .OrderByDescending(device => device.LastSeen)
+                .ThenByDescending(device => device.PairedAt)
+                .ThenBy(device => device.DeviceId)
+                .ToArray();
+        }
+    }
+
+    public (int Removed, string? BackupPath) RemoveDevices(
+        IEnumerable<string> deviceIds, IEnumerable<string> protectedDeviceIds)
+    {
+        lock (_lock)
+        {
+            var keep = protectedDeviceIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var remove = deviceIds
+                .Where(id => !string.IsNullOrWhiteSpace(id) && !keep.Contains(id) && _trustedDevices.ContainsKey(id))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (remove.Count == 0) return (0, null);
+            var options = new JsonSerializerOptions { WriteIndented = true };
+            var before = _trustedDevices.Values.ToArray();
+            var remaining = before.Where(device => !remove.Contains(device.DeviceId)).ToArray();
+            var suffix = Guid.NewGuid().ToString("N");
+            var backup = _storagePath + ".backup-" + suffix + ".json";
+            var temporary = _storagePath + "." + suffix + ".tmp";
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_storagePath))!);
+            File.WriteAllText(backup, JsonSerializer.Serialize(before, options));
+            try
+            {
+                File.WriteAllText(temporary, JsonSerializer.Serialize(remaining, options));
+                File.Move(temporary, _storagePath, overwrite: true);
+                foreach (var id in before.Where(d => remove.Contains(d.DeviceId)).Select(d => d.DeviceId))
+                    _trustedDevices.Remove(id);
+                return (remove.Count, backup);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+    }
+
     public (int Removed, string? BackupPath) RemoveDuplicateHistory(
         IEnumerable<string> confirmedNames, IEnumerable<string> protectedDeviceIds)
     {

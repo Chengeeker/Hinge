@@ -43,6 +43,15 @@ import androidx.compose.ui.unit.sp
             }
         }
     }
+    forgetTarget?.let { target ->
+        ForgetComputerDialog(target.text("name").ifBlank { "此电脑" },
+            dismiss = { forgetTarget = null },
+            confirm = {
+                val id = target.text("deviceId")
+                forgetTarget = null
+                model.run { model.forgetComputer(id) }
+            })
+    }
 }
 private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
     val sigma=16.dp.toPx()*.57735f+.5f
@@ -57,6 +66,7 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
     model: HingeModel, page: String, open: (String) -> Unit, send: ((ShareRow) -> Unit)? = null,
 ) {
     var manual by remember { mutableStateOf(false) }
+    var forgetTarget by remember { mutableStateOf<ShareRow?>(null) }
     val connected=page=="已连接的机型"
     var diagnostics by remember { mutableStateOf(false) }
     var listener by remember{mutableStateOf<Map<String,Any?>>(emptyMap())}
@@ -122,6 +132,7 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
             val id = peer.text("deviceId")
             val session = ready.firstOrNull { sameDeviceId(it.text("deviceId"), id) }
             val online = session != null || model.devices.any { sameDeviceId(it.text("deviceId"), id) }
+            val saved = model.recentDevices.any { sameDeviceId(it.text("deviceId"), id) }
             val relayOnline = !online && model.deviceReachability(id) == DeviceReachability.RELAY_ONLINE
             val working = sameDeviceId(model.connectingDevice, id)
             val state = when {
@@ -138,8 +149,17 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
                 ComputerSummaryRow(peer, devices, state, addresses) {
                     when {
                         working -> HingeCircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                        !online && WakeOnLan.trustedComputer(model.recentDevices, id) != null -> WakeComputerButton(model, peer)
-                        !online -> Unit
+                        !online && WakeOnLan.trustedComputer(model.recentDevices, id) != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            WakeComputerButton(model, peer)
+                            if (!connected && saved) {
+                                IconButton(onClick = { forgetTarget = peer }) {
+                                    HIcon("Icons.delete_outline_rounded", "移除历史记录")
+                                }
+                            }
+                        }
+                        !online -> if (!connected && saved) {
+                            TextButton(onClick = { forgetTarget = peer }) { Text("移除") }
+                        }
                         send != null -> HingeFilledButton(enabled = model.connectingDevice.isEmpty(),
                             onClick = { send(peer) }, contentPadding = PaddingValues(horizontal = 12.dp)) {
                             Text(if (session != null) "发送" else "连接并发送")
@@ -168,6 +188,25 @@ private fun Modifier.capsuleShadow(dark:Boolean)=drawWithCache {
             HingeFilledButton(enabled = host.isNotBlank(), onClick = { model.probeManualIp(host); manual = false }) { Text("查找") }
         }, dismissButton = { TextButton(onClick = { manual = false }) { Text("取消") } })
     }
+    forgetTarget?.let { target ->
+        ForgetComputerDialog(target.text("name").ifBlank { "此电脑" },
+            dismiss = { forgetTarget = null },
+            confirm = {
+                val id = target.text("deviceId")
+                forgetTarget = null
+                model.run { model.forgetComputer(id) }
+            })
+    }
+}
+
+@Composable internal fun ForgetComputerDialog(name: String, dismiss: () -> Unit, confirm: () -> Unit) {
+    HingeAlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("移除历史电脑？") },
+        text = { Text("将从已保存列表移除 ${name}，同时清除该电脑的桌面身份、远控密钥和远程开机信息；之后可随时重新连接。") },
+        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+        confirmButton = { HingeFilledButton(onClick = confirm) { Text("移除") } },
+    )
 }
 
 internal fun connectionChoices(ready: List<ShareRow>, nearby: List<ShareRow>, history: List<ShareRow>): List<ShareRow> {
@@ -239,13 +278,52 @@ internal fun connectionChoices(ready: List<ShareRow>, nearby: List<ShareRow>, hi
     }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
 }
 
+internal fun isNaturalScroll(settings: Map<String, Any?>): Boolean =
+    settings.text("remoteScrollMode") == "mac"
+
 @Composable fun PhoneRemoteSettings(model:HingeModel,open:(String)->Unit) {
     val menuHost = rememberListMenuHost(model.settings)
+    var forgetTarget by remember { mutableStateOf<ShareRow?>(null) }
     Box(menuHost.capture) {
         OriginalPage(topPadding=12.dp,bottomPadding=24.dp) {
             val enabled=model.settings["phoneRemoteControlEnabled"]==true
+            val naturalScroll = isNaturalScroll(model.settings)
             val computers=model.ready.filter{it.text("platform").contains("windows",true)}
             HingeSettingsCard { OriginalRow("启用手机远控电脑","开启后，可用此手机控制已连接的 Windows 电脑。","Icons.touch_app_outlined",trailing={Switch(enabled,{model.run{model.saveSetting("phoneRemoteControlEnabled",it)}})}) }
+            Spacer(Modifier.height(12.dp))
+            HingeSettingsCard {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("双指滚动方向", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (naturalScroll) "当前为 Mac 逻辑：双指上滑时内容随手指上移" else "当前为 Windows 逻辑：双指下滑时页面向下浏览",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val onWindows = { model.run { model.saveSetting("remoteScrollMode", "windows") } }
+                        val onMac = { model.run { model.saveSetting("remoteScrollMode", "mac") } }
+                        if (!naturalScroll) {
+                            HingeFilledButton(onClick = onWindows, modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text("Windows 逻辑", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            HingeTonalButton(onClick = onMac, modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text("Mac 自然滚动", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            HingeTonalButton(onClick = onWindows, modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text("Windows 逻辑", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            HingeFilledButton(onClick = onMac, modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text("Mac 自然滚动", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(12.dp))
             HingeSettingsCard {
                 OriginalRow("公网远控", "连接已配对电脑，查看流量和预算", "Icons.cloud_outlined", action={ open("公网远控") })
@@ -253,18 +331,40 @@ internal fun connectionChoices(ready: List<ShareRow>, nearby: List<ShareRow>, hi
             Spacer(Modifier.height(12.dp));HingeSettingsCard {Column(Modifier.padding(16.dp)){Text("当前状态",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp));Text(if(!enabled)"已关闭" else if(computers.isEmpty())"已开启 · 等待 Windows 电脑连接" else "已开启 · ${computers.size} 台电脑在线",style=MaterialTheme.typography.bodyLarge);Spacer(Modifier.height(8.dp));Text("单指滑动移鼠标，轻点左键，双指右键/滚动。电脑桌面长按后移动可拖拽，抬手即松开。")}}
             Spacer(Modifier.height(20.dp));Text("已连接的 Windows 电脑",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp))
             if(computers.isEmpty())HingeSettingsCard {OriginalRow("没有已连接的 Windows 电脑","请先在 Hinge 首页连接电脑，再返回此处打开触控板。","Icons.computer_outlined")}
-            computers.forEach{peer->
+            computers.forEachIndexed{ index, peer ->
                 HingeSettingsCard {
                     var menu by remember{mutableStateOf(false)}
-                    OriginalRow(connectedDeviceLabel(peer, computers),"已连接 · 等待开始控制","Icons.computer_outlined",trailing={Box{IconButton(onClick={menu=true}){HIcon("Icons.more_vert","电脑设置")};ListMenu(menuHost,menu,{menu=false}){
-                        DropdownMenuItem(text={Text("清除此电脑的桌面身份")},onClick={menu=false;model.run{model.forgetDesktopIdentity(peer.text("deviceId"))}})
-                        DropdownMenuItem(text={Text("清除此电脑的已保存密钥")},onClick={menu=false;model.run{model.api.call("deleteRemoteControlKey",mapOf("peerId" to peer.text("deviceId")),"hinge/game_controls")}})
-                    }}}, singleLineTitle = true)
-                    FlowRow(Modifier.padding(start=16.dp,end=16.dp,bottom=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        HingeFilledButton(enabled=enabled,onClick={model.selectedPeer=peer;open("电脑桌面")}){HIcon("Icons.desktop_windows",size=18.dp);Spacer(Modifier.width(8.dp));Text("电脑桌面")}
-                        HingeTonalButton(enabled=enabled,onClick={model.selectedPeer=peer;open("触控板")}){Text("打开触控板")}
+                    Column(Modifier.fillMaxWidth()) {
+                        OriginalRow(connectedDeviceLabel(peer, computers),"已连接 · 等待开始控制","Icons.computer_outlined",trailing={Box{IconButton(onClick={menu=true}){HIcon("Icons.more_vert","电脑设置")};ListMenu(menuHost,menu,{menu=false}){
+                            DropdownMenuItem(text={Text("清除此电脑的桌面身份")},onClick={menu=false;model.run{model.forgetDesktopIdentity(peer.text("deviceId"))}})
+                            DropdownMenuItem(text={Text("清除此电脑的已保存密钥")},onClick={menu=false;model.run{model.api.call("deleteRemoteControlKey",mapOf("peerId" to peer.text("deviceId")),"hinge/game_controls")}})
+                        }}}, singleLineTitle = true)
+                        Row(
+                            Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,top=4.dp,bottom=14.dp),
+                            horizontalArrangement=Arrangement.spacedBy(10.dp),
+                        ){
+                            HingeFilledButton(
+                                enabled=enabled,
+                                onClick={model.selectedPeer=peer;open("电脑桌面")},
+                                modifier=Modifier.weight(1f),
+                                contentPadding=PaddingValues(horizontal=12.dp,vertical=10.dp),
+                            ){
+                                HIcon("Icons.desktop_windows",size=18.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text("电脑桌面",maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
+                            }
+                            HingeTonalButton(
+                                enabled=enabled,
+                                onClick={model.selectedPeer=peer;open("触控板")},
+                                modifier=Modifier.weight(1f),
+                                contentPadding=PaddingValues(horizontal=12.dp,vertical=10.dp),
+                            ){
+                                Text("打开触控板",maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
+                if (index < computers.lastIndex) Spacer(Modifier.height(12.dp))
             }
             Spacer(Modifier.height(12.dp));Text("电脑端需开启桌面共享与远控。首次连接核对身份码；独立触控板仅在电脑开启可选加密时需要密钥。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             val offline = model.recentDevices.filter { peer ->
@@ -279,7 +379,14 @@ internal fun connectionChoices(ready: List<ShareRow>, nearby: List<ShareRow>, hi
                 HingeSettingsCard {
                     offline.forEach { peer -> key(peer.text("deviceId")) {
                         OriginalRow(connectedDeviceLabel(peer, offline), model.wakeAddress(peer.text("deviceId")).ifBlank { "需填写有线网卡地址" },
-                            "Icons.computer_outlined", trailing={ WakeComputerButton(model, peer) }, singleLineTitle=true)
+                            "Icons.computer_outlined", trailing={
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    WakeComputerButton(model, peer)
+                                    IconButton(onClick = { forgetTarget = peer }) {
+                                        HIcon("Icons.delete_outline_rounded", "移除历史记录")
+                                    }
+                                }
+                            }, singleLineTitle=true)
                     } }
                 }
             }
@@ -304,5 +411,14 @@ internal fun connectionChoices(ready: List<ShareRow>, nearby: List<ShareRow>, hi
                 )
             }
         }
+    }
+    forgetTarget?.let { target ->
+        ForgetComputerDialog(target.text("name").ifBlank { "此电脑" },
+            dismiss = { forgetTarget = null },
+            confirm = {
+                val id = target.text("deviceId")
+                forgetTarget = null
+                model.run { model.forgetComputer(id) }
+            })
     }
 }

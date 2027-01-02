@@ -49,6 +49,11 @@ import kotlin.math.*
         tunnel != null -> selected.takeIf { it.isNotEmpty() }
         desktopMode -> readyRemotePeer(selected, model.connections.values)
             ?: selected.takeIf { it.isNotEmpty() && model.isConnectionReady(it.text("connectionId")) }
+            ?: selected.takeIf {
+                it.isNotEmpty() && model.remote?.let { r ->
+                    r.desktopWatching && !r.isClosed && sameDeviceId(r.peer.text("deviceId"), it.text("deviceId"))
+                } == true
+            }
         model.foreground -> readyRemotePeer(selected, model.connections.values)
         else -> null
     }
@@ -75,13 +80,16 @@ import kotlin.math.*
     val fullDesktop = desktopMode && (options.full || landscape || options.mapping)
     val showMappingControls = options.mapping && !options.zoomMode
     val showDesktopRails = fullDesktop && !showMappingControls
+    LaunchedEffect(model.settings["remoteScrollMode"]) {
+        options.naturalScroll = isNaturalScroll(model.settings)
+    }
     LaunchedEffect(Unit) {
         gameDocument=loadGameDocument(model,desktopMode)
         if (desktopMode) {
             val peerId = peer.text("deviceId")
             options.direct = model.api.call("loadInputMode", mapOf("peerId" to "desktopInputMode.$peerId"), "hinge/desktop_video") == true
-            options.naturalScroll = model.api.call("loadInputMode", mapOf("peerId" to "desktopTraditionalScroll.$peerId"), "hinge/desktop_video") != true
         }
+        options.naturalScroll = isNaturalScroll(model.settings)
     }
     DisposableEffect(remote) {
         model.remote=remote
@@ -286,7 +294,7 @@ import kotlin.math.*
         var key by remember{mutableStateOf("")};var rememberKey by remember{mutableStateOf(true)}
         HingeAlertDialog(onDismissRequest={remote.close();exit()},title={Text("加密远控密钥")},text={Column{HingeTextField(key,{key=it},label={Text("Windows 投屏与远控 → 手机远控电脑 → 密钥")},placeholder={Text("HRC1-…")},visualTransformation=PasswordVisualTransformation());Row{Checkbox(rememberKey,{rememberKey=it});Text("安全保存在此手机")};Text("使用 Android Keystore 加密保护\n仅在电脑启用远控加密时需要输入。")}},confirmButton={TextButton(onClick={model.run{require(key.trim().startsWith("HRC1-")){"请输入电脑端的远控密钥"};remote.acceptKey(java.util.Base64.getDecoder().decode(key.trim().removePrefix("HRC1-")),rememberKey)}}){Text("连接")}},dismissButton={TextButton(onClick={remote.close();exit()}){Text("取消")}})
     }
-    if(sensitivityDialog)HingeAlertDialog(onDismissRequest={sensitivityDialog=false},title={Text("灵敏度 ${"%.1f".format(options.sensitivity)}×")},text={HingeSlider(options.sensitivity,{options.sensitivity=it},valueRange=1.5f..5f,steps=13)},confirmButton={TextButton(onClick={sensitivityDialog=false}){Text("完成")}})
+    if(sensitivityDialog)HingeAlertDialog(onDismissRequest={sensitivityDialog=false},title={Text("触控板设置")},text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){Text("灵敏度 ${"%.1f".format(options.sensitivity)}×");HingeSlider(options.sensitivity,{options.sensitivity=it},valueRange=1.5f..5f,steps=13);Text("双指滚动方向",style=MaterialTheme.typography.labelLarge);Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){val win={!options.naturalScroll};val onWin={options.naturalScroll=false;model.run{model.saveSetting("remoteScrollMode","windows")}};val onMac={options.naturalScroll=true;model.run{model.saveSetting("remoteScrollMode","mac")}};if(win){HingeFilledButton(onClick=onWin,modifier=Modifier.weight(1f)){Text("Windows",maxLines=1)};HingeTonalButton(onClick=onMac,modifier=Modifier.weight(1f)){Text("Mac",maxLines=1)}}else{HingeTonalButton(onClick=onWin,modifier=Modifier.weight(1f)){Text("Windows",maxLines=1)};HingeFilledButton(onClick=onMac,modifier=Modifier.weight(1f)){Text("Mac",maxLines=1)}}}}},confirmButton={TextButton(onClick={sensitivityDialog=false}){Text("完成")}})
     if(options.textInput) { var text by remember{mutableStateOf("")};HingeAlertDialog(onDismissRequest={options.textInput=false},title={Text("向电脑光标处发送文本")},text={HingeTextField(text,{text=it.take(4096)},autofocus=true,placeholder={Text("输入要发送到远程电脑光标处的文本…")},supportingText={Text("${text.length}/4096",Modifier.fillMaxWidth(),textAlign=TextAlign.End)})},confirmButton={HingeFilledButton(onClick={if(canInput&&text.isNotEmpty())remote.sendText(text);options.textInput=false}){HIcon("Symbols.send_rounded",size=16.dp);Spacer(Modifier.width(8.dp));Text("发送文本")}},dismissButton={TextButton(onClick={options.textInput=false}){Text("取消")}}) }
     if (desktopMode) DesktopTools(
         model, remote, options, currentPreset?.name ?: "桌面精简布局",
@@ -324,8 +332,8 @@ private class GestureSurface(context:android.content.Context,private val remote:
     var inputEnabled=false
         set(value){if(field!=value){field=value;resetDesktop()}}
     var desktop=false
-    var naturalScroll=true
-        set(value){field=value;desktopController.naturalScroll=value}
+    var naturalScroll=false
+        set(value){field=value;desktopController.naturalScroll=value;touchpad.naturalScroll=value}
     var zoom=1f
         set(value){field=value;desktopController.zoom=value}
     var aspect=16f/9
@@ -394,9 +402,10 @@ private class GestureSurface(context:android.content.Context,private val remote:
         if(desktop)return desktopTouch(event)
         val density=resources.displayMetrics.density
         touchpad.sensitivity=sensitivity
+        touchpad.naturalScroll=naturalScroll
         when(event.actionMasked){
             MotionEvent.ACTION_DOWN,MotionEvent.ACTION_POINTER_DOWN->{val i=event.actionIndex;touchpad.down(event.getPointerId(i),event.getX(i)/density,event.getY(i)/density,event.eventTime,resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE&&event.getX(i)>=width/2)}
-            MotionEvent.ACTION_MOVE->for(i in 0 until event.pointerCount)touchpad.move(event.getPointerId(i),event.getX(i)/density,event.getY(i)/density)
+            MotionEvent.ACTION_MOVE->touchpad.move(List(event.pointerCount){i->Triple(event.getPointerId(i),event.getX(i)/density,event.getY(i)/density)})
             MotionEvent.ACTION_UP,MotionEvent.ACTION_POINTER_UP->{val i=event.actionIndex;touchpad.up(event.getPointerId(i),event.getX(i)/density,event.getY(i)/density,event.eventTime);if(event.actionMasked==MotionEvent.ACTION_UP)performClick()}
             MotionEvent.ACTION_CANCEL->touchpad.cancel()
         }

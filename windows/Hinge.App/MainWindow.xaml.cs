@@ -2187,25 +2187,38 @@ public sealed partial class MainWindow : Window
 
     private async void CleanDeviceHistory_Click(object sender, RoutedEventArgs e)
     {
-        var candidates = _trustStore.GetDuplicateHistory(ProtectedHistoryDeviceIds());
+        var protectedIds = ProtectedHistoryDeviceIds().ToArray();
+        var candidates = _trustStore.GetRemovableDevices(protectedIds);
         if (candidates.Count == 0)
         {
-            await ShowStatusAsync("无需清理", "没有可清理的同名旧记录。当前连接和未完成传输目标不会被清理。");
+            await ShowStatusAsync("无需清理", "没有可移除的历史设备。当前连接和未完成传输目标不会被移除。");
             return;
         }
+        var duplicateIds = _trustStore.GetDuplicateHistory(protectedIds)
+            .Select(device => device.DeviceId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var content = new StackPanel { Spacing = 12 };
         content.Children.Add(new TextBlock
         {
-            Text = "仅勾选你确认属于同一台手机的名称。两台同型号手机不要勾选；清理只移除旧信任记录，不合并文件、Relay 身份或传输历史。每个名称保留最近记录，当前连接及未完成任务也会保留。",
+            Text = "勾选不再使用的历史手机。移除仅清理本机信任记录，不影响文件或传输历史；当前连接及未完成任务会保留，并在移除前自动备份。",
             TextWrapping = TextWrapping.Wrap
         });
-        var choices = candidates.GroupBy(device => device.Name.Trim(), StringComparer.OrdinalIgnoreCase)
-            .Select(group => new HandCursorCheckBox { Content = $"{group.Key}：清理 {group.Count()} 条旧记录", Tag = group.Key }).ToArray();
+        var choices = candidates.Select(device =>
+        {
+            var shortId = device.DeviceId.Length > 8 ? device.DeviceId[..8] : device.DeviceId;
+            var lastSeen = DateTimeOffset.FromUnixTimeSeconds(device.LastSeen).LocalDateTime.ToString("yyyy-MM-dd HH:mm");
+            var duplicateTag = duplicateIds.Contains(device.DeviceId) ? " · 重复旧记录" : "";
+            return new HandCursorCheckBox
+            {
+                Content = $"{device.Name}（ID {shortId} · 上次活跃 {lastSeen}{duplicateTag}）",
+                Tag = device.DeviceId
+            };
+        }).ToArray();
         foreach (var choice in choices) content.Children.Add(choice);
         var dialog = new ContentDialog
         {
-            Title = "清理重复历史设备", Content = new ScrollViewer { Content = content, MaxHeight = 420 },
-            PrimaryButtonText = "清理并备份", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+            Title = "管理历史设备", Content = new ScrollViewer { Content = content, MaxHeight = 420 },
+            PrimaryButtonText = "移除并备份", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
             IsPrimaryButtonEnabled = false, XamlRoot = ((FrameworkElement)Content).XamlRoot
         };
         foreach (var choice in choices)
@@ -2216,18 +2229,17 @@ public sealed partial class MainWindow : Window
         if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
         try
         {
-            // Re-evaluate protection after the user confirmation; sessions may have changed.
-            var result = _trustStore.RemoveDuplicateHistory(choices.Where(item => item.IsChecked == true)
-                .Select(item => (string)item.Tag), ProtectedHistoryDeviceIds());
+            var selectedIds = choices.Where(item => item.IsChecked == true).Select(item => (string)item.Tag).ToArray();
+            var result = _trustStore.RemoveDevices(selectedIds, ProtectedHistoryDeviceIds());
             RefreshDeviceList(_registry.GetAllDevices());
             RefreshExplorerSendMenu();
-            await ShowStatusAsync("历史设备已清理", result.Removed > 0
-                ? $"已清理 {result.Removed} 条旧记录。备份保存于：{result.BackupPath}"
-                : "记录状态已变化，没有需要清理的旧记录。");
+            await ShowStatusAsync("历史设备已更新", result.Removed > 0
+                ? $"已移除 {result.Removed} 台历史设备。备份保存于：{result.BackupPath}"
+                : "记录状态已变化，没有需要移除的历史设备。");
         }
         catch (Exception)
         {
-            await ShowStatusAsync("未完成清理", "无法备份或保存信任记录，未移除内存中的历史设备。请检查本机存储权限。" );
+            await ShowStatusAsync("未完成移除", "无法备份或保存信任记录，未移除内存中的历史设备。请检查本机存储权限。");
         }
     }
 
@@ -2385,6 +2397,22 @@ public sealed partial class MainWindow : Window
         {
             _ = PollCloudRelayAsync();
             _ = StartCloudRelayPresenceAsync(settings, _cloudRelayConfiguration.Token);
+        }
+        if (_desktopSharingEnabled && _desktopRelayEnabled && !_desktopSharingClosed)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await StopDesktopSharingAsync();
+                    await StartDesktopSharingAsync();
+                }
+                catch { }
+            });
+        }
+        else
+        {
+            DispatcherQueue.TryEnqueue(UpdateDesktopSharingUi);
         }
     }
 
@@ -5482,11 +5510,13 @@ public sealed partial class MainWindow : Window
             bool online = device.ConnectionState != ConnectionState.Disconnected;
             bool connected = IsDeviceSessionConnected(device);
             bool suspended = connected && device.ConnectionState == ConnectionState.Suspended;
+            bool canRemoveHistory = !online && !connected && _trustStore.IsTrusted(device.DeviceId) &&
+                !ProtectedHistoryDeviceIds().Contains(device.DeviceId, StringComparer.OrdinalIgnoreCase);
             var stateText = !online && !connected ? "离线" :
                 (suspended ? "后台休眠" : connected ? "已连接" : device.PairingRequired ? "需要配对码" : "在线") +
                 $" · {NearbyDevicePresentation.DisplayAddresses(device.NetworkAddresses)}";
             var fingerprint = string.Join("|", device.DeviceId, device.Name, device.Manufacturer,
-                device.Model, device.Platform, device.ConnectionState, connected, device.PairingRequired,
+                device.Model, device.Platform, device.ConnectionState, connected, canRemoveHistory, device.PairingRequired,
                 string.Join(",", device.NetworkAddresses));
             if (_nearbyDeviceRows.TryGetValue(device.DeviceId, out var stableRow) &&
                 _nearbyDeviceFingerprints.TryGetValue(device.DeviceId, out var previousFingerprint) &&
@@ -5517,6 +5547,12 @@ public sealed partial class MainWindow : Window
                 existingButton.IsEnabled = connected || online;
                 existingButton.Tag = device;
                 AutomationProperties.SetName(existingButton, $"{existingButton.Content}：{device.Name}");
+                if (existingActions.Children.OfType<Button>()
+                    .FirstOrDefault(button => AutomationProperties.GetAutomationId(button).StartsWith("Device.Remove.", StringComparison.Ordinal)) is { } existingRemove)
+                {
+                    existingRemove.Visibility = canRemoveHistory ? Visibility.Visible : Visibility.Collapsed;
+                    existingRemove.Tag = device;
+                }
                 stableRow.Tag = device;
                 _nearbyDeviceFingerprints[device.DeviceId] = fingerprint;
                 continue;
@@ -5592,6 +5628,47 @@ public sealed partial class MainWindow : Window
             AutomationProperties.SetName(connectButton, $"{connectButton.Content}：{device.Name}");
             connectButton.Click += DeviceConnect_Click;
             actions.Children.Add(connectButton);
+
+            var removeButton = new HandCursorButton
+            {
+                Content = "移除",
+                Tag = device,
+                Visibility = canRemoveHistory ? Visibility.Visible : Visibility.Collapsed,
+                MinHeight = 36,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Style = (Style)Application.Current.Resources["HingeM3OutlinedButtonStyle"]
+            };
+            AutomationProperties.SetAutomationId(removeButton, $"Device.Remove.{device.DeviceId}");
+            AutomationProperties.SetName(removeButton, $"移除历史设备：{device.Name}");
+            removeButton.Click += async (s, _) =>
+            {
+                if (s is not Button { Tag: Device target }) return;
+                var confirm = new ContentDialog
+                {
+                    Title = "移除历史设备？",
+                    Content = $"将从已保存列表移除 {target.Name}。移除前会自动备份信任记录，不影响文件或传输历史；之后可随时重新连接。",
+                    PrimaryButtonText = "移除",
+                    CloseButtonText = "取消",
+                    DefaultButton = ContentDialogButton.Close,
+                    XamlRoot = ((FrameworkElement)Content).XamlRoot
+                };
+                if (await ShowContentDialogAsync(confirm) != ContentDialogResult.Primary) return;
+                try
+                {
+                    var res = _trustStore.RemoveDevices([target.DeviceId], ProtectedHistoryDeviceIds());
+                    RefreshDeviceList(_registry.GetAllDevices());
+                    RefreshExplorerSendMenu();
+                    if (res.Removed > 0)
+                        SettingsStatusText.Text = $"已移除历史设备：{target.Name}";
+                }
+                catch (Exception)
+                {
+                    await ShowStatusAsync("未完成移除", "无法备份或保存信任记录，请检查本机存储权限。");
+                }
+            };
+            actions.Children.Add(removeButton);
 
             Grid.SetColumn(actions, 2);
             row.Children.Add(actions);

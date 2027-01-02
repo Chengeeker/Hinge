@@ -47,11 +47,11 @@
                 </Border>
                 <Border Style="{StaticResource HingeCardStyle}">
                     <StackPanel Spacing="10">
-                        <ToggleSwitch x:Name="AllowDesktopRelayToggle" Header="公网远控（自建服务）" OnContent="已开启" OffContent="已关闭" IsEnabled="False" AutomationProperties.AutomationId="RemoteInputSettingsPage.AllowDesktopRelay" />
+                        <ToggleSwitch x:Name="AllowDesktopRelayToggle" Header="公网远控（复用 Cloud Relay）" OnContent="已开启" OffContent="已关闭" IsEnabled="False" AutomationProperties.AutomationId="RemoteInputSettingsPage.AllowDesktopRelay" />
                         <TextBlock x:Name="DesktopRelayStatusText" Style="{StaticResource HingeM3BodyStyle}" TextWrapping="Wrap" AutomationProperties.AutomationId="RemoteInputSettingsPage.DesktopRelayStatus" />
-                        <ProgressBar x:Name="DesktopRelayProgressBar" Visibility="Collapsed" IsIndeterminate="False" AutomationProperties.Name="正在部署公网远控" />
-                        <TextBlock Text="通过自己的 Cloudflare Worker 转发加密桌面。手机无需安装 WARP。按省流档 2 Mbps 估算，视频每小时约消耗 0.9 GB，音频和网络开销另计。" Style="{StaticResource HingeM3BodyVariantStyle}" TextWrapping="Wrap" />
-                        <Button x:Name="ReplaceDesktopRelayButton" Content="更换自建服务" Visibility="Collapsed" AutomationProperties.AutomationId="RemoteInputSettingsPage.ReplaceDesktopRelay" />
+                        <ProgressBar x:Name="DesktopRelayProgressBar" Visibility="Collapsed" IsIndeterminate="False" AutomationProperties.Name="正在连接公网远控" />
+                        <TextBlock Text="直接复用「设置 → Cloud Relay」中的同一服务转发加密桌面，无需单独部署其他项目，手机无需安装 WARP。按省流档 2 Mbps 估算，视频每小时约消耗 0.9 GB，音频和网络开销另计。" Style="{StaticResource HingeM3BodyVariantStyle}" TextWrapping="Wrap" />
+                        <Button x:Name="ReplaceDesktopRelayButton" Content="更换旧版独立服务" Visibility="Collapsed" AutomationProperties.AutomationId="RemoteInputSettingsPage.ReplaceDesktopRelay" />
                         <Expander x:Name="DesktopTunnelAdvanced" Header="手动配置 Cloudflare Tunnel 和 WARP" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                             <StackPanel Spacing="8">
                                 <ToggleSwitch x:Name="AllowDesktopTunnelToggle" Header="允许通过私网隧道远控" OnContent="已开启" OffContent="已关闭" IsEnabled="False" AutomationProperties.AutomationId="RemoteInputSettingsPage.AllowDesktopTunnel" />

@@ -466,7 +466,12 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             }
             "active_connections" -> {
                 val activeIds = (event["connectionIds"] as? List<*>).orEmpty().toSet()
-                connections = connections.filterKeys { it in activeIds }
+                val broker = HingeForegroundService.current?.connectionBroker()
+                connections = connections.filterKeys { it in activeIds }.mapNotNull { (connId, row) ->
+                    val currentState = broker?.connectionState(connId)
+                    if (broker != null && currentState == null) null
+                    else connId to (if (currentState != null) row + ("state" to currentState) else row)
+                }.toMap()
                 remote?.takeIf { !it.viaTunnel && it.peer.text("connectionId") !in activeIds }?.connectionLost()
             }
             "connection_created", "peer", "state" -> {
@@ -915,6 +920,29 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         remote?.takeIf { it.desktopMode && sameDeviceId(it.peer.text("deviceId"), deviceId) }?.close()
         api.call("forgetPeer", mapOf("peerId" to deviceId), "hinge/desktop_video")
         updateWakeTarget(deviceId, null)
+    }
+
+    internal suspend fun forgetComputer(deviceId: String) {
+        if (deviceId.isBlank()) return
+        remote?.takeIf { sameDeviceId(it.peer.text("deviceId"), deviceId) }?.close()
+        runCatching { api.call("nativeForgetDevice", mapOf("deviceId" to deviceId)) }
+        runCatching { api.call("forgetPeer", mapOf("peerId" to deviceId), "hinge/desktop_video") }
+        runCatching { api.call("deleteRemoteControlKey", mapOf("peerId" to deviceId), "hinge/game_controls") }
+        val trusted = withContext(storage) {
+            val rows = readList("trust_store.json")
+            val updated = rows.filterNot { sameDeviceId(it.text("deviceId"), deviceId) }
+            if (updated != rows) {
+                atomicWrite(File(activity.filesDir, "trust_store.json"), JSONArray(updated).toString())
+            }
+            updated.filter { it.text("trustState") == "trusted" }.sortedByDescending { it.number("lastSeen") }
+        }
+        withContext(Dispatchers.Main) {
+            recentDevices = trusted
+            if (sameDeviceId(selectedPeer.text("deviceId"), deviceId)) {
+                selectedPeer = emptyMap()
+            }
+            message = "已移除该电脑的历史记录"
+        }
     }
 
     // Serialize with trust changes, including forget. No suspension between checking

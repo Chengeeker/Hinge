@@ -194,6 +194,43 @@ class PhoneShareUiTest {
         compose.runOnIdle { assertEquals(1, connect) }
     }
 
+    @Test fun singleReceivedFileUsesEqualPillsAndAppendsNewArrivalInPlace() {
+        val model = HingeModel(org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
+        try {
+            compose.runOnIdle {
+                model.foreground = true
+                model.recordTransfer(mapOf("event" to "file_received", "transferId" to "single-1",
+                    "deviceId" to "pc", "deviceName" to "书房电脑",
+                    "name" to "报告.pdf", "totalBytes" to 2048L,
+                    "localFilePath" to "/storage/emulated/0/Download/Hinge/文档/报告.pdf"))
+            }
+            compose.setContent {
+                MaterialTheme {
+                    if (model.receivedFiles.isNotEmpty()) ReceivedFileDialog(model, model.receivedFiles) {}
+                }
+            }
+            compose.onNodeWithText("文件接收完成").assertIsDisplayed()
+            compose.onNodeWithText("查看位置").assertDoesNotExist()
+            compose.onNodeWithText("Download/Hinge/文档").assertIsDisplayed()
+            val closeBounds = compose.onNodeWithText("关闭").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val openBounds = compose.onNodeWithText("打开").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertEquals("关闭 and 打开 should share the same row", closeBounds.top, openBounds.top, 2f)
+            assertEquals("关闭 and 打开 should have equal width", closeBounds.width, openBounds.width, 4f)
+            compose.runOnIdle {
+                model.recordTransfer(mapOf("event" to "file_received", "transferId" to "single-2",
+                    "deviceId" to "pc", "deviceName" to "书房电脑",
+                    "name" to "图片.png", "totalBytes" to 4096L,
+                    "localFilePath" to "/storage/emulated/0/Download/Hinge/图片/图片.png"))
+            }
+            compose.onNodeWithText("已保存 2 个文件").assertIsDisplayed()
+            compose.onNodeWithText("报告.pdf").assertIsDisplayed()
+            compose.onNodeWithText("图片.png").assertIsDisplayed()
+            compose.onNodeWithText("传输记录").assertIsDisplayed()
+            compose.onNodeWithText("完成").performClick()
+            compose.runOnIdle { assertTrue(model.receivedFiles.isEmpty()) }
+        } finally { model.close() }
+    }
+
     @Test fun foregroundReceiptsUseOneScrollableListWithOneDismissAction() {
         val model = HingeModel(org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get(), NativeApi())
         try {

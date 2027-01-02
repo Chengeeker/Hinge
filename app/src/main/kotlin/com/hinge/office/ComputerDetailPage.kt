@@ -306,6 +306,7 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
     var showMoreSheet by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showWakeForm by remember { mutableStateOf(false) }
+    var showForgetDialog by remember { mutableStateOf(false) }
     var editingPinned by remember { mutableStateOf(false) }
     var pendingOpenDesktop by remember(deviceId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -362,6 +363,10 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
             connected -> {
                 model.selectedPeer = session
                 open("电脑桌面")
+            }
+            checking -> {
+                model.run { model.api.call("wakeConnection") }
+                model.message = "正在重新确认电脑连接，请稍候"
             }
             nearby -> {
                 pendingOpenDesktop = true
@@ -453,6 +458,12 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
                                 text = { Text("已连接的电脑") },
                                 onClick = { showMenu = false; open("已连接的机型") },
                             )
+                            if (deviceId.isNotBlank() && model.recentDevices.any { sameDeviceId(it.text("deviceId"), deviceId) }) {
+                                DropdownMenuItem(
+                                    text = { Text("移除历史记录") },
+                                    onClick = { showMenu = false; showForgetDialog = true },
+                                )
+                            }
                         }
                     }
                 },
@@ -745,6 +756,20 @@ internal fun ComputerDetailPage(model: HingeModel, open: (String) -> Unit, back:
                 },
             )
         }
+    }
+
+    if (showForgetDialog && deviceId.isNotBlank()) {
+        ForgetComputerDialog(
+            name = displayName,
+            dismiss = { showForgetDialog = false },
+            confirm = {
+                showForgetDialog = false
+                model.run {
+                    model.forgetComputer(deviceId)
+                    back()
+                }
+            },
+        )
     }
 }
 

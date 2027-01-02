@@ -19,6 +19,16 @@ public sealed partial class MainWindow
     private bool IsDesktopRelayPeerAllowed(string id) =>
         !_desktopSharingClosed && _desktopSharingEnabled && _desktopRelayEnabled && _trustStore.IsTrusted(id);
 
+    private DesktopRelayConfig? ResolveActiveDesktopRelayConfig()
+    {
+        if (_cloudRelaySettings.IsConfigured)
+        {
+            var unified = DesktopRelayConfig.FromUnified(_cloudRelaySettings, _localIdentity.DeviceId);
+            if (unified != null) return unified;
+        }
+        return _desktopRelayConfig;
+    }
+
     private async Task LoadDesktopRelayAsync()
     {
         if (_desktopRelayConfig != null) return;
@@ -36,6 +46,12 @@ public sealed partial class MainWindow
             }
         }
         catch { _desktopRelayError = "无法读取已保存的服务。请检查 Windows 用户账户，或更换自建服务。"; }
+        // Unified Cloud Relay is the primary path for desktop remote control.
+        if (_cloudRelaySettings.IsConfigured)
+        {
+            _desktopRelayError = null;
+            return;
+        }
         _desktopRelayEnabled = false;
         SaveDesktopFlag(DesktopRelayEnabledSettingName, false);
     }
@@ -132,24 +148,50 @@ public sealed partial class MainWindow
         UpdateDesktopSharingUi();
         try
         {
-            bool exists = _desktopRelayConfig != null || ReadUserSetting(DesktopRelayConfigSettingName) is string;
             _desktopRelayError = null;
-            if (enabled && (replace || _desktopRelayConfig == null))
+            if (enabled)
             {
-                var config = await DeployDesktopRelayAsync(page, exists);
-                if (config == null) return;
-                _desktopRelayConfig = config;
-            }
-            else if (enabled)
-            {
-                var dialog = new ContentDialog
+                if (_cloudRelaySettings.IsConfigured)
                 {
-                    Title = "恢复公网远控？",
-                    Content = "将重新连接已部署的服务，无需再次部署。开启会中断当前观看。已核验身份的手机可在外网连接这台电脑。省流档视频约 0.9 GB/小时，音频和网络开销另计。免费额度与账户内其他应用共享。",
-                    PrimaryButtonText = "开启", CloseButtonText = "取消",
-                    DefaultButton = ContentDialogButton.Close, XamlRoot = page.XamlRoot
-                };
-                if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
+                    var host = Uri.TryCreate(_cloudRelaySettings.Endpoint, UriKind.Absolute, out var uri) ? uri.Authority : _cloudRelaySettings.Endpoint;
+                    var dialog = new ContentDialog
+                    {
+                        Title = "开启公网远控？",
+                        Content = $"将直接复用当前已配置的 Cloud Relay（{host}）转发加密桌面，无需再部署其他服务。开启会中断当前观看。按省流档 2 Mbps 估算约 0.9 GB/小时，音频和网络开销另计。",
+                        PrimaryButtonText = "开启", CloseButtonText = "取消",
+                        DefaultButton = ContentDialogButton.Close, XamlRoot = page.XamlRoot
+                    };
+                    if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
+                    if (_desktopRelayConfig != null)
+                    {
+                        _desktopRelayConfig = null;
+                        WriteUserSetting(DesktopRelayConfigSettingName, null);
+                    }
+                }
+                else if (replace || _desktopRelayConfig == null)
+                {
+                    var guide = new ContentDialog
+                    {
+                        Title = "公网远控已合并到 Cloud Relay",
+                        Content = "只需在「设置 → Cloud Relay」完成一次部署和设备注册，即可同时使用文件中转、在线状态和公网远控，无需再部署第二个服务。",
+                        PrimaryButtonText = "前往配置 Cloud Relay", CloseButtonText = "取消",
+                        DefaultButton = ContentDialogButton.Primary, XamlRoot = page.XamlRoot
+                    };
+                    if (await ShowContentDialogAsync(guide) == ContentDialogResult.Primary)
+                        ContentFrame.Navigate(typeof(CloudRelaySettingsPage));
+                    return;
+                }
+                else
+                {
+                    var dialog = new ContentDialog
+                    {
+                        Title = "恢复公网远控？",
+                        Content = "将重新连接已部署的服务，无需再次部署。开启会中断当前观看。已核验身份的手机可在外网连接这台电脑。省流档视频约 0.9 GB/小时，音频和网络开销另计。",
+                        PrimaryButtonText = "开启", CloseButtonText = "取消",
+                        DefaultButton = ContentDialogButton.Close, XamlRoot = page.XamlRoot
+                    };
+                    if (await ShowContentDialogAsync(dialog) != ContentDialogResult.Primary) return;
+                }
             }
             if (_desktopSharingClosed || !_desktopSharingEnabled || _desktopMediaServer == null) return;
             _desktopRelayEnabled = enabled;
@@ -176,23 +218,29 @@ public sealed partial class MainWindow
     private void UpdateDesktopRelayUi(RemoteInputSettingsPage page)
     {
         bool deploying = _desktopRelayProgress != null;
+        bool unifiedConfigured = _cloudRelaySettings.IsConfigured;
         page.AllowDesktopRelay.IsEnabled = page.ReplaceDesktopRelay.IsEnabled = !_desktopSettingsBusy && _desktopMediaServer != null;
-        page.ReplaceDesktopRelay.Visibility = _desktopRelayConfig == null ? Visibility.Collapsed : Visibility.Visible;
+        page.ReplaceDesktopRelay.Visibility = !unifiedConfigured && _desktopRelayConfig != null ? Visibility.Visible : Visibility.Collapsed;
         page.DesktopRelayProgress.Visibility = deploying ? Visibility.Visible : Visibility.Collapsed;
         page.DesktopRelayProgress.IsIndeterminate = deploying;
         page.DesktopRelayStatus.Text = _desktopRelayProgress ?? _desktopRelayError ?? (!_desktopSharingEnabled
             ? "先开启上方的桌面共享。"
             : !_desktopRelayEnabled
-                ? _desktopRelayConfig == null ? "开启后可一键部署到自己的 Cloudflare 账户。" : "自建服务已暂停，开启即可恢复，无需重新部署。"
+                ? unifiedConfigured
+                    ? "已检测到 Cloud Relay，开启即可直接复用该服务进行公网远控。"
+                    : _desktopRelayConfig == null
+                        ? "请先在「设置 → Cloud Relay」完成配置，无需再部署单独的远控服务。"
+                        : "旧版独立远控服务已暂停，开启即可恢复，或改用 Cloud Relay。"
                 : _desktopMediaServer?.RelayState switch
                 {
                     DesktopRelayState.Waiting => "电脑已在线待命。首次使用或更换服务后，请用手机在局域网打开一次电脑桌面，自动同步配置。",
-                    DesktopRelayState.Matched when _desktopMediaServer.ActiveDeviceId != null => "正在通过自建服务共享桌面，持续消耗网络流量。",
+                    DesktopRelayState.Matched when _desktopMediaServer.ActiveDeviceId != null => "正在通过 Cloud Relay 共享桌面，持续消耗网络流量。",
                     DesktopRelayState.Matched => "正在核对手机桌面身份…",
-                    DesktopRelayState.Unauthorized => "服务拒绝了本机凭据，请检查自建服务或更换配置。",
-                    DesktopRelayState.Offline => "暂时无法连接服务，正在自动重试。请检查网络和账户的每日额度。",
+                    DesktopRelayState.Unauthorized => "服务拒绝了本机凭据，请检查 Cloud Relay 配置。",
+                    DesktopRelayState.Unsupported => "当前 Cloud Relay 服务端版本较旧，不支持公网远控，请更新部署新版 Hinge Relay。",
+                    DesktopRelayState.Offline => "暂时无法连接服务，正在自动重试。请检查网络和账户额度。",
                     DesktopRelayState.Busy => "服务仍有待命连接，正在自动重试。",
-                    _ => "正在连接自建服务…"
+                    _ => "正在连接 Cloud Relay…"
                 });
     }
 }

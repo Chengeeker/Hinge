@@ -109,9 +109,10 @@ class DesktopGestureControllerTest {
         assertEquals(listOf("haptic", "abs:240,180", "click:1"), host.events)
     }
 
-    @Test fun normalModeSupportsTwoFingerPinchZoomAndNaturalScroll() {
+    @Test fun normalModeSupportsTwoFingerPinchZoomAndWindowsDefaultScroll() {
         val host = FakeHost()
         val ctl = controller(host, direct = false)
+        assertFalse("Default scroll mode should be Windows logic (naturalScroll=false)", ctl.naturalScroll)
 
         // Pinch outward in normal mode zooms in directly
         ctl.onDown(1, 400f, 250f, 0L, true)
@@ -122,26 +123,71 @@ class DesktopGestureControllerTest {
         ctl.onUp(2, 700f, 250f, 110L)
         assertFalse(host.events.any { it.startsWith("click:") || it.startsWith("wheel:") })
 
-        // Parallel swipe UP (dy < 0) with naturalScroll=true sends NEGATIVE Win32 delta (scroll page down)
+        // Parallel swipe DOWN (dy > 0) with default Windows logic sends NEGATIVE Win32 delta (scroll page down)
         host.events.clear()
-        ctl.onDown(1, 400f, 300f, 200L, true)
-        ctl.onDown(2, 500f, 300f, 210L, false)
-        ctl.onMove(listOf(Triple(1, 400f, 250f), Triple(2, 500f, 250f)))
-        ctl.onUp(1, 400f, 250f, 300L)
-        ctl.onUp(2, 500f, 250f, 310L)
-        val wheelsNatural = host.events.filter { it.startsWith("wheel:") }.map { it.substringAfter(":").toInt() }
-        assertTrue("Natural swipe up should emit negative wheel delta: $wheelsNatural", wheelsNatural.isNotEmpty() && wheelsNatural.all { it < 0 })
+        ctl.onDown(1, 400f, 250f, 200L, true)
+        ctl.onDown(2, 500f, 250f, 210L, false)
+        ctl.onMove(listOf(Triple(1, 400f, 300f), Triple(2, 500f, 300f)))
+        ctl.onUp(1, 400f, 300f, 300L)
+        ctl.onUp(2, 500f, 300f, 310L)
+        val wheelsWindows = host.events.filter { it.startsWith("wheel:") }.map { it.substringAfter(":").toInt() }
+        assertTrue("Windows swipe down should emit negative wheel delta: $wheelsWindows", wheelsWindows.isNotEmpty() && wheelsWindows.all { it < 0 })
 
-        // Traditional scroll flips sign
+        // Mac natural scroll flips sign (swipe UP -> negative delta)
         host.events.clear()
-        ctl.naturalScroll = false
+        ctl.naturalScroll = true
         ctl.onDown(1, 400f, 300f, 400L, true)
         ctl.onDown(2, 500f, 300f, 410L, false)
         ctl.onMove(listOf(Triple(1, 400f, 250f), Triple(2, 500f, 250f)))
         ctl.onUp(1, 400f, 250f, 500L)
         ctl.onUp(2, 500f, 250f, 510L)
-        val wheelsTraditional = host.events.filter { it.startsWith("wheel:") }.map { it.substringAfter(":").toInt() }
-        assertTrue("Traditional swipe up should emit positive wheel delta: $wheelsTraditional", wheelsTraditional.isNotEmpty() && wheelsTraditional.all { it > 0 })
+        val wheelsMac = host.events.filter { it.startsWith("wheel:") }.map { it.substringAfter(":").toInt() }
+        assertTrue("Mac natural swipe up should emit negative wheel delta: $wheelsMac", wheelsMac.isNotEmpty() && wheelsMac.all { it < 0 })
+    }
+
+    @Test fun touchpadGestureAccumulatesSubDpHighRefreshScrollAndDefaultsToWindows() {
+        val wheels = mutableListOf<Int>()
+        val clicks = mutableListOf<Int>()
+        val pad = TouchpadGesture(move = { _, _ -> }, wheel = { wheels += it }, click = { clicks += it }, hold = {})
+        assertFalse(pad.naturalScroll)
+        pad.down(1, 100f, 100f, 0L, false)
+        pad.down(2, 160f, 100f, 5L, false)
+        // 30 tiny high-refresh frames moving down 0.6dp each (total 18dp)
+        for (i in 1..30) {
+            val y = 100f + i * 0.6f
+            pad.move(listOf(Triple(1, 100f, y), Triple(2, 160f, y)))
+        }
+        pad.up(1, 100f, 118f, 300L)
+        pad.up(2, 160f, 118f, 305L)
+        assertTrue("No right click during scroll", clicks.isEmpty())
+        assertTrue("Windows swipe down should emit negative wheel deltas: $wheels", wheels.isNotEmpty() && wheels.sum() < 0)
+
+        wheels.clear()
+        pad.naturalScroll = true
+        pad.down(1, 100f, 100f, 400L, false)
+        pad.down(2, 160f, 100f, 405L, false)
+        for (i in 1..30) {
+            val y = 100f + i * 0.6f
+            pad.move(listOf(Triple(1, 100f, y), Triple(2, 160f, y)))
+        }
+        pad.up(1, 100f, 118f, 700L)
+        pad.up(2, 160f, 118f, 705L)
+        assertTrue("Mac swipe down should emit positive wheel deltas: $wheels", wheels.isNotEmpty() && wheels.sum() > 0)
+    }
+
+    @Test fun zoomAtMinimumDoesNotSwallowSlightInwardPinchDuringScroll() {
+        val host = FakeHost()
+        val ctl = controller(host, direct = false)
+        ctl.zoom = 1f
+        ctl.onDown(1, 400f, 200f, 0L, true)
+        ctl.onDown(2, 500f, 200f, 5L, false)
+        // Fingers move down together while drifting slightly closer together
+        ctl.onMove(listOf(Triple(1, 412f, 230f), Triple(2, 488f, 230f)))
+        ctl.onUp(1, 412f, 230f, 100L)
+        ctl.onUp(2, 488f, 230f, 105L)
+        val wheels = host.events.filter { it.startsWith("wheel:") }
+        assertTrue("Expected scroll instead of zoom-out at 100%: ${host.events}", wheels.isNotEmpty())
+        assertFalse(host.events.any { it.startsWith("view:") })
     }
 
     @Test fun holdOneFingerAndTapSecondTriggersRightClickWithoutLeftClick() {

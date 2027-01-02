@@ -45,7 +45,7 @@ internal class DesktopGestureController(private val callbacks: DesktopGestureCal
             if (field != value) reset()
             field = value
         }
-    var naturalScroll: Boolean = true
+    var naturalScroll: Boolean = false
     var zoom: Float = 1f
     var panX: Float = 0f
     var panY: Float = 0f
@@ -83,6 +83,8 @@ internal class DesktopGestureController(private val callbacks: DesktopGestureCal
     private var gestureIntent: TwoFingerIntent? = null
     private var baseX = 0f
     private var baseY = 0f
+    private var baseP0 = 0f to 0f
+    private var baseP1 = 0f to 0f
     private var baseDistance = 0f
     private var baseZoom = 1f
     private var basePanX = 0f
@@ -175,6 +177,8 @@ internal class DesktopGestureController(private val callbacks: DesktopGestureCal
         multi = true
         gestureIntent = null
         val pair = points.values.take(2)
+        baseP0 = pair[0]
+        baseP1 = pair[1]
         baseX = (pair[0].first + pair[1].first) / 2f
         baseY = (pair[0].second + pair[1].second) / 2f
         previousX = baseX
@@ -273,12 +277,23 @@ internal class DesktopGestureController(private val callbacks: DesktopGestureCal
                 val moveDelta = hypot(x - baseX, y - baseY)
                 val pinchThreshold = PINCH_SLOP_DP * d
                 val moveThreshold = SCROLL_SLOP_DP * d
+                val dy0 = pair[0].second - baseP0.second
+                val dy1 = pair[1].second - baseP1.second
+                val sameVerticalDirection = dy0 * dy1 > 0f
+                val cannotZoomOut = !panOnly && zoom <= 1.01f && distance < baseDistance
+                val allowPinch = !cannotZoomOut && pinchDelta > pinchThreshold &&
+                    (panOnly || pinchDelta > moveDelta * PINCH_BIAS)
                 gestureIntent = when {
-                    pinchDelta > pinchThreshold && (panOnly || pinchDelta > moveDelta * PINCH_BIAS) ->
-                        TwoFingerIntent.View
-                    moveDelta > moveThreshold ->
+                    allowPinch -> TwoFingerIntent.View
+                    moveDelta > moveThreshold && (sameVerticalDirection || !allowPinch) ->
                         if (panOnly) TwoFingerIntent.View else TwoFingerIntent.Scroll
                     else -> return
+                }
+                if (gestureIntent == TwoFingerIntent.Scroll) {
+                    emitScroll(y - baseY)
+                    previousX = x
+                    previousY = y
+                    return
                 }
             }
 
@@ -436,10 +451,10 @@ internal class DesktopGestureController(private val callbacks: DesktopGestureCal
         const val TAP_MAX_MS = 400L
         const val TOUCH_SLOP_DP = 8f
         const val DOUBLE_TAP_SLOP_DP = 32f
-        const val PINCH_SLOP_DP = 10f
-        const val SCROLL_SLOP_DP = 10f
-        const val PINCH_BIAS = 0.85f
-        const val SCROLL_UNITS_PER_DP = 4f
+        const val PINCH_SLOP_DP = 18f
+        const val SCROLL_SLOP_DP = 8f
+        const val PINCH_BIAS = 1.25f
+        const val SCROLL_UNITS_PER_DP = 5f
         const val MAX_ZOOM = 4f
     }
 }

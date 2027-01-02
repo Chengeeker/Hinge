@@ -4,7 +4,7 @@ using System.Net.WebSockets;
 
 namespace Hinge.Core;
 
-public enum DesktopRelayState { Disabled, Connecting, Waiting, Matched, Offline, Busy, Unauthorized }
+public enum DesktopRelayState { Disabled, Connecting, Waiting, Matched, Offline, Busy, Unauthorized, Unsupported }
 
 internal static class DesktopRelayHost
 {
@@ -52,6 +52,11 @@ internal static class DesktopRelayHost
                 if (socket.HttpStatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
                 {
                     report(DesktopRelayState.Unauthorized);
+                    return;
+                }
+                if (config.Unified && socket.HttpStatusCode == HttpStatusCode.NotFound)
+                {
+                    report(DesktopRelayState.Unsupported);
                     return;
                 }
                 report(socket.HttpStatusCode == HttpStatusCode.Conflict ? DesktopRelayState.Busy : DesktopRelayState.Offline);

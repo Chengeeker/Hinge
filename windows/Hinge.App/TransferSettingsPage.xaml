@@ -123,13 +123,13 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Spacing="4" VerticalAlignment="Center">
                                 <TextBlock Text="历史设备" Style="{StaticResource HingeM3TitleMediumStyle}" />
-                                <TextBlock Text="清理同一台手机的重复记录；当前连接和未完成传输会保留，并在清理前自动备份。" Style="{StaticResource HingeM3BodyVariantStyle}" />
+                                <TextBlock Text="移除不再使用的已保存手机记录；当前连接和未完成传输会保留，并在移除前自动备份。" Style="{StaticResource HingeM3BodyVariantStyle}" />
                             </StackPanel>
                             <local:HandCursorButton
                                 x:Name="CleanDeviceHistoryButton"
                                 AutomationProperties.AutomationId="TransferSettingsPage.CleanDeviceHistoryButton"
                                 Grid.Column="1"
-                                Content="清理重复记录"
+                                Content="管理历史设备"
                                 Style="{StaticResource HingeM3OutlinedButtonStyle}"
                                 HorizontalAlignment="Right" />
                         </Grid>

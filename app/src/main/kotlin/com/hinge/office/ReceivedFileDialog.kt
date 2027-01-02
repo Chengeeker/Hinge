@@ -5,13 +5,29 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -25,6 +41,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,15 +87,38 @@ internal fun receivedFilePrompt(record: Map<String, Any?>, liveForeground: Boole
         record.text("deviceName"), group)
 }
 
+internal fun compactReceivedFolder(path: String): String {
+    val parent = File(path).parent.orEmpty().replace('\\', '/')
+    val prefixes = listOf("/storage/emulated/0/", "/sdcard/")
+    for (prefix in prefixes) {
+        if (parent.startsWith(prefix, ignoreCase = true)) {
+            return parent.substring(prefix.length)
+        }
+    }
+    return parent
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReceivedFileDialog(model: HingeModel, files: List<ReceivedFile>, history: () -> Unit) {
     val single = files.singleOrNull()
+    val isSingle = single != null
     var failed by remember { mutableStateOf<Pair<String, String>?>(null) }
-    fun dismiss() = model.dismissReceivedFiles(files)
-    fun locate(file: ReceivedFile) {
-        model.receivedLocation = file.path
-        dismiss()
+    val listState = rememberLazyListState()
+    val seenIds = remember { mutableStateListOf<String>().apply { addAll(files.map { it.id }) } }
+    var previousCount by remember { mutableIntStateOf(files.size) }
+
+    LaunchedEffect(files.size, files.lastOrNull()?.id) {
+        if (files.size > previousCount && files.isNotEmpty()) {
+            listState.animateScrollToItem(files.lastIndex)
+        }
+        previousCount = files.size
+        files.forEach { file ->
+            if (file.id !in seenIds) seenIds.add(file.id)
+        }
     }
+
+    fun dismiss() = model.dismissReceivedFiles(files)
     fun open(file: ReceivedFile) {
         val result = model.activity.openReceivedWithSystem(file.path)
         if (result != ReceivedOpenResult.Opened) failed = file.id to result.message
@@ -87,35 +127,144 @@ internal fun ReceivedFileDialog(model: HingeModel, files: List<ReceivedFile>, hi
             if (single != null) dismiss()
         }
     }
-    HingeAlertDialog(
+
+    BasicAlertDialog(
         onDismissRequest = ::dismiss,
-        title = { Text(if (single != null) "文件接收完成" else "已保存 ${files.size} 个文件") },
-        text = {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 384.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(files, key = { it.id }) { file ->
-                    Column {
-                        ReceivedFileInfo(model, file, compact = single == null)
-                        failed?.takeIf { it.first == file.id }?.let { Text(it.second, color = MaterialTheme.colorScheme.error) }
-                        if (single == null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { locate(file) }) { Text("查看位置") }
-                            TextButton(onClick = { open(file) }) { Text("打开") }
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .padding(horizontal = 24.dp, vertical = 24.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .hingeWindowTapFeedback(),
+            shape = AlertDialogDefaults.shape,
+            color = AlertDialogDefaults.containerColor,
+            tonalElevation = AlertDialogDefaults.TonalElevation,
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(24.dp)
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    ),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                AnimatedContent(
+                    targetState = if (isSingle) "文件接收完成" else "已保存 ${files.size} 个文件",
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                    label = "receivedTitle",
+                ) { title ->
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = AlertDialogDefaults.titleContentColor,
+                    )
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(files, key = { it.id }) { file ->
+                        val isNewArrival = file.id !in seenIds
+                        var itemVisible by remember(file.id) { mutableStateOf(!isNewArrival) }
+                        LaunchedEffect(file.id) {
+                            if (!itemVisible) itemVisible = true
+                        }
+                        AnimatedVisibility(
+                            visible = itemVisible,
+                            enter = fadeIn(tween(220)) + androidx.compose.animation.slideInVertically(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                                initialOffsetY = { it / 3 },
+                            ),
+                            exit = fadeOut(tween(140)),
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(220),
+                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                fadeOutSpec = tween(150),
+                            ),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(Modifier.weight(1f)) {
+                                        ReceivedFileInfo(model, file, compact = !isSingle)
+                                    }
+                                    AnimatedVisibility(
+                                        visible = !isSingle,
+                                        enter = fadeIn(tween(180)) + expandHorizontally(),
+                                        exit = fadeOut(tween(120)) + shrinkHorizontally(),
+                                    ) {
+                                        TextButton(
+                                            onClick = { open(file) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        ) {
+                                            Text("打开", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+                                failed?.takeIf { it.first == file.id }?.let {
+                                    Text(it.second, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    HingeTonalButton(
+                        onClick = {
+                            if (isSingle) dismiss()
+                            else {
+                                dismiss()
+                                history()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        AnimatedContent(
+                            targetState = if (isSingle) "关闭" else "传输记录",
+                            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(110)) },
+                            label = "receivedSecondaryAction",
+                        ) { label ->
+                            Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    HingeFilledButton(
+                        onClick = {
+                            if (single != null) open(single)
+                            else dismiss()
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        AnimatedContent(
+                            targetState = if (isSingle) "打开" else "完成",
+                            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(110)) },
+                            label = "receivedPrimaryAction",
+                        ) { label ->
+                            Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
             }
-        },
-        dismissButton = {
-            if (single == null) TextButton(onClick = { dismiss(); history() }) { Text("传输记录") }
-            else Row {
-                TextButton(onClick = ::dismiss) { Text("关闭") }
-                TextButton(onClick = { locate(single) }) { Text("查看位置") }
-            }
-        },
-        confirmButton = {
-            if (single == null) HingeFilledButton(onClick = ::dismiss) { Text("完成") }
-            else HingeFilledButton(onClick = { open(single) }) { Text("打开") }
-        },
-    )
+        }
+    }
 }
 
 @Suppress("DEPRECATION")
@@ -142,15 +291,18 @@ private fun ReceivedFileInfo(model: HingeModel, file: ReceivedFile, compact: Boo
             }.getOrNull()
         }
     }
+    val folderHint = remember(file.path) { compactReceivedFolder(file.path) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         ReceivedFilePreview(kind, preview, compact)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(file.name, maxLines = 3, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(file.name, maxLines = if (compact) 2 else 3, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.titleMedium)
             val details = listOf(file.sender, formatBytes(file.bytes)).filter(String::isNotBlank)
             Text(details.joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
-            if (compact) Text(File(file.path).parent.orEmpty(), maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            if (folderHint.isNotBlank()) {
+                Text(folderHint, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -158,13 +310,14 @@ private fun ReceivedFileInfo(model: HingeModel, file: ReceivedFile, compact: Boo
 @Composable
 private fun ReceivedFilePreview(kind: ReceivedFileKind, preview: ImageBitmap?, compact: Boolean) {
     val colors = MaterialTheme.colorScheme
+    val boxSize by animateDpAsState(if (compact) 56.dp else 76.dp, label = "previewSize")
     val (background, foreground) = when (kind) {
         ReceivedFileKind.PDF -> colors.errorContainer to colors.onErrorContainer
         ReceivedFileKind.SLIDES, ReceivedFileKind.AUDIO -> colors.tertiaryContainer to colors.onTertiaryContainer
         ReceivedFileKind.EXCEL, ReceivedFileKind.APK -> colors.secondaryContainer to colors.onSecondaryContainer
         else -> colors.primaryContainer to colors.onPrimaryContainer
     }
-    Box(Modifier.size(if (compact) 56.dp else 76.dp).clip(RoundedCornerShape(16.dp)).background(background), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(boxSize).clip(RoundedCornerShape(16.dp)).background(background), contentAlignment = Alignment.Center) {
         if (preview != null) {
             Image(preview, contentDescription = if (kind == ReceivedFileKind.VIDEO) "视频封面" else null,
                 modifier = if (kind == ReceivedFileKind.APK) Modifier.size(48.dp) else Modifier.fillMaxSize(),

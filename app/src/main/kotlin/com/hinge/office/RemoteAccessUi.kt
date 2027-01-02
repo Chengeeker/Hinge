@@ -174,7 +174,7 @@ internal fun RelayComputers(enabled: Boolean, computers: List<Map<String, Any?>>
             }
         }
         Text(if (configured.isEmpty() || configured.size < computers.size)
-            "首次使用时，在 Windows 端开启「公网远控」并完成部署，然后在同一局域网重新打开一次电脑桌面。手机会自动同步配置。"
+            "首次使用时，两端配置同一个 Cloud Relay 并在 Windows 端开启「公网远控」，然后在同一局域网打开一次电脑桌面自动同步配置。"
         else "连接时，电脑需保持开机并运行 Hinge。更换中继后，请在局域网重新打开一次电脑桌面。",
             Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)

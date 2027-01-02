@@ -200,7 +200,7 @@ import java.security.SecureRandom
             OriginalRow(
                 "高级：手动配置（Docker / Node.js / 密钥管理）",
                 if (showAdvanced) "点击收起" else "展开查看地址、密钥与部署 Token",
-                onClick = { showAdvanced = !showAdvanced },
+                action = { showAdvanced = !showAdvanced },
             )
             if (showAdvanced) {
                 Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

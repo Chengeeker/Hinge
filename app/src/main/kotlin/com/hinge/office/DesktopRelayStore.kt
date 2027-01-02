@@ -39,11 +39,32 @@ internal object DesktopRelayStore {
     private fun prefs(context: Context) = context.getSharedPreferences("desktop_peer_pins", Context.MODE_PRIVATE)
     fun entry(id: String) = "desktopRelay.$id"
 
+    private fun deriveUnified(context: Context, peer: String): DesktopRelayConfig? {
+        val (endpoint, _, _) = readUnifiedCredentials(context) ?: return null
+        val encryptionKey = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+            .getString("cloud_relay_encryption_key", "").orEmpty().trim()
+        if (encryptionKey.isBlank()) return null
+        val id = DesktopClientIdentity.pinKey(peer)
+        if (!prefs(context).contains(id)) return null
+        val host = runCatching {
+            val uri = java.net.URI(endpoint)
+            val h = uri.host ?: return null
+            if (uri.port > 0) "$h:${uri.port}" else h
+        }.getOrNull() ?: return null
+        val targetRelayId = runCatching { RelayCrypto.id(encryptionKey, peer) }.getOrNull() ?: return null
+        return DesktopRelayConfig.parse(
+            JSONObject()
+                .put("host", host)
+                .put("key", targetRelayId)
+                .put("unified", true)
+        )
+    }
+
     fun configured(context: Context, peer: String): Boolean {
         if (peer.isBlank() || peer.length > 256) return false
         val id = DesktopClientIdentity.pinKey(peer)
         val data = prefs(context)
-        return data.contains(id) && data.contains(entry(id))
+        return data.contains(id) && (data.contains(entry(id)) || deriveUnified(context, peer) != null)
     }
 
     private fun key(create: Boolean): SecretKey {
@@ -111,6 +132,7 @@ internal object DesktopRelayStore {
 
     @Synchronized
     fun read(context: Context, peer: String): DesktopRelayConfig {
+        deriveUnified(context, peer)?.let { return it }
         val id = DesktopClientIdentity.pinKey(peer)
         val data = prefs(context)
         try {

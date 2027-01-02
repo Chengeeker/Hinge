@@ -94,6 +94,7 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
         private set
     internal var peerPresence by mutableStateOf<Map<String, PeerPresenceState>>(emptyMap())
         private set
+    internal var pendingRelayInvite by mutableStateOf<Pair<String, RelaySetupBundle.Invite>?>(null)
     private var relayPresenceClient: RelayPresenceClient? = null
     private var relayPresenceJob: Job? = null
     private val suppressedHistory = linkedSetOf<String>()
@@ -985,6 +986,23 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
                 "browseFiles" -> api.call("storageDirectory", data)
                 "browseFilesPage" -> api.call("storageDirectoryPage", data)
                 "pairDevice" -> { saveTrusted(connections[connection].orEmpty()); mapOf("paired" to true) }
+                "pushRelayInvite" -> {
+                    val peer = withContext(Dispatchers.Main) { connections[connection].orEmpty() }
+                    val peerId = peer.text("deviceId")
+                    val trusted = peerId.isNotBlank() && withContext(storage) {
+                        readList("trust_store.json").any {
+                            sameDeviceId(it.text("deviceId"), peerId) && it.text("trustState") == "trusted"
+                        }
+                    }
+                    require(trusted) { "仅接受已信任设备的 Relay 授权推送" }
+                    val invite = parseRelaySetupBundle(data.text("bundle")) as? RelaySetupBundle.Invite
+                        ?: error("无效的 Relay 一次性授权包")
+                    val sender = data.text("senderName").ifBlank { peer.text("deviceName", "已连接电脑") }
+                    withContext(Dispatchers.Main) {
+                        pendingRelayInvite = sender to invite
+                    }
+                    mapOf("received" to true)
+                }
                 "photoBytes", "photoThumbnailBytes", "photoPreviewBytes" -> (api.call(name, data) as? ByteArray)?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
                 "sendMediaToComputer" -> {
                     require(data.text("uri").isNotBlank())
@@ -1024,6 +1042,21 @@ class HingeModel(val activity: MainActivity, val api: NativeApi) : Closeable {
             sendJson(connection, 0x81, reply)
         }
     }
+    internal suspend fun acceptRelayInvite(invite: RelaySetupBundle.Invite) {
+        val config = mapOf(
+            "endpoint" to invite.endpoint,
+            "deviceToken" to "",
+            "relayEncryptionKey" to invite.key,
+            "enabled" to true,
+        )
+        val issued = Relay(config, identity).registerWithInvite(invite.inviteCode)
+        saveSetting("cloudRelay", config + mapOf("deviceToken" to issued, "enabled" to true))
+        withContext(Dispatchers.Main) {
+            pendingRelayInvite = null
+            relayStatus = ""
+        }
+    }
+
     private suspend fun syncGameProfile(connection:String,bytes:ByteArray){
         val peer=connections[connection]?:return
         if(peer.text("state")!="connected"||!peer.text("platform").contains("windows",true)||bytes.isEmpty()||bytes.size>1024*1024)return

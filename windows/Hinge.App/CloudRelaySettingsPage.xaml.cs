@@ -17,6 +17,7 @@ public sealed partial class CloudRelaySettingsPage : Page
     public Button Test => TestCloudRelayButton;
     public Button OneClickDeploy => OneClickDeployCloudRelayButton;
     public Button AuthorizePeer => AuthorizePeerCloudRelayButton;
+    public Button SyncToPhone => SyncToPhoneCloudRelayButton;
     public Button OpenWebPanel => OpenWebPanelCloudRelayButton;
     public Button PasteInvite => PasteInviteCloudRelayButton;
     public ProgressBar DeployProgress => CloudRelayDeployProgressBar;

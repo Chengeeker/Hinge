@@ -2275,6 +2275,7 @@ public sealed partial class MainWindow : Window
         page.Test.Click += TestCloudRelay_Click;
         page.OneClickDeploy.Click += OneClickDeployCloudRelay_Click;
         page.AuthorizePeer.Click += AuthorizePeerCloudRelay_Click;
+        page.SyncToPhone.Click += SyncToPhoneCloudRelay_Click;
         page.OpenWebPanel.Click += OpenWebPanelCloudRelay_Click;
         page.PasteInvite.Click += PasteInviteCloudRelay_Click;
         UpdateCloudRelayPresenceUi();
@@ -9044,7 +9045,7 @@ public sealed partial class MainWindow : Window
             appVersion = Constants.AppVersion,
             lanIps,
             desktopSharing = _desktopSharingEnabled,
-            desktopRelayReady = _desktopRelayEnabled && _desktopRelayConfig != null,
+            desktopRelayReady = _desktopRelayEnabled && ResolveActiveDesktopRelayConfig() != null,
             fileRelayReady = _cloudRelaySettings.IsConfigured,
             ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         });
@@ -9069,11 +9070,42 @@ public sealed partial class MainWindow : Window
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(new TextBlock
         {
-            Text = $"有效期至 {expireTime}（10 分钟内有效、单次使用）。打开另一台设备的 Hinge → 设置 → Cloud Relay → 点击「粘贴导入/授权包」即可自动接入。\n\n如果剪贴板被覆盖，可随时再次点击下方「复制授权包」或重新打开此弹窗。",
+            Text = $"有效期至 {expireTime}（10 分钟内有效、单次使用）。用手机扫描下方二维码、点击「推送到已连接手机」，或在另一台设备的 Hinge → 设置 → Cloud Relay → 点击「粘贴授权包」即可自动接入。",
             TextWrapping = TextWrapping.Wrap,
             Style = (Style)Application.Current.Resources["HingeM3BodyVariantStyle"]
         });
+        try
+        {
+            var qr = Net.Codecrete.QrCodeGenerator.QrCode.EncodeText(
+                bundle, Net.Codecrete.QrCodeGenerator.QrCode.Ecc.Low);
+            using var stream = new InMemoryRandomAccessStream();
+            await stream.WriteAsync(qr.ToPngBitmap(border: 3, scale: 6).AsBuffer());
+            stream.Seek(0);
+            var bitmap = new BitmapImage();
+            await bitmap.SetSourceAsync(stream);
+            var qrImage = new Image
+            {
+                Source = bitmap,
+                Width = 220,
+                Height = 220,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(qrImage, "Cloud Relay 一次性授权二维码");
+            panel.Children.Add(new Border
+            {
+                Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(8),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Child = qrImage
+            });
+        }
+        catch
+        {
+            // Keep text bundle and copy button available if QR encoding fails.
+        }
         panel.Children.Add(bundleBox);
+        var actionsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var copyBtn = new Button
         {
             Content = "再次复制授权包",
@@ -9086,7 +9118,17 @@ public sealed partial class MainWindow : Window
             Clipboard.SetContent(pkg);
             page.Status.Text = $"已复制一次性授权包（有效期至 {expireTime}）。";
         };
-        panel.Children.Add(copyBtn);
+        var pushBtn = new Button { Content = "推送到已连接手机" };
+        pushBtn.Click += async (_, _) =>
+        {
+            var count = await PushRelayInviteToConnectedPhonesAsync(bundle);
+            page.Status.Text = count > 0
+                ? $"已向 {count} 台已连接手机推送授权弹窗，请在手机上确认接入。"
+                : "当前没有已连接的受信任手机，可改用复制授权包或二维码。";
+        };
+        actionsRow.Children.Add(copyBtn);
+        actionsRow.Children.Add(pushBtn);
+        panel.Children.Add(actionsRow);
         var dialog = new ContentDialog
         {
             Title = "一次性授权包已生成",
@@ -9141,6 +9183,98 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async Task<int> PushRelayInviteToConnectedPhonesAsync(string bundle)
+    {
+        var trustedIds = _trustStore.GetAllTrustedDevices()
+            .Where(d => d.TrustState == TrustState.Trusted)
+            .Select(d => d.DeviceId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var targets = _sessionManager.ActiveConnections
+            .Where(c => c.IsSessionReady && c.RemoteDeviceId != null && trustedIds.Contains(c.RemoteDeviceId))
+            .GroupBy(c => c.RemoteDeviceId!, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToArray();
+        int sent = 0;
+        foreach (var target in targets)
+        {
+            try
+            {
+                await target.SendJsonAsync(
+                    MessageType.ToolCommand,
+                    new
+                    {
+                        commandId = Guid.NewGuid().ToString("N"),
+                        command = "pushRelayInvite",
+                        payload = new
+                        {
+                            bundle,
+                            senderName = _localIdentity.Name
+                        }
+                    });
+                sent++;
+            }
+            catch
+            {
+                // Continue pushing to other connected phones.
+            }
+        }
+        return sent;
+    }
+
+    private async void SyncToPhoneCloudRelay_Click(object sender, RoutedEventArgs e)
+    {
+        var page = _cloudRelaySettingsPage;
+        if (page == null) return;
+        if (!_cloudRelaySettings.IsConfigured)
+        {
+            page.Status.Text = "请先部署并注册当前电脑，再同步到手机。";
+            return;
+        }
+        var trustedIds = _trustStore.GetAllTrustedDevices()
+            .Where(d => d.TrustState == TrustState.Trusted)
+            .Select(d => d.DeviceId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hasPhone = _sessionManager.ActiveConnections.Any(c =>
+            c.IsSessionReady && c.RemoteDeviceId != null && trustedIds.Contains(c.RemoteDeviceId));
+        if (!hasPhone)
+        {
+            page.Status.Text = "当前没有局域网已连接的受信任手机。请先连接手机，或点击「授权新设备」使用二维码/授权包。";
+            return;
+        }
+        page.IsEnabled = false;
+        try
+        {
+            page.Status.Text = "正在生成一次性授权码并推送到已连接手机…";
+            var invite = await _cloudRelayClient.CreateInviteAsync(_cloudRelaySettings, _localIdentity.DeviceId);
+            var json = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                endpoint = _cloudRelaySettings.Endpoint,
+                key = _cloudRelaySettings.RelayEncryptionKey,
+                inviteCode = invite.InviteCode,
+                expiresAt = invite.ExpiresAt
+            });
+            var bundle = "hinge-relay-setup://v2/" + CloudRelayCrypto.ToBase64Url(System.Text.Encoding.UTF8.GetBytes(json));
+            _lastRelayInviteBundle = bundle;
+            _lastRelayInviteExpiresAt = invite.ExpiresAt;
+            var sent = await PushRelayInviteToConnectedPhonesAsync(bundle);
+            page.Status.Text = sent > 0
+                ? $"已向 {sent} 台已连接手机推送接入确认（10 分钟内有效、单次使用），请在手机上点击「一键接入」。"
+                : "推送失败：未找到可用的手机会话。";
+        }
+        catch (CloudRelayException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            page.Status.Text = "当前中转服务尚未升级到 Hinge Relay 3.3（不支持一次性授权码）。升级 Worker 后即可一键同步到手机。";
+        }
+        catch (Exception ex)
+        {
+            page.Status.Text = $"同步到手机失败：{ex.Message}";
+        }
+        finally
+        {
+            page.IsEnabled = true;
+        }
+    }
+
     private async void AuthorizePeerCloudRelay_Click(object sender, RoutedEventArgs e)
     {
         var page = _cloudRelaySettingsPage;
@@ -9181,7 +9315,7 @@ public sealed partial class MainWindow : Window
         }
         catch (CloudRelayException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
-            page.Status.Text = "当前中转服务尚未升级到 Hinge Relay 3.1（不支持一次性授权码）。升级 Worker 后即可免部署 Token 授权手机。";
+            page.Status.Text = "当前中转服务尚未升级到 Hinge Relay 3.3（不支持一次性授权码）。升级 Worker 后即可免部署 Token 授权手机。";
         }
         catch (Exception ex)
         {
@@ -9255,7 +9389,7 @@ public sealed partial class MainWindow : Window
         if (!_cloudRelaySettings.IsConfigured)
             page.PresenceStatus.Text = "实时状态通道：未配置";
         else if (!_cloudRelayPresenceSupported)
-            page.PresenceStatus.Text = "实时状态通道：当前服务端版本不支持（升级到 Hinge Relay 3.0 即可开启）";
+            page.PresenceStatus.Text = "实时状态通道：当前服务端版本不支持（升级到 Hinge Relay 3.3 即可开启）";
         else if (_cloudRelayPresenceClient?.IsConnected == true)
         {
             int onlinePeers = _cloudRelayPeerPresence.Values.Count(p => p.Online);

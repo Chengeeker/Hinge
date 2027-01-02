@@ -235,7 +235,7 @@ internal class CloudflareRelayDeployer {
             val adminToken = randomHex(32)
             val encryptionKey = RelayCrypto.encode(ByteArray(32).also { random.nextBytes(it) })
 
-            onProgress("正在部署统一 Hinge Relay 3.2 服务…")
+            onProgress("正在部署统一 Hinge Relay 3.3 服务…")
             val metadata = JSONObject()
                 .put("main_module", "hinge-relay-worker.mjs")
                 .put("compatibility_date", "2026-09-22")

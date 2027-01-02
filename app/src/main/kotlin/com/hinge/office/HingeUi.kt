@@ -576,6 +576,58 @@ private val pagesWithOwnChrome = setOf("电脑桌面", "游戏模式", "触控�
     if (onSheet || sendOrigin != null) return
     if (model.foreground && model.pairingRequest == null && settingsDialog.isEmpty()) {
         if (model.receivedFiles.isNotEmpty()) ReceivedFileDialog(model, model.receivedFiles) { navigate("传输记录") }
+        model.pendingRelayInvite?.let { (sender, invite) ->
+            val host = remember(invite.endpoint) {
+                runCatching { java.net.URI(invite.endpoint).host ?: invite.endpoint }.getOrDefault(invite.endpoint)
+            }
+            var accepting by remember(invite) { mutableStateOf(false) }
+            var inviteError by remember(invite) { mutableStateOf("") }
+            HingeAlertDialog(
+                onDismissRequest = { if (!accepting) model.pendingRelayInvite = null },
+                title = { Text("接入 Cloud Relay") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("「$sender」正在邀请本机接入统一中转服务（$host），包含实时在线状态、公网桌面远控与加密文件中转。")
+                        if (accepting) HingeLinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (inviteError.isNotEmpty()) {
+                            Text(inviteError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                confirmButton = {
+                    HingeFilledButton(
+                        enabled = !accepting,
+                        onClick = {
+                            accepting = true
+                            inviteError = ""
+                            model.run {
+                                try {
+                                    model.acceptRelayInvite(invite)
+                                    model.activity.runOnUiThread {
+                                        android.widget.Toast.makeText(
+                                            model.activity,
+                                            "已接入 Cloud Relay 并启用",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    inviteError = "接入失败：${e.message}"
+                                } finally {
+                                    accepting = false
+                                }
+                            }
+                        }
+                    ) { Text("一键接入") }
+                },
+                dismissButton = {
+                    TextButton(enabled = !accepting, onClick = { model.pendingRelayInvite = null }) {
+                        Text("忽略")
+                    }
+                }
+            )
+        }
     }
     when(settingsDialog){
         "连接安全"->PairingSettings(model){settingsDialog=""}

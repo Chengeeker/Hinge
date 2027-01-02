@@ -27,35 +27,41 @@
 
             <Border Style="{StaticResource HingeCardStyle}" Padding="24">
                 <StackPanel Spacing="12">
-                    <TextBlock Text="快速部署（推荐）" Style="{StaticResource HingeM3TitleMediumStyle}" />
-                    <TextBlock Text="粘贴 Cloudflare 账户 ID/控制台地址和临时 API 令牌，自动创建私有 R2 存储桶、实时状态与远控服务（Durable Object）及每小时清理任务，并完成本机注册。无需 Fork 仓库或命令行。" FontSize="14" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
+                    <ToggleSwitch x:Name="CloudRelayEnabledToggle" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayEnabledToggle" Header="启用 Cloud Relay" OnContent="开启" OffContent="关闭" />
+                    <TextBlock x:Name="CloudRelayPresenceStatusText" Text="实时状态通道：未连接" FontSize="13" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="CloudRelayStatusText" Text="未配置 Cloud Relay" FontSize="14" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
+                    <ProgressBar x:Name="CloudRelayDeployProgressBar" IsIndeterminate="True" Visibility="Collapsed" />
+                    <TextBlock Text="一次部署同时提供实时在线状态、公网桌面远控与加密文件中转。新设备可通过二维码、授权包或局域网一键同步接入，无需手动输入令牌。" FontSize="13" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <local:HandCursorButton x:Name="OneClickDeployCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.OneClickDeployCloudRelayButton" Style="{StaticResource HingeM3FilledButtonStyle}" Content="一键部署到 Cloudflare" />
                         <local:HandCursorButton x:Name="AuthorizePeerCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.AuthorizePeerCloudRelayButton" Content="授权新设备" />
+                        <local:HandCursorButton x:Name="SyncToPhoneCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.SyncToPhoneCloudRelayButton" Content="一键同步到已连接手机" />
                         <local:HandCursorButton x:Name="OpenWebPanelCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.OpenWebPanelCloudRelayButton" Content="打开管理面板" />
                     </StackPanel>
-                    <ProgressBar x:Name="CloudRelayDeployProgressBar" IsIndeterminate="True" Visibility="Collapsed" />
-                    <TextBlock x:Name="CloudRelayPresenceStatusText" Text="实时状态通道：未连接" FontSize="13" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
-                </StackPanel>
-            </Border>
-
-            <Border Style="{StaticResource HingeCardStyle}" Padding="24">
-                <StackPanel Spacing="12">
-                    <ToggleSwitch x:Name="CloudRelayEnabledToggle" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayEnabledToggle" Header="启用 Cloud Relay" OnContent="开启" OffContent="关闭" />
-                    <TextBlock Text="手动配置或连接已部署的服务（含 Docker / Node.js 24 独立版）。优先通过局域网传输，两台已信任设备需使用同一密钥并分别注册。" FontSize="14" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
-                    <TextBox x:Name="CloudRelayEndpointTextBox" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayEndpointTextBox" Header="Relay 地址" PlaceholderText="https://relay.example.com" />
-                    <TextBox x:Name="CloudRelayKeyTextBox" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayKeyTextBox" Header="Relay 加密密钥" PlaceholderText="Base64URL 32 字节密钥" />
-                    <PasswordBox x:Name="CloudRelayAdminTokenTextBox" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayAdminTokenTextBox" Header="部署 Token（仅注册时使用）" />
-                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
-                        <local:HandCursorButton x:Name="GenerateCloudRelayKeyButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.GenerateCloudRelayKeyButton" Content="生成密钥" />
-                        <local:HandCursorButton x:Name="CopyCloudRelayKeyButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.CopyCloudRelayKeyButton" Content="复制密钥" />
-                        <local:HandCursorButton x:Name="SaveCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.SaveCloudRelayButton" Content="保存配置" />
-                        <local:HandCursorButton x:Name="RegisterCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.RegisterCloudRelayButton" Content="注册此设备" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
                         <local:HandCursorButton x:Name="PasteInviteCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.PasteInviteCloudRelayButton" Content="粘贴授权包" />
                         <local:HandCursorButton x:Name="TestCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.TestCloudRelayButton" Content="测试连接" />
                     </StackPanel>
-                    <TextBlock x:Name="CloudRelayStatusText" Text="未配置 Cloud Relay" FontSize="14" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
                 </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource HingeCardStyle}" Padding="16,12">
+                <Expander Header="高级：手动配置（Docker / Node.js / 密钥管理）" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False">
+                    <StackPanel Spacing="12" Padding="0,12,0,4">
+                        <TextBlock Text="手动配置或连接已部署的服务（含 Docker / Node.js 24 独立版）。优先通过局域网传输，两台已信任设备需使用同一密钥并分别注册。" FontSize="13" Foreground="{ThemeResource HingeM3OnSurfaceVariantBrush}" TextWrapping="Wrap" />
+                        <TextBox x:Name="CloudRelayEndpointTextBox" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayEndpointTextBox" Header="Relay 地址" PlaceholderText="https://relay.example.com" />
+                        <TextBox x:Name="CloudRelayKeyTextBox" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayKeyTextBox" Header="Relay 加密密钥" PlaceholderText="Base64URL 32 字节密钥" />
+                        <PasswordBox x:Name="CloudRelayAdminTokenTextBox" AutomationProperties.AutomationId="CloudRelaySettingsPage.CloudRelayAdminTokenTextBox" Header="部署 Token（仅注册时使用）" />
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
+                            <local:HandCursorButton x:Name="GenerateCloudRelayKeyButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.GenerateCloudRelayKeyButton" Content="生成密钥" />
+                            <local:HandCursorButton x:Name="CopyCloudRelayKeyButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.CopyCloudRelayKeyButton" Content="复制密钥" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
+                            <local:HandCursorButton x:Name="SaveCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.SaveCloudRelayButton" Content="保存配置" />
+                            <local:HandCursorButton x:Name="RegisterCloudRelayButton" AutomationProperties.AutomationId="CloudRelaySettingsPage.RegisterCloudRelayButton" Content="注册此设备" />
+                        </StackPanel>
+                    </StackPanel>
+                </Expander>
             </Border>
         </StackPanel>
         </Grid>
